@@ -27,11 +27,42 @@ pub struct Game {
     pub has_cover: bool,
 }
 
-#[derive(Deserialize)]
+impl Game {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            has_cover: row.get(2)?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct GameDetails {
+    pub title: String,
+    pub installation: Installation,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct Installation {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub working_directory: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+pub struct GameEdit {
+    pub title: Option<String>,
+    pub executable: Option<PathBuf>,
+    pub args: Option<Vec<String>>,
+    pub working_directory: Option<WorkingDirectoryEdit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingDirectoryEdit {
+    Set(PathBuf),
+    Clear,
 }
 
 #[derive(Serialize)]
@@ -94,17 +125,24 @@ impl Library {
              CREATE UNIQUE INDEX IF NOT EXISTS one_active_session
              ON play_sessions(game_id) WHERE ended_unix_ms IS NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? == 0 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 2 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
-            if migration.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? == 0
-            {
+            let version: u32 =
+                migration.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if version == 0 {
                 migration.execute_batch(
                     "ALTER TABLE play_sessions ADD COLUMN worker_token TEXT;
                      ALTER TABLE play_sessions ADD COLUMN game_created_at INTEGER;
                      ALTER TABLE play_sessions ADD COLUMN checkpoint_unix_ms INTEGER;
                      ALTER TABLE play_sessions ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0;
                      PRAGMA user_version = 1;",
+                )?;
+            }
+            if version < 2 {
+                migration.execute_batch(
+                    "ALTER TABLE games ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+                     PRAGMA user_version = 2;",
                 )?;
             }
             migration.commit()?;
@@ -120,34 +158,11 @@ impl Library {
         installation: Installation,
         cover_path: Option<&Path>,
     ) -> Result<Game> {
-        let title = title.trim();
-        if title.is_empty() {
-            bail!("Game title cannot be empty");
-        }
-        let executable = std::path::absolute(installation.executable)?;
-        if !executable
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            bail!("Choose a game executable (.exe)");
-        }
-        if fs::metadata(&executable).is_ok_and(|metadata| !metadata.is_file()) {
-            bail!("Game executable must be a file");
-        }
+        let title = game_title(&title)?;
+        let executable = executable_path(installation.executable)?;
         let working_directory = installation
             .working_directory
-            .map(std::path::absolute)
-            .transpose()?;
-        let working_directory = working_directory
-            .as_deref()
-            .map(|directory| {
-                if fs::metadata(directory).is_ok_and(|metadata| !metadata.is_dir()) {
-                    bail!("Working directory must be a folder");
-                }
-                directory
-                    .to_str()
-                    .context("Working directory contains invalid Unicode")
-            })
+            .map(working_directory_path)
             .transpose()?;
         let cover = cover_path.map(fs::read).transpose()?;
         if cover
@@ -167,9 +182,7 @@ impl Library {
              VALUES (?1, ?2, ?3, ?4)",
             params![
                 id,
-                executable
-                    .to_str()
-                    .context("Executable path contains invalid Unicode")?,
+                executable,
                 serde_json::to_string(&installation.args)?,
                 working_directory,
             ],
@@ -182,18 +195,74 @@ impl Library {
         })
     }
 
+    pub fn edit(&mut self, id: i64, edit: GameEdit) -> Result<Game> {
+        let title = edit.title.as_deref().map(game_title).transpose()?;
+        let executable = edit.executable.map(executable_path).transpose()?;
+        let args = edit.args.as_ref().map(serde_json::to_string).transpose()?;
+        let working_directory = match edit.working_directory {
+            Some(WorkingDirectoryEdit::Set(path)) => Some(Some(working_directory_path(path)?)),
+            Some(WorkingDirectoryEdit::Clear) => Some(None),
+            None => None,
+        };
+        let transaction = self.0.transaction()?;
+        let game = transaction
+            .query_row(
+                "UPDATE games SET title = COALESCE(?2, title) WHERE id = ?1
+                 RETURNING id, title, cover IS NOT NULL",
+                params![id, title],
+                Game::from_row,
+            )
+            .optional()?
+            .with_context(|| format!("No game entry for ID {id}"))?;
+        if executable.is_some() || args.is_some() || working_directory.is_some() {
+            let updated = transaction.execute(
+                "UPDATE installations
+                 SET executable = COALESCE(?2, executable),
+                     args = COALESCE(?3, args),
+                     working_directory = CASE WHEN ?4 THEN ?5 ELSE working_directory END
+                 WHERE game_id = ?1",
+                params![
+                    id,
+                    executable,
+                    args,
+                    working_directory.is_some(),
+                    working_directory.flatten()
+                ],
+            )?;
+            if updated == 0 {
+                bail!("No local installation for game {id}");
+            }
+        }
+        transaction.commit()?;
+        Ok(game)
+    }
+
     pub fn games(&self) -> Result<Vec<Game>> {
+        self.games_with_archive_status(false)
+    }
+
+    pub fn games_with_archive_status(&self, archived: bool) -> Result<Vec<Game>> {
         let mut query = self.0.prepare(
-            "SELECT id, title, cover IS NOT NULL FROM games ORDER BY title COLLATE NOCASE, id",
+            "SELECT id, title, cover IS NOT NULL FROM games
+             WHERE archived = ?1 ORDER BY title COLLATE NOCASE, id",
         )?;
-        let rows = query.query_map([], |row| {
-            Ok(Game {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                has_cover: row.get(2)?,
-            })
-        })?;
+        let rows = query.query_map([archived], Game::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_archived(&self, id: i64, archived: bool) -> Result<()> {
+        let updated = self.0.execute(
+            "UPDATE games SET archived = ?2 WHERE id = ?1",
+            params![id, archived],
+        )?;
+        if updated == 0 {
+            bail!("No game entry for ID {id}");
+        }
+        Ok(())
+    }
+
+    pub fn game_details(&self, id: i64) -> Result<GameDetails> {
+        game_details(&self.0, id)
     }
 
     pub fn cover(&self, id: i64) -> Result<Option<Vec<u8>>> {
@@ -211,14 +280,7 @@ impl Library {
         let transaction = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (executable, args, working_directory): (String, String, Option<String>) = transaction
-            .query_row(
-                "SELECT executable, args, working_directory FROM installations WHERE game_id = ?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?
-            .with_context(|| format!("No local installation for game {id}"))?;
+        let game = game_details(&transaction, id)?;
         let active: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM play_sessions WHERE game_id = ?1 AND ended_unix_ms IS NULL)",
             [id],
@@ -227,17 +289,12 @@ impl Library {
         if active {
             bail!("游戏正在运行");
         }
-        let installation = Installation {
-            executable: PathBuf::from(executable),
-            args: serde_json::from_str(&args)?,
-            working_directory: working_directory.map(PathBuf::from),
-        };
         let worker_token =
             transaction.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?;
         Ok(PendingSession {
             transaction,
             game_id: id,
-            installation,
+            installation: game.installation,
             worker_token,
         })
     }
@@ -413,6 +470,61 @@ impl Library {
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+fn game_details(connection: &Connection, id: i64) -> Result<GameDetails> {
+    let (title, executable, args, working_directory): (String, String, String, Option<String>) =
+        connection
+            .query_row(
+                "SELECT title, executable, args, working_directory
+             FROM games JOIN installations ON games.id = installations.game_id WHERE games.id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .with_context(|| format!("No local installation for game {id}"))?;
+    Ok(GameDetails {
+        title,
+        installation: Installation {
+            executable: PathBuf::from(executable),
+            args: serde_json::from_str(&args)?,
+            working_directory: working_directory.map(PathBuf::from),
+        },
+    })
+}
+
+fn game_title(title: &str) -> Result<&str> {
+    let title = title.trim();
+    if title.is_empty() {
+        bail!("Game title cannot be empty");
+    }
+    Ok(title)
+}
+
+fn executable_path(path: PathBuf) -> Result<String> {
+    let path = std::path::absolute(path)?;
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        bail!("Choose a game executable (.exe)");
+    }
+    if fs::metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
+        bail!("Game executable must be a file");
+    }
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Executable path contains invalid Unicode"))
+}
+
+fn working_directory_path(path: PathBuf) -> Result<String> {
+    let path = std::path::absolute(path)?;
+    if fs::metadata(&path).is_ok_and(|metadata| !metadata.is_dir()) {
+        bail!("Working directory must be a folder");
+    }
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Working directory contains invalid Unicode"))
 }
 
 pub(crate) struct PendingSession<'a> {

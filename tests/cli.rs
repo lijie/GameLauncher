@@ -177,6 +177,93 @@ fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
 }
 
 #[test]
+fn editing_a_reinstalled_game_keeps_its_play_history() {
+    let data = TempDir::new().unwrap();
+    let old_cwd = data.path().join("Old working directory");
+    let id = add_game_with_finish_signal(&data, "Before reinstall", &old_cwd);
+    json(invoke(&data, &["launch", &id]));
+    let old_sessions = finish_game(&data, &id, &old_cwd);
+    let old_stats = json(invoke(&data, &["stats", &id]));
+
+    let new_cwd = data.path().join("New working directory");
+    std::fs::create_dir(&new_cwd).unwrap();
+    let new_exe = data.path().join("Reinstalled.exe");
+    let cmd =
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+    std::fs::copy(cmd, &new_exe).unwrap();
+
+    let edited = json(invoke(
+        &data,
+        &[
+            "edit",
+            &id,
+            "--title",
+            "After reinstall",
+            "--exe",
+            new_exe.to_str().unwrap(),
+            "--cwd",
+            new_cwd.to_str().unwrap(),
+            "--arg=/d",
+            "--arg=/c",
+            "--arg=echo new configuration>reinstalled.txt",
+        ],
+    ));
+    assert_eq!(edited["id"].as_i64().unwrap().to_string(), id);
+    assert_eq!(edited["title"], "After reinstall");
+    assert_eq!(json(invoke(&data, &["sessions", &id])), old_sessions);
+    assert_eq!(json(invoke(&data, &["stats", &id])), old_stats);
+
+    json(invoke(&data, &["launch", &id]));
+    let sessions = finish_game(&data, &id, &new_cwd);
+    assert_eq!(sessions.as_array().unwrap().len(), 2);
+    assert_eq!(sessions[1], old_sessions[0]);
+    assert_eq!(sessions[0]["exit_code"], 0);
+    assert_eq!(
+        std::fs::read_to_string(new_cwd.join("reinstalled.txt"))
+            .unwrap()
+            .trim(),
+        "new configuration"
+    );
+}
+
+#[test]
+fn restoring_an_archived_game_brings_back_its_installation_and_history() {
+    let data = TempDir::new().unwrap();
+    let cwd = data.path().join("Archived game working directory");
+    let id = add_game_with_finish_signal(&data, "Archived game", &cwd);
+    let original = json(invoke(&data, &["list"]));
+    json(invoke(&data, &["launch", &id]));
+
+    json(invoke(&data, &["archive", &id]));
+    assert_eq!(json(invoke(&data, &["list"])), serde_json::json!([]));
+    assert_eq!(json(invoke(&data, &["list", "--archived"])), original);
+    let old_sessions = finish_game(&data, &id, &cwd);
+    let old_stats = json(invoke(&data, &["stats", &id]));
+    assert_eq!(old_sessions[0]["status"], "completed");
+
+    json(invoke(&data, &["restore", &id]));
+    assert_eq!(json(invoke(&data, &["list"])), original);
+    assert_eq!(
+        json(invoke(&data, &["list", "--archived"])),
+        serde_json::json!([])
+    );
+    assert_eq!(json(invoke(&data, &["stats", &id])), old_stats);
+    let launch_result = cwd.join("launch result.txt");
+    std::fs::remove_file(&launch_result).unwrap();
+    std::fs::remove_file(cwd.join("finish.txt")).unwrap();
+
+    json(invoke(&data, &["launch", &id]));
+    let sessions = finish_game(&data, &id, &cwd);
+    assert_eq!(sessions.as_array().unwrap().len(), 2);
+    assert_eq!(sessions[1], old_sessions[0]);
+    assert_eq!(sessions[0]["exit_code"], 0);
+    assert_eq!(
+        std::fs::read_to_string(launch_result).unwrap().trim(),
+        "configured argument"
+    );
+}
+
+#[test]
 fn concurrent_launches_share_one_session_per_game_and_keep_each_games_play_time() {
     let data = TempDir::new().unwrap();
     let first_cwd = data.path().join("First working directory");
@@ -367,6 +454,12 @@ fn a_legacy_library_recovers_an_interruption_without_a_checkpoint() {
         .unwrap();
     drop(database);
 
+    let games = json(invoke(&data, &["list"]));
+    assert_eq!(games[0]["title"], "Legacy fixture");
+    assert_eq!(
+        json(invoke(&data, &["list", "--archived"])),
+        serde_json::json!([])
+    );
     let sessions = json(invoke(&data, &["sessions", "1"]));
     assert_eq!(sessions[0]["status"], "interrupted");
     assert_eq!(sessions[0]["ended_unix_ms"], 2000);

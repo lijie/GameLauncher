@@ -32,6 +32,17 @@ $cli = '.\target\release\game-launcher.exe'
 
 `launch`、`sessions` 和 `stats` 接收 `list` 显示的游戏条目 ID。`add` 接受可选的 `--cover`（JPEG 封面）、`--cwd`（工作目录）和可重复提供的 `--arg`（每次一个启动参数）。两个入口都能离线使用同一份本机 SQLite 游戏库，无需 Google 登录。游戏库默认存放在 `%LOCALAPPDATA%\GameLauncherPrototype`，可设定 `GAME_LAUNCHER_DATA_DIR` 使用独立游戏库。桌面端通过点击游戏条目或聚焦后按 Enter 启动游戏。
 
+在桌面端点击游戏卡片上的「编辑」，即可修改游戏名称、程序路径、启动参数和工作目录。点击「归档」可把条目收进工具栏的「已归档」视图，在那里点击「恢复」可将条目放回游戏库。归档后仍能查看游玩记录，恢复后可沿用原本机安装启动。CLI 对应命令如下。
+
+```powershell
+& $cli edit 1 --title '我的游戏（重装）' --exe 'C:\Games\New\Game.exe' --cwd 'C:\Games\New'
+& $cli archive 1
+& $cli list --archived
+& $cli restore 1
+```
+
+`edit` 会保留省略的字段。重复提供 `--arg` 可替换整组启动参数。使用 `--clear-args` 或 `--clear-cwd` 可清空对应配置。
+
 游戏卡片上的「游玩记录」和 CLI 的 `stats` 显示首次游玩时间、最近游玩时间和累计时长，统计包含正常结束和中断的会话。CLI 的 `sessions` 可查看每次会话的状态（`active`、`completed` 或 `interrupted`）。
 
 游玩会话跟踪指定 `.exe` 的进程，后台进程以 Windows 排除睡眠的时钟计时，通常每 5 秒保存一次时长。CLI 返回表示 Windows 已创建指定进程且已保存会话起点。验收脚本随后确认实际游戏窗口出现。若游戏通过启动壳转交给另一个进程，会话会随指定进程退出。意外断电或重启后，打开游戏库会恢复中断会话，时长保留到最后一次保存。保存进度前发生中断时，时长记为零。

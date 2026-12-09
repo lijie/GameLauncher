@@ -1,6 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use game_launcher::{Installation, Library, data_dir, launch, track};
+use game_launcher::{
+    GameEdit, Installation, Library, WorkingDirectoryEdit, data_dir, launch, track,
+};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -26,8 +28,34 @@ enum Action {
         #[arg(long)]
         cwd: Option<PathBuf>,
     },
-    /// List the game library.
-    List,
+    /// Edit a game and its local installation. Omitted fields keep their current values.
+    Edit {
+        id: i64,
+        #[arg(long)]
+        title: Option<String>,
+        /// New path to the game's .exe file.
+        #[arg(long)]
+        exe: Option<PathBuf>,
+        /// One launch argument. Repeat to replace the complete argument list.
+        #[arg(long = "arg", allow_hyphen_values = true)]
+        args: Vec<String>,
+        #[arg(long, conflicts_with = "args")]
+        clear_args: bool,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        #[arg(long, conflicts_with = "cwd")]
+        clear_cwd: bool,
+    },
+    /// List entries in the game library.
+    List {
+        /// Show archived entries.
+        #[arg(long)]
+        archived: bool,
+    },
+    /// Archive a game entry.
+    Archive { id: i64 },
+    /// Restore an archived game entry.
+    Restore { id: i64 },
     /// Start a game and return once the worker confirms launch.
     Launch { id: i64 },
     /// List play sessions for a game.
@@ -57,10 +85,38 @@ fn main() -> Result<()> {
             let game = Library::open(&directory)?.add(title, installation, cover.as_deref())?;
             println!("{}", serde_json::to_string(&game)?);
         }
-        Action::List => println!(
-            "{}",
-            serde_json::to_string(&Library::open(&directory)?.games()?)?
-        ),
+        Action::Edit {
+            id,
+            title,
+            exe,
+            args,
+            clear_args,
+            cwd,
+            clear_cwd,
+        } => {
+            let edit = GameEdit {
+                title,
+                executable: exe,
+                args: (clear_args || !args.is_empty()).then_some(args),
+                working_directory: if clear_cwd {
+                    Some(WorkingDirectoryEdit::Clear)
+                } else {
+                    cwd.map(WorkingDirectoryEdit::Set)
+                },
+            };
+            let game = Library::open(&directory)?.edit(id, edit)?;
+            println!("{}", serde_json::to_string(&game)?);
+        }
+        Action::List { archived } => {
+            let library = Library::open(&directory)?;
+            let games = library.games_with_archive_status(archived)?;
+            println!("{}", serde_json::to_string(&games)?);
+        }
+        Action::Archive { id } | Action::Restore { id } => {
+            let archived = matches!(command, Action::Archive { .. });
+            Library::open(&directory)?.set_archived(id, archived)?;
+            println!("{}", serde_json::json!({ "id": id, "archived": archived }));
+        }
         Action::Launch { id } => {
             let receipt = launch(&std::env::current_exe()?, &directory, id)?;
             println!("{}", serde_json::to_string(&receipt)?);

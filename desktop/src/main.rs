@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
-use game_launcher::{Game, Installation, Library, PlayStats, data_dir, launch};
+use game_launcher::{
+    Game, GameDetails, GameEdit, Installation, Library, PlayStats, data_dir, launch,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,12 +48,10 @@ struct GameLibrary {
 }
 
 #[tauri::command]
-fn games(state: State<'_, Desktop>) -> Result<GameLibrary, String> {
-    let entries = state
-        .library
-        .lock()
-        .map_err(|error| error.to_string())?
-        .games()
+fn games(state: State<'_, Desktop>, archived: Option<bool>) -> Result<GameLibrary, String> {
+    let library = state.library.lock().map_err(|error| error.to_string())?;
+    let entries = library
+        .games_with_archive_status(archived.unwrap_or_default())
         .map_err(|error| error.to_string())?;
     Ok(GameLibrary {
         entries,
@@ -70,6 +70,36 @@ fn add_game(
         .lock()
         .map_err(|error| error.to_string())?
         .add(title, installation, None)
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn game_details(state: State<'_, Desktop>, id: i64) -> Result<GameDetails, String> {
+    state
+        .library
+        .lock()
+        .map_err(|error| error.to_string())?
+        .game_details(id)
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn edit_game(state: State<'_, Desktop>, id: i64, edit: GameEdit) -> Result<Game, String> {
+    state
+        .library
+        .lock()
+        .map_err(|error| error.to_string())?
+        .edit(id, edit)
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Result<(), String> {
+    state
+        .library
+        .lock()
+        .map_err(|error| error.to_string())?
+        .set_archived(id, archived)
         .map_err(|error| format!("{error:#}"))
 }
 
@@ -208,6 +238,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             games,
             add_game,
+            game_details,
+            edit_game,
+            set_archived,
             choose_installation_path,
             launch_game,
             play_stats,

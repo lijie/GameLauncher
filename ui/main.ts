@@ -4,6 +4,24 @@ interface Game {
   has_cover: boolean;
 }
 
+interface Installation {
+  executable: string;
+  args: string[];
+  working_directory: string | null;
+}
+
+interface GameDetails {
+  title: string;
+  installation: Installation;
+}
+
+interface GameFormValues {
+  title: string;
+  executable: string;
+  argumentText: string;
+  workingDirectory: string;
+}
+
 interface PlayStats {
   first_played_unix_ms: number | null;
   last_played_unix_ms: number | null;
@@ -22,7 +40,10 @@ const search = document.querySelector<HTMLInputElement>("#search")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const refresh = document.querySelector<HTMLButtonElement>("#refresh-library")!;
 const addGame = document.querySelector<HTMLButtonElement>("#add-game")!;
-const dialog = document.querySelector<HTMLDialogElement>("#add-game-dialog")!;
+const archiveToggle = document.querySelector<HTMLButtonElement>("#show-archive")!;
+const dialog = document.querySelector<HTMLDialogElement>("#game-dialog")!;
+const formHeading = document.querySelector<HTMLHeadingElement>("#game-heading")!;
+const saveGame = document.querySelector<HTMLButtonElement>("#save-game")!;
 const form = document.querySelector<HTMLFormElement>("#game-form")!;
 const fields = document.querySelector<HTMLFieldSetElement>("#game-fields")!;
 const titleInput = document.querySelector<HTMLInputElement>("#game-title")!;
@@ -37,6 +58,8 @@ const playedDate = new Intl.DateTimeFormat(document.documentElement.lang, {
   dateStyle: "medium", timeStyle: "medium",
 });
 let games: Game[] = [];
+let showingArchive = false;
+let editing: { id: number; initial: GameFormValues } | null = null;
 
 const coverVisibility = new IntersectionObserver(entries => {
   for (const entry of entries) {
@@ -103,12 +126,22 @@ async function showPlayHistory(game: Game): Promise<void> {
   }
 }
 
+function gameAction(game: Game, label: string, onClick: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.className = "game-action";
+  button.type = "button";
+  button.textContent = label;
+  button.setAttribute("aria-label", game.title + " · " + label);
+  button.addEventListener("click", onClick);
+  return button;
+}
+
 function gameCard(game: Game): HTMLElement {
   const card = document.createElement("article");
   card.className = "game";
-  const button = document.createElement("button");
-  button.className = "game-launch";
-  button.type = "button";
+  card.dataset.gameId = String(game.id);
+  const entry = document.createElement(showingArchive ? "div" : "button");
+  entry.className = "game-entry";
 
   const cover = document.createElement("span");
   cover.className = "cover";
@@ -126,28 +159,37 @@ function gameCard(game: Game): HTMLElement {
   const title = document.createElement("span");
   title.className = "game-title";
   title.textContent = game.title;
-  button.append(cover, title);
+  entry.append(cover, title);
+  if (entry instanceof HTMLButtonElement) {
+    entry.classList.add("game-launch");
+    entry.type = "button";
+    entry.addEventListener("click", async () => {
+      entry.disabled = true;
+      try {
+        await invoke("launch_game", { id: game.id });
+        status.textContent = "已启动 " + game.title;
+      } catch (error) {
+        status.textContent = "无法启动 " + game.title + " · " + String(error);
+      } finally {
+        entry.disabled = false;
+      }
+    });
+  }
 
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    try {
-      await invoke("launch_game", { id: game.id });
-      status.textContent = "已启动 " + game.title;
-    } catch (error) {
-      status.textContent = "无法启动 " + game.title + " · " + String(error);
-    } finally {
-      button.disabled = false;
-    }
-  });
-
-  const history = document.createElement("button");
-  history.className = "game-history";
-  history.type = "button";
-  history.textContent = "游玩记录";
-  history.setAttribute("aria-label", game.title + " · 游玩记录");
-  history.addEventListener("click", () => { void showPlayHistory(game); });
-
-  card.append(button, history);
+  const actions = document.createElement("div");
+  actions.className = "game-actions";
+  const history = gameAction(game, "游玩记录", () => { void showPlayHistory(game); });
+  history.classList.add("game-history");
+  actions.append(history);
+  if (!showingArchive) {
+    actions.append(gameAction(game, "编辑", () => { void openGameForm(game); }));
+  }
+  const archiveEntry = !showingArchive;
+  const archiveAction = archiveEntry ? "归档" : "恢复";
+  actions.append(gameAction(game, archiveAction, () => {
+    void changeArchiveStatus(game, archiveEntry, archiveAction);
+  }));
+  card.append(entry, actions);
   return card;
 }
 
@@ -157,35 +199,55 @@ function renderLibrary(): HTMLImageElement[] {
   const results = games.filter(game => game.title.toLocaleLowerCase().includes(query));
   library.replaceChildren(...results.map(gameCard));
   status.textContent = results.length
-    ? results.length + " 个游戏条目"
-    : query ? "没有匹配的游戏条目" : "游戏库为空";
+    ? results.length + (showingArchive ? " 个已归档条目" : " 个游戏条目")
+    : query ? "没有匹配的游戏条目" : showingArchive ? "没有已归档的游戏条目" : "游戏库为空";
   return loadVisibleCovers();
 }
 
-async function loadLibrary(addedTitle?: string): Promise<void> {
+function setLibraryBusy(busy: boolean): void {
+  refresh.disabled = busy;
+  addGame.disabled = busy;
+  archiveToggle.disabled = busy;
+  library.inert = busy;
+}
+
+async function loadLibrary(message?: string, archived = showingArchive): Promise<void> {
   const initialLoad = search.disabled;
   const requestedAt = performance.now();
-  refresh.disabled = true;
-  addGame.disabled = true;
+  setLibraryBusy(true);
   try {
     const { entries, measure_startup } = await invoke<{
       entries: Game[]; measure_startup: boolean;
-    }>("games");
+    }>("games", { archived });
     const receivedAt = performance.now();
     games = entries;
+    showingArchive = archived;
+    archiveToggle.setAttribute("aria-pressed", String(archived));
+    addGame.hidden = archived;
     const visibleCovers = renderLibrary();
     search.disabled = false;
-    if (addedTitle) status.textContent = "已添加 " + addedTitle;
+    if (message) status.textContent = message;
     if (initialLoad && measure_startup) {
       void recordStartup(games, visibleCovers, receivedAt - requestedAt, performance.now() - receivedAt)
         .catch(console.warn);
     }
   } catch (error) {
-    const saved = addedTitle ? "已添加 " + addedTitle + "。" : "";
-    status.textContent = saved + "无法读取游戏库 · " + String(error);
+    status.textContent = (message ? message + "。" : "") + "无法读取游戏库 · " + String(error);
   } finally {
-    refresh.disabled = false;
-    addGame.disabled = false;
+    setLibraryBusy(false);
+  }
+}
+
+async function changeArchiveStatus(game: Game, archived: boolean, action: string): Promise<void> {
+  setLibraryBusy(true);
+  try {
+    await invoke("set_archived", { id: game.id, archived });
+    await loadLibrary("已" + action + " " + game.title);
+    archiveToggle.focus();
+  } catch (error) {
+    status.textContent = "无法" + action + " " + game.title + " · " + String(error);
+  } finally {
+    setLibraryBusy(false);
   }
 }
 
@@ -237,12 +299,12 @@ async function recordStartup(
 
 search.addEventListener("input", renderLibrary);
 refresh.addEventListener("click", () => { void loadLibrary(); });
-addGame.addEventListener("click", () => {
-  form.reset();
-  showFormError();
-  dialog.showModal();
+archiveToggle.addEventListener("click", async () => {
+  await loadLibrary(undefined, !showingArchive);
+  archiveToggle.focus();
 });
-document.querySelector("#cancel-add")!.addEventListener("click", () => dialog.close());
+addGame.addEventListener("click", () => { void openGameForm(); });
+document.querySelector("#cancel-game")!.addEventListener("click", () => dialog.close());
 dialog.addEventListener("cancel", event => {
   if (fields.disabled) event.preventDefault();
 });
@@ -253,27 +315,86 @@ document.querySelector("#browse-cwd")!.addEventListener("click", () => {
   void choosePath(workingDirectory, "working_directory");
 });
 
+async function openGameForm(game?: Game): Promise<void> {
+  editing = null;
+  form.reset();
+  showFormError();
+  formHeading.textContent = game ? "编辑游戏" : "添加游戏";
+  saveGame.textContent = game ? "保存更改" : "添加到游戏库";
+  fields.disabled = Boolean(game);
+  dialog.showModal();
+  if (!game) return;
+
+  try {
+    const original = await invoke<GameDetails>("game_details", { id: game.id });
+    const installation = original.installation;
+    titleInput.value = original.title;
+    executable.value = installation.executable;
+    workingDirectory.value = installation.working_directory ?? "";
+    // Preserve a final empty argument when displaying the argument list.
+    args.value = installation.args.join("\n") + (installation.args.at(-1) === "" ? "\n" : "");
+    editing = { id: game.id, initial: gameFormValues() };
+  } catch (error) {
+    dialog.close();
+    status.textContent = "无法读取游戏配置 · " + String(error);
+  } finally {
+    fields.disabled = false;
+    if (dialog.open) titleInput.focus();
+  }
+}
+
+function gameFormValues(): GameFormValues {
+  return {
+    title: titleInput.value,
+    executable: executable.value,
+    argumentText: args.value,
+    workingDirectory: workingDirectory.value,
+  };
+}
+
 form.addEventListener("submit", async event => {
   event.preventDefault();
   if (fields.disabled) return;
   fields.disabled = true;
   showFormError();
-  const argumentLines = args.value;
+  const values = gameFormValues();
+  const launchArgs = values.argumentText
+    ? values.argumentText.replace(/\n$/, "").split("\n")
+    : [];
   try {
-    const game = await invoke<Game>("add_game", {
-      title: titleInput.value,
-      installation: {
-        executable: executable.value.trim(),
-        args: argumentLines ? argumentLines.replace(/\n$/, "").split("\n") : [],
-        working_directory: workingDirectory.value.trim() || null,
-      },
-    });
+    let game: Game;
+    if (editing) {
+      const { initial } = editing;
+      const cwdChanged = values.workingDirectory !== initial.workingDirectory;
+      const cwdEdit = values.workingDirectory.trim() ? { set: values.workingDirectory } : "clear";
+      game = await invoke<Game>("edit_game", {
+        id: editing.id,
+        edit: {
+          title: values.title !== initial.title ? values.title : undefined,
+          executable: values.executable !== initial.executable ? values.executable : undefined,
+          args: values.argumentText !== initial.argumentText ? launchArgs : undefined,
+          working_directory: cwdChanged ? cwdEdit : undefined,
+        },
+      });
+    } else {
+      game = await invoke<Game>("add_game", {
+        title: values.title,
+        installation: {
+          executable: values.executable.trim(),
+          args: launchArgs,
+          working_directory: values.workingDirectory.trim() || null,
+        },
+      });
+    }
     dialog.close();
     search.value = "";
-    await loadLibrary(game.title);
-    addGame.focus();
+    await loadLibrary((editing ? "已保存 " : "已添加 ") + game.title);
+    const focusTarget = editing
+      ? library.querySelector<HTMLButtonElement>('[data-game-id="' + game.id + '"] .game-launch')
+      : addGame;
+    (focusTarget ?? archiveToggle).focus();
   } catch (error) {
-    showFormError("无法添加游戏 · " + String(error));
+    showFormError((editing ? "无法保存更改" : "无法添加游戏") + " · " + String(error));
   } finally {
     fields.disabled = false;
   }
