@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>游戏启动器</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <header class="toolbar">
+      <h1>游戏库</h1>
+      <label for="search">搜索游戏</label>
+      <input id="search" type="search" placeholder="输入游戏名" disabled>
+    </header>
+    <main>
+      <p id="status" role="status">正在读取游戏库…</p>
+      <div id="library" class="library" aria-label="游戏库"></div>
+    </main>
+  </body>
+</html>

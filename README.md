@@ -1,0 +1,44 @@
+# Windows 游戏启动器原型
+
+这是个人游戏启动器的 Windows 11 x64 技术原型。桌面端用 Tauri 2 和 TypeScript 显示可搜索的封面网格，CLI 与桌面端共享本机 SQLite 游戏库。每次游玩由独立进程计时，游戏退出后保存游玩会话。
+
+## 构建
+
+准备好 Node.js、Rust MSVC 工具链、Visual Studio C++ 生成工具和 WebView2 Runtime。在仓库根目录运行以下命令。
+
+```powershell
+npm ci
+npm run typecheck
+npm run build
+cargo build --locked --release --workspace
+cargo test --locked --workspace
+```
+
+将 `game-launcher.exe` 和 `game-launcher-desktop.exe` 放在同一目录即可使用桌面端。CLI 可单独运行。
+
+## 使用
+
+```powershell
+$cli = '.\target\release\game-launcher.exe'
+& $cli add '我的游戏' 'C:\Games\Example\Game.exe' --cover 'C:\Covers\Example.jpg'
+& $cli list
+& $cli launch 1
+& $cli sessions 1
+.\target\release\game-launcher-desktop.exe
+```
+
+`launch` 和 `sessions` 接收 `list` 显示的游戏条目 ID。`add` 接受可选的 JPEG 封面、`--cwd` 和可重复提供的 `--arg`。游戏库默认存放在 `%LOCALAPPDATA%\GameLauncherPrototype`，可设定 `GAME_LAUNCHER_DATA_DIR` 使用独立游戏库。桌面端通过点击封面或聚焦后按 Enter 启动游戏。
+
+游玩会话跟踪指定 `.exe` 的进程，后台进程以 Windows 排除睡眠的时钟计时。CLI 返回表示 Windows 已创建指定进程且已保存会话起点。验收脚本随后确认实际游戏窗口出现。若游戏通过启动壳转交给另一个进程，会话会随指定进程退出。意外断电或重启后的游玩会话恢复由后续票据处理。
+
+## Windows 原型验收
+
+在交互式 PowerShell 7 会话中，选择一个可直接启动及正常关闭的本机游戏。脚本会启动并关闭两次游戏窗口，并在 `.local/validation/` 中保留独立测试库与 JSON 报告。
+
+```powershell
+.\scripts\validate-windows.ps1 -GameTitle '我的游戏' -GameExe 'C:\Games\Example\Game.exe'
+```
+
+脚本生成 200 张不同的 480 × 720 JPEG 封面，记录从启动 GUI 到首屏封面完成解码且可操作的时间，通过 CLI 和 GUI 各启动游戏一次，并在关闭 GUI 后每秒记录后台进程的内存，最后检查游玩会话和后台进程退出状态。
+
+验收结果和选型见 [01 跑通 Windows 技术原型](.scratch/game-launcher/issues/01-validate-windows-prototype.md)。

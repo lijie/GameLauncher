@@ -1,0 +1,26 @@
+{
+  "productName": "游戏启动器",
+  "version": "0.1.0",
+  "identifier": "com.game-launcher.prototype",
+  "build": {
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "游戏启动器",
+        "width": 1100,
+        "height": 780,
+        "minWidth": 420,
+        "minHeight": 420
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' http://cover.localhost"
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

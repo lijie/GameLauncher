@@ -1,0 +1,9 @@
+{
+  "name": "game-launcher-prototype",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && node scripts/copy-ui.mjs"
+  },
+  "devDependencies": { "typescript": "5.9.3" }
+}
