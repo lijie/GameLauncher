@@ -14,6 +14,30 @@ const { invoke } = window.__TAURI__.core;
 const library = document.querySelector<HTMLDivElement>("#library")!;
 const search = document.querySelector<HTMLInputElement>("#search")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
+const coverVisibility = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (entry.isIntersecting && entry.target instanceof HTMLImageElement) requestCover(entry.target);
+  }
+});
+
+function requestCover(image: HTMLImageElement): void {
+  const source = image.dataset.src;
+  if (source) {
+    coverVisibility.unobserve(image);
+    image.src = source;
+  }
+}
+
+function loadVisibleCovers(): HTMLImageElement[] {
+  const visible = Array.from(library.querySelectorAll("img")).filter(image => {
+    const bounds = image.getBoundingClientRect();
+    if (bounds.top < window.innerHeight && bounds.bottom > 0) return true;
+    coverVisibility.observe(image);
+    return false;
+  });
+  visible.forEach(requestCover);
+  return visible;
+}
 
 function gameCard(game: Game): HTMLButtonElement {
   const button = document.createElement("button");
@@ -27,10 +51,9 @@ function gameCard(game: Game): HTMLButtonElement {
   if (game.has_cover) {
     const image = new Image();
     image.alt = "";
-    image.loading = "lazy";
     image.decoding = "async";
     image.addEventListener("error", () => { cover.textContent = game.title; }, { once: true });
-    image.src = "http://cover.localhost/" + game.id;
+    image.dataset.src = "http://cover.localhost/" + game.id;
     cover.replaceChildren(image);
   }
 
@@ -55,32 +78,45 @@ function gameCard(game: Game): HTMLButtonElement {
 }
 
 async function loadLibrary(): Promise<void> {
+  const requestedAt = performance.now();
   const { entries: games, measure_startup } = await invoke<{
     entries: Game[]; measure_startup: boolean;
   }>("games");
-  function render(): void {
+  const receivedAt = performance.now();
+  function render(): HTMLImageElement[] {
+    coverVisibility.disconnect();
     const query = search.value.trim().toLocaleLowerCase();
     const results = games.filter(game => game.title.toLocaleLowerCase().includes(query));
     library.replaceChildren(...results.map(gameCard));
     status.textContent = results.length ? results.length + " 个游戏条目" : "没有匹配的游戏条目";
+    return loadVisibleCovers();
   }
-  render();
+  const visibleCovers = render();
   search.addEventListener("input", render);
   search.disabled = false;
-  if (measure_startup) void recordStartup(games).catch(console.warn);
+  if (measure_startup) {
+    void recordStartup(games, visibleCovers, receivedAt - requestedAt, performance.now() - receivedAt)
+      .catch(console.warn);
+  }
 }
 
-async function recordStartup(games: Game[]): Promise<void> {
-  const visibleCovers = Array.from(library.querySelectorAll("img")).filter(image => {
-    const bounds = image.getBoundingClientRect();
-    return bounds.top < window.innerHeight && bounds.bottom > 0;
-  });
-  const decoded = await Promise.allSettled(visibleCovers.map(image => {
-    image.loading = "eager";
-    return image.decode();
-  }));
+async function recordStartup(
+  games: Game[],
+  visibleCovers: HTMLImageElement[],
+  libraryIpcMs: number,
+  renderMs: number,
+): Promise<void> {
+  const coversStartedAt = performance.now();
+  const decoded = await Promise.allSettled(visibleCovers.map(image => image.decode()));
+  const decodedAt = performance.now();
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   await invoke("library_ready", {
+    frontend: {
+      library_ipc_ms: libraryIpcMs,
+      render_ms: renderMs,
+      covers_ms: decodedAt - coversStartedAt,
+      paint_ms: performance.now() - decodedAt,
+    },
     entries: games.length,
     coveredEntries: games.filter(game => game.has_cover).length,
     visibleCovers: visibleCovers.length,

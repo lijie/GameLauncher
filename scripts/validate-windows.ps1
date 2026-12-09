@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)] [string] $GameExe,
     [Parameter(Mandatory)] [string] $GameTitle,
-    [ValidateRange(5, 60)] [int] $SampleSeconds = 30
+    [ValidateRange(5, 60)] [int] $SampleSeconds = 30,
+    [switch] $StartupOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -16,7 +17,7 @@ $GameExe = (Resolve-Path -LiteralPath $GameExe).Path
 if (!(Test-Path -LiteralPath $cli) -or !(Test-Path -LiteralPath $desktop)) {
     throw 'Build both release executables before measuring.'
 }
-if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($GameExe)) -ErrorAction SilentlyContinue) {
+if (!$StartupOnly -and (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($GameExe)) -ErrorAction SilentlyContinue)) {
     throw 'The selected game is already running. Close it before measuring.'
 }
 
@@ -150,6 +151,9 @@ try {
         if ($ready.entries -ne 200 -or $ready.covered_entries -ne 200 -or $ready.visible_covers -eq 0 -or $ready.visible_covers -ne $ready.decoded_covers) {
             throw 'The GUI did not expose 200 entries with decoded covers in the first viewport.'
         }
+        if ($ready.cover_requests -gt $ready.visible_covers) {
+            throw "Requested $($ready.cover_requests) covers before readiness for $($ready.visible_covers) visible cards."
+        }
         $card = Find-GameCard $gui $GameTitle
         if (!$card.Current.IsEnabled) { throw 'The game card is disabled.' }
         Close-Window $gui 'The GUI'
@@ -157,6 +161,10 @@ try {
     })
     $startup | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $directory 'startup.json')
     Write-Host 'Finished five GUI startup runs.'
+    if ($StartupOnly) {
+        $startup | ConvertTo-Json -Depth 6
+        return
+    }
 
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     $receipt = Invoke-Launcher launch $gameEntry.id

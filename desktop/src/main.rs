@@ -1,9 +1,10 @@
 #![windows_subsystem = "windows"]
 
 use game_launcher::{Game, Library, data_dir, launch};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tauri::http::{Response, StatusCode};
 use tauri::{Manager, State};
@@ -12,8 +13,29 @@ struct Desktop {
     library: Mutex<Library>,
     directory: PathBuf,
     cli: PathBuf,
+    startup: Option<StartupMeasurement>,
+}
+
+struct StartupMeasurement {
+    file: PathBuf,
     started: Instant,
-    ready_file: Option<PathBuf>,
+    database_ms: f64,
+    window_ms: OnceLock<f64>,
+    cover_requests: AtomicUsize,
+}
+
+impl StartupMeasurement {
+    fn elapsed_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct FrontendStartup {
+    library_ipc_ms: f64,
+    render_ms: f64,
+    covers_ms: f64,
+    paint_ms: f64,
 }
 
 #[derive(Serialize)]
@@ -32,7 +54,7 @@ fn games(state: State<'_, Desktop>) -> Result<GameLibrary, String> {
         .map_err(|error| error.to_string())?;
     Ok(GameLibrary {
         entries,
-        measure_startup: state.ready_file.is_some(),
+        measure_startup: state.startup.is_some(),
     })
 }
 
@@ -56,16 +78,21 @@ fn library_ready(
     covered_entries: usize,
     visible_covers: usize,
     decoded_covers: usize,
+    frontend: FrontendStartup,
 ) -> Result<(), String> {
-    if let Some(file) = &state.ready_file {
+    if let Some(startup) = &state.startup {
         let metrics = serde_json::json!({
-            "native_ms": state.started.elapsed().as_secs_f64() * 1000.0,
+            "native_ms": startup.elapsed_ms(),
+            "database_ms": startup.database_ms,
+            "window_ms": startup.window_ms.get(),
+            "cover_requests": startup.cover_requests.load(Ordering::Relaxed),
+            "frontend": frontend,
             "entries": entries,
             "covered_entries": covered_entries,
             "visible_covers": visible_covers,
             "decoded_covers": decoded_covers,
         });
-        std::fs::write(file, metrics.to_string()).map_err(|error| error.to_string())?;
+        std::fs::write(&startup.file, metrics.to_string()).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -74,20 +101,35 @@ fn main() {
     let started = Instant::now();
     let directory = data_dir().expect("Find the game library directory");
     let library = Library::open(&directory).expect("Open the game library");
+    let database_ms = started.elapsed().as_secs_f64() * 1000.0;
     let cli = std::env::current_exe()
         .expect("Find the desktop executable")
         .with_file_name("game-launcher.exe");
-    let ready_file = std::env::var_os("GAME_LAUNCHER_READY_FILE").map(PathBuf::from);
+    let startup = std::env::var_os("GAME_LAUNCHER_READY_FILE").map(|file| StartupMeasurement {
+        file: PathBuf::from(file),
+        started,
+        database_ms,
+        window_ms: OnceLock::new(),
+        cover_requests: AtomicUsize::new(0),
+    });
     tauri::Builder::default()
         .manage(Desktop {
             library: Mutex::new(library),
             directory,
             cli,
-            started,
-            ready_file,
+            startup,
+        })
+        .setup(|app| {
+            if let Some(startup) = &app.state::<Desktop>().startup {
+                let _ = startup.window_ms.set(startup.elapsed_ms());
+            }
+            Ok(())
         })
         .register_uri_scheme_protocol("cover", |context, request| {
             let state = context.app_handle().state::<Desktop>();
+            if let Some(startup) = &state.startup {
+                startup.cover_requests.fetch_add(1, Ordering::Relaxed);
+            }
             let cover = request
                 .uri()
                 .path()

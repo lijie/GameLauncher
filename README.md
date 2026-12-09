@@ -41,4 +41,6 @@ $cli = '.\target\release\game-launcher.exe'
 
 脚本生成 200 张不同的 480 × 720 JPEG 封面，记录从启动 GUI 到首屏封面完成解码且可操作的时间，通过 CLI 和 GUI 各启动游戏一次，并在关闭 GUI 后每秒记录后台进程的内存，最后检查游玩会话和后台进程退出状态。
 
+仅复测启动时，在命令末尾加 `-StartupOnly`。每轮验证首屏封面已解码，仅请求了首屏封面，并在 JSON 中记录数据库打开、窗口创建、游戏库读取、封面解码和绘制耗时。
+
 验收结果和选型见 [01 跑通 Windows 技术原型](.scratch/game-launcher/issues/01-validate-windows-prototype.md)。
