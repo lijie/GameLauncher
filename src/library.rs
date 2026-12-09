@@ -1,3 +1,4 @@
+use crate::session::{ProcessCreation, process_is_running, worker_event_exists};
 use anyhow::{Context, Result, bail};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -6,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn data_dir() -> Result<PathBuf> {
     if let Some(directory) = env::var_os("GAME_LAUNCHER_DATA_DIR") {
@@ -40,6 +43,15 @@ pub struct PlaySession {
     ended_unix_ms: Option<u64>,
     duration_ms: Option<u64>,
     exit_code: Option<i32>,
+    status: PlaySessionStatus,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PlaySessionStatus {
+    Active,
+    Completed,
+    Interrupted,
 }
 
 #[derive(Serialize)]
@@ -52,10 +64,11 @@ pub struct PlayStats {
 impl Library {
     pub fn open(directory: &Path) -> Result<Self> {
         fs::create_dir_all(directory)?;
-        let connection = Connection::open(directory.join("library.sqlite3"))?;
-        connection.busy_timeout(Duration::from_secs(5))?;
+        let mut connection = Connection::open(directory.join("library.sqlite3"))?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
         connection.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS games (
                  id INTEGER PRIMARY KEY,
@@ -81,7 +94,24 @@ impl Library {
              CREATE UNIQUE INDEX IF NOT EXISTS one_active_session
              ON play_sessions(game_id) WHERE ended_unix_ms IS NULL;",
         )?;
-        Ok(Self(connection))
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? == 0 {
+            let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another entry point may have migrated while this connection waited for the lock.
+            if migration.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? == 0
+            {
+                migration.execute_batch(
+                    "ALTER TABLE play_sessions ADD COLUMN worker_token TEXT;
+                     ALTER TABLE play_sessions ADD COLUMN game_created_at INTEGER;
+                     ALTER TABLE play_sessions ADD COLUMN checkpoint_unix_ms INTEGER;
+                     ALTER TABLE play_sessions ADD COLUMN interrupted INTEGER NOT NULL DEFAULT 0;
+                     PRAGMA user_version = 1;",
+                )?;
+            }
+            migration.commit()?;
+        }
+        let library = Self(connection);
+        library.recover_interrupted_sessions()?;
+        Ok(library)
     }
 
     pub fn add(
@@ -202,10 +232,13 @@ impl Library {
             args: serde_json::from_str(&args)?,
             working_directory: working_directory.map(PathBuf::from),
         };
+        let worker_token =
+            transaction.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?;
         Ok(PendingSession {
             transaction,
             game_id: id,
             installation,
+            worker_token,
         })
     }
 
@@ -219,7 +252,7 @@ impl Library {
         let finish = || {
             self.0.execute(
                 "UPDATE play_sessions SET ended_unix_ms = ?1, duration_ms = ?2, exit_code = ?3
-             WHERE id = ?4",
+                 WHERE id = ?4 AND ended_unix_ms IS NULL",
                 params![ended_unix_ms, duration_ms, exit_code, id],
             )
         };
@@ -237,22 +270,106 @@ impl Library {
         Ok(())
     }
 
+    pub(crate) fn checkpoint_session(
+        &self,
+        id: i64,
+        checkpoint_unix_ms: u64,
+        duration_ms: u64,
+    ) -> Result<()> {
+        // A checkpoint must not wait behind another writer while the game can exit.
+        self.0.busy_timeout(Duration::ZERO)?;
+        let checkpoint = self.0.execute(
+            "UPDATE play_sessions SET checkpoint_unix_ms = ?1, duration_ms = ?2
+             WHERE id = ?3 AND ended_unix_ms IS NULL",
+            params![checkpoint_unix_ms, duration_ms, id],
+        );
+        self.0.busy_timeout(BUSY_TIMEOUT)?;
+        match checkpoint {
+            // A contended checkpoint can be skipped. The next one includes all prior awake time.
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == ErrorCode::DatabaseBusy =>
+            {
+                Ok(())
+            }
+            result => {
+                result?;
+                Ok(())
+            }
+        }
+    }
+
+    fn recover_interrupted_sessions(&self) -> Result<()> {
+        struct ActiveSession {
+            id: i64,
+            worker_pid: u32,
+            worker_token: Option<String>,
+            game_pid: u32,
+            game_created_at: Option<u64>,
+            started_unix_ms: u64,
+        }
+        let active = {
+            let mut query = self.0.prepare(
+                "SELECT id, worker_pid, worker_token, game_pid, game_created_at, started_unix_ms
+                 FROM play_sessions WHERE ended_unix_ms IS NULL",
+            )?;
+            query
+                .query_map([], |row| {
+                    Ok(ActiveSession {
+                        id: row.get(0)?,
+                        worker_pid: row.get(1)?,
+                        worker_token: row.get(2)?,
+                        game_pid: row.get(3)?,
+                        game_created_at: row.get(4)?,
+                        started_unix_ms: row.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for session in active {
+            let worker_running = match session.worker_token {
+                Some(token) => worker_event_exists(&token)?,
+                None => process_is_running(
+                    session.worker_pid,
+                    ProcessCreation::NoLaterThanUnixMs(session.started_unix_ms),
+                )?,
+            };
+            if worker_running {
+                continue;
+            }
+            // Keep the duplicate-launch guard if the game survived the loss of its worker.
+            if let Some(created_at) = session.game_created_at
+                && process_is_running(session.game_pid, ProcessCreation::Exact(created_at))?
+            {
+                continue;
+            }
+            self.0.execute(
+                "UPDATE play_sessions
+                 SET ended_unix_ms = COALESCE(checkpoint_unix_ms, started_unix_ms),
+                     duration_ms = COALESCE(duration_ms, 0), interrupted = 1
+                 WHERE id = ?1 AND ended_unix_ms IS NULL",
+                [session.id],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn play_stats(&self, id: i64) -> Result<PlayStats> {
+        self.recover_interrupted_sessions()?;
         // Session IDs preserve recording order across wall-clock adjustments.
         self.0
             .query_row(
-                "WITH completed AS (
+                "WITH recorded AS (
                      SELECT MIN(id) AS first_id, MAX(id) AS last_id,
                             COALESCE(SUM(duration_ms), 0) AS total_played_ms
                      FROM play_sessions
                      WHERE game_id = ?1 AND ended_unix_ms IS NOT NULL
                  )
                  SELECT first_session.started_unix_ms, last_session.started_unix_ms,
-                        completed.total_played_ms
+                        recorded.total_played_ms
                  FROM games
-                 CROSS JOIN completed
-                 LEFT JOIN play_sessions AS first_session ON first_session.id = completed.first_id
-                 LEFT JOIN play_sessions AS last_session ON last_session.id = completed.last_id
+                 CROSS JOIN recorded
+                 LEFT JOIN play_sessions AS first_session ON first_session.id = recorded.first_id
+                 LEFT JOIN play_sessions AS last_session ON last_session.id = recorded.last_id
                  WHERE games.id = ?1",
                 [id],
                 |row| {
@@ -268,19 +385,30 @@ impl Library {
     }
 
     pub fn sessions(&self, id: i64) -> Result<Vec<PlaySession>> {
+        self.recover_interrupted_sessions()?;
         let mut query = self.0.prepare(
-            "SELECT id, game_pid, worker_pid, started_unix_ms, ended_unix_ms, duration_ms, exit_code
+            "SELECT id, game_pid, worker_pid, started_unix_ms, ended_unix_ms, duration_ms, exit_code,
+                    interrupted
              FROM play_sessions WHERE game_id = ?1 ORDER BY id DESC",
         )?;
         let rows = query.query_map([id], |row| {
+            let ended_unix_ms: Option<u64> = row.get(4)?;
+            let status = if row.get::<_, bool>(7)? {
+                PlaySessionStatus::Interrupted
+            } else if ended_unix_ms.is_some() {
+                PlaySessionStatus::Completed
+            } else {
+                PlaySessionStatus::Active
+            };
             Ok(PlaySession {
                 id: row.get(0)?,
                 game_pid: row.get(1)?,
                 worker_pid: row.get(2)?,
                 started_unix_ms: row.get(3)?,
-                ended_unix_ms: row.get(4)?,
+                ended_unix_ms,
                 duration_ms: row.get(5)?,
                 exit_code: row.get(6)?,
+                status,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -291,6 +419,7 @@ pub(crate) struct PendingSession<'a> {
     transaction: Transaction<'a>,
     game_id: i64,
     pub(crate) installation: Installation,
+    pub(crate) worker_token: String,
 }
 
 impl PendingSession<'_> {
@@ -299,11 +428,20 @@ impl PendingSession<'_> {
         started_unix_ms: u64,
         game_pid: u32,
         worker_pid: u32,
+        game_created_at: u64,
     ) -> Result<i64> {
         self.transaction.execute(
-            "INSERT INTO play_sessions (game_id, started_unix_ms, game_pid, worker_pid)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![self.game_id, started_unix_ms, game_pid, worker_pid],
+            "INSERT INTO play_sessions
+                 (game_id, started_unix_ms, game_pid, worker_pid, worker_token, game_created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                self.game_id,
+                started_unix_ms,
+                game_pid,
+                worker_pid,
+                self.worker_token,
+                game_created_at
+            ],
         )?;
         let session_id = self.transaction.last_insert_rowid();
         self.transaction.commit()?;

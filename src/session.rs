@@ -7,13 +7,21 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
-use std::{fs, mem, ptr};
-use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fs, mem, ptr, thread};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
+    FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateEventW, CreateProcessW, GetProcessTimes, OpenEventW, OpenProcess,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOW,
+    SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct LaunchReceipt {
@@ -42,12 +50,7 @@ pub fn launch(cli: &Path, directory: &Path, id: i64) -> Result<LaunchReceipt> {
         if exited {
             bail!("Session worker exited before confirming launch");
         }
-        // The owned handle remains valid until this function returns.
-        match unsafe { WaitForSingleObject(worker.as_raw_handle(), 10) } {
-            WAIT_OBJECT_0 => exited = true,
-            WAIT_TIMEOUT => {}
-            _ => return Err(io::Error::last_os_error().into()),
-        }
+        exited = process_exited(&worker, 10)?;
     }
 }
 
@@ -94,27 +97,61 @@ fn spawn_worker(cli: &Path, directory: &Path, id: i64, receipt: &Path) -> Result
 pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
     let started = (|| {
         let mut library = Library::open(directory)?;
-        let (game, receipt, started_ticks) = start_game(&mut library, id)?;
-        Ok::<_, anyhow::Error>((library, game, receipt, started_ticks))
+        let session = start_game(&mut library, id)?;
+        Ok::<_, anyhow::Error>((library, session))
     })();
-    let (library, mut game, receipt, started_ticks) = match started {
+    let (library, session) = match started {
         Ok(started) => started,
         Err(error) => {
             let _ = send_receipt(receipt_file, Err(format!("{error:#}")));
             return Err(error);
         }
     };
+    let StartedSession {
+        mut game,
+        receipt,
+        started_ticks,
+        worker_event: _worker_event,
+    } = session;
 
     let session_id = receipt.session_id;
     // Once the session is saved, even an exited caller must not prevent recording.
     let _ = send_receipt(receipt_file, Ok(receipt));
-    let status = game.wait()?;
-    let duration_ms = awake_ticks()?.saturating_sub(started_ticks) / 10_000;
-    library.finish_session(session_id, unix_ms()?, duration_ms, status.code())
+    // Sample the exit independently of any SQLite checkpoint or disk flush.
+    let (finished, exit) = mpsc::channel();
+    let elapsed_ms =
+        move || -> Result<u64> { Ok(awake_ticks()?.saturating_sub(started_ticks) / 10_000) };
+    thread::Builder::new().spawn(move || {
+        let result = (|| -> Result<_> {
+            let status = game.wait()?;
+            Ok((unix_ms()?, elapsed_ms()?, status.code()))
+        })();
+        let _ = finished.send(result);
+    })?;
+    loop {
+        match exit.recv_timeout(CHECKPOINT_INTERVAL) {
+            Ok(result) => {
+                let (ended_unix_ms, duration_ms, exit_code) = result?;
+                return library.finish_session(session_id, ended_unix_ms, duration_ms, exit_code);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                library.checkpoint_session(session_id, unix_ms()?, elapsed_ms()?)?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
-fn start_game(library: &mut Library, id: i64) -> Result<(Child, LaunchReceipt, u64)> {
+struct StartedSession {
+    game: Child,
+    receipt: LaunchReceipt,
+    started_ticks: u64,
+    worker_event: OwnedHandle,
+}
+
+fn start_game(library: &mut Library, id: i64) -> Result<StartedSession> {
     let pending = library.prepare_session(id)?;
+    let worker_event = create_worker_event(&pending.worker_token)?;
     let installation = &pending.installation;
     let working_directory = installation
         .working_directory
@@ -134,7 +171,9 @@ fn start_game(library: &mut Library, id: i64) -> Result<(Child, LaunchReceipt, u
 
     let worker_pid = process::id();
     let game_pid = game.id();
-    let session_id = match pending.confirm(started_unix_ms, game_pid, worker_pid) {
+    let confirmed = process_creation_time(game.as_raw_handle())
+        .and_then(|created_at| pending.confirm(started_unix_ms, game_pid, worker_pid, created_at));
+    let session_id = match confirmed {
         Ok(session_id) => session_id,
         Err(error) => {
             let _ = game.kill();
@@ -142,15 +181,111 @@ fn start_game(library: &mut Library, id: i64) -> Result<(Child, LaunchReceipt, u
             return Err(error.context("Could not save the new play session"));
         }
     };
-    Ok((
+    Ok(StartedSession {
         game,
-        LaunchReceipt {
+        receipt: LaunchReceipt {
             session_id,
             game_pid,
             worker_pid,
         },
         started_ticks,
-    ))
+        worker_event,
+    })
+}
+
+fn process_exited(process: &impl AsRawHandle, timeout_ms: u32) -> io::Result<bool> {
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), timeout_ms) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn worker_event_name(token: &str) -> Vec<u16> {
+    format!("Global\\GameLauncherWorker-{token}")
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
+fn create_worker_event(token: &str) -> Result<OwnedHandle> {
+    let name = worker_event_name(token);
+    let event = unsafe { CreateEventW(ptr::null(), 0, 0, name.as_ptr()) };
+    let error = io::Error::last_os_error();
+    if event.is_null() {
+        return Err(error.into());
+    }
+    let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    if error.raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
+        bail!("Play session worker event already exists");
+    }
+    Ok(event)
+}
+
+pub(crate) fn worker_event_exists(token: &str) -> Result<bool> {
+    let name = worker_event_name(token);
+    // Windows closes the worker's event handle when the worker exits or the system restarts.
+    let event = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+    if !event.is_null() {
+        drop(unsafe { OwnedHandle::from_raw_handle(event) });
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_FILE_NOT_FOUND) => Ok(false),
+        Some(ERROR_ACCESS_DENIED) => Ok(true),
+        _ => Err(error.into()),
+    }
+}
+
+pub(crate) enum ProcessCreation {
+    Exact(u64),
+    NoLaterThanUnixMs(u64),
+}
+
+pub(crate) fn process_is_running(pid: u32, expected: ProcessCreation) -> Result<bool> {
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if process.is_null() {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_INVALID_PARAMETER) => Ok(false),
+            // Keep a PID-only legacy worker active when its identity cannot be checked.
+            Some(ERROR_ACCESS_DENIED) => {
+                Ok(matches!(expected, ProcessCreation::NoLaterThanUnixMs(_)))
+            }
+            _ => Err(error.into()),
+        };
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    if process_exited(&process, 0)? {
+        return Ok(false);
+    }
+    let created_at = process_creation_time(process.as_raw_handle())?;
+    Ok(match expected {
+        ProcessCreation::Exact(expected) => created_at == expected,
+        // Legacy workers only recorded the PID. Rule out processes created after the session.
+        ProcessCreation::NoLaterThanUnixMs(started_unix_ms) => {
+            const FILETIME_UNIX_OFFSET_MS: u64 = 11_644_473_600_000;
+            created_at / 10_000 <= started_unix_ms + FILETIME_UNIX_OFFSET_MS
+        }
+    })
+}
+
+fn process_creation_time(process: HANDLE) -> Result<u64> {
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    if unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
 fn send_receipt(file: &Path, receipt: Result<LaunchReceipt, String>) -> Result<()> {

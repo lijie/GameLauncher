@@ -32,7 +32,7 @@ enum Action {
     Launch { id: i64 },
     /// List play sessions for a game.
     Sessions { id: i64 },
-    /// Show first played, last played, and total time for completed sessions.
+    /// Show first played, last played, and total time for completed and interrupted sessions.
     Stats { id: i64 },
     #[command(hide = true)]
     Track { id: i64, receipt: PathBuf },

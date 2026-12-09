@@ -137,6 +137,7 @@ fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
         assert_eq!(active[0]["id"], receipt["session_id"]);
         assert_eq!(active[0]["game_pid"], receipt["game_pid"]);
         assert_eq!(active[0]["worker_pid"], receipt["worker_pid"]);
+        assert_eq!(active[0]["status"], "active");
         assert!(active[0]["ended_unix_ms"].is_null());
         assert_already_running(invoke(&data, &["launch", &id]));
         assert_eq!(json(invoke(&data, &["stats", &id])), previous_stats);
@@ -147,6 +148,7 @@ fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
         let completed = &sessions[0];
         let duration = completed["duration_ms"].as_u64().unwrap();
         assert_eq!(completed["id"], receipt["session_id"]);
+        assert_eq!(completed["status"], "completed");
         assert_eq!(completed["exit_code"], 0);
         assert!(u128::from(duration) >= idle_time.as_millis());
         assert_eq!(sessions.as_array().unwrap().len(), play);
@@ -262,4 +264,152 @@ fn clock_adjustments_do_not_reorder_completed_play_sessions() {
             "total_played_ms": 1000
         })
     );
+}
+
+#[test]
+fn a_lost_worker_is_recovered_once_at_its_last_saved_duration() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    };
+
+    let data = TempDir::new().unwrap();
+    let cwd = data.path().join("Interrupted game");
+    let id = add_game_with_finish_signal(&data, "Interrupted game", &cwd);
+    let receipt = json(invoke(&data, &["launch", &id]));
+    let worker_pid = receipt["worker_pid"].as_u64().unwrap() as u32;
+    let worker = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, worker_pid) };
+    assert!(!worker.is_null());
+    let worker = unsafe { OwnedHandle::from_raw_handle(worker) };
+    let game_pid = receipt["game_pid"].as_u64().unwrap() as u32;
+    let game = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, game_pid) };
+    assert!(!game.is_null());
+    let game = unsafe { OwnedHandle::from_raw_handle(game) };
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let sessions = json(invoke(&data, &["sessions", &id]));
+        let session = &sessions[0];
+        assert!(session["ended_unix_ms"].is_null());
+        if session["duration_ms"]
+            .as_u64()
+            .is_some_and(|duration| duration > 0)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Play session did not save progress"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(json(invoke(&data, &["stats", &id]))["total_played_ms"], 0);
+
+    assert_ne!(unsafe { TerminateProcess(worker.as_raw_handle(), 1) }, 0);
+    assert_eq!(
+        unsafe { WaitForSingleObject(worker.as_raw_handle(), 5000) },
+        WAIT_OBJECT_0
+    );
+    assert_already_running(invoke(&data, &["launch", &id]));
+    let stopped = json(invoke(&data, &["sessions", &id]));
+    assert_eq!(stopped[0]["status"], "active");
+    let checkpoint = stopped[0]["duration_ms"].as_u64().unwrap();
+    std::fs::write(cwd.join("finish.txt"), []).unwrap();
+    assert_eq!(
+        unsafe { WaitForSingleObject(game.as_raw_handle(), 5000) },
+        WAIT_OBJECT_0
+    );
+    std::thread::sleep(Duration::from_millis(250));
+
+    let stats = json(invoke(&data, &["stats", &id]));
+    let sessions = json(invoke(&data, &["sessions", &id]));
+    let recovered = &sessions[0];
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+    assert_eq!(recovered["id"], receipt["session_id"]);
+    assert_eq!(recovered["status"], "interrupted");
+    assert!(recovered["ended_unix_ms"].is_u64());
+    assert!(recovered["exit_code"].is_null());
+    assert_eq!(recovered["duration_ms"], checkpoint);
+    assert_eq!(
+        stats,
+        serde_json::json!({
+            "first_played_unix_ms": recovered["started_unix_ms"],
+            "last_played_unix_ms": recovered["started_unix_ms"],
+            "total_played_ms": checkpoint
+        })
+    );
+    assert_eq!(json(invoke(&data, &["stats", &id])), stats);
+    assert_eq!(json(invoke(&data, &["sessions", &id])), sessions);
+}
+
+#[test]
+fn a_legacy_library_recovers_an_interruption_without_a_checkpoint() {
+    let data = TempDir::new().unwrap();
+    let database = rusqlite::Connection::open(data.path().join("library.sqlite3")).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT NOT NULL, cover BLOB);
+         CREATE TABLE play_sessions (
+             id INTEGER PRIMARY KEY,
+             game_id INTEGER NOT NULL REFERENCES games(id),
+             game_pid INTEGER NOT NULL,
+             worker_pid INTEGER NOT NULL,
+             started_unix_ms INTEGER NOT NULL,
+             ended_unix_ms INTEGER,
+             duration_ms INTEGER,
+             exit_code INTEGER
+         );
+         INSERT INTO games (id, title) VALUES (1, 'Legacy fixture');
+         INSERT INTO play_sessions VALUES (1, 1, 1, 2, 1000, 1400, 400, 0),
+                                          (2, 1, 3, 0, 2000, NULL, NULL, NULL);",
+        )
+        .unwrap();
+    drop(database);
+
+    let sessions = json(invoke(&data, &["sessions", "1"]));
+    assert_eq!(sessions[0]["status"], "interrupted");
+    assert_eq!(sessions[0]["ended_unix_ms"], 2000);
+    assert_eq!(sessions[0]["duration_ms"], 0);
+    assert_eq!(sessions[1]["status"], "completed");
+    assert_eq!(
+        json(invoke(&data, &["stats", "1"])),
+        serde_json::json!({
+            "first_played_unix_ms": 1000,
+            "last_played_unix_ms": 2000,
+            "total_played_ms": 400
+        })
+    );
+}
+
+#[test]
+fn reused_process_ids_do_not_keep_an_interrupted_session_active() {
+    let data = TempDir::new().unwrap();
+    let executable = data.path().join("game.exe");
+    let game = json(invoke(
+        &data,
+        &[
+            "add",
+            "Reused process fixture",
+            executable.to_str().unwrap(),
+        ],
+    ));
+    let id = game["id"].as_i64().unwrap();
+    let database = rusqlite::Connection::open(data.path().join("library.sqlite3")).unwrap();
+    // Both PIDs exist but belong to this test process, never to this session.
+    database
+        .execute(
+            "INSERT INTO play_sessions
+                 (game_id, game_pid, worker_pid, started_unix_ms, worker_token, game_created_at,
+                  checkpoint_unix_ms, duration_ms)
+             VALUES (?1, ?2, ?2, 2000, lower(hex(randomblob(16))), 1, 2750, 750)",
+            rusqlite::params![id, std::process::id()],
+        )
+        .unwrap();
+    drop(database);
+
+    let sessions = json(invoke(&data, &["sessions", &id.to_string()]));
+    assert_eq!(sessions[0]["status"], "interrupted");
+    assert_eq!(sessions[0]["ended_unix_ms"], 2750);
+    assert_eq!(sessions[0]["duration_ms"], 750);
 }
