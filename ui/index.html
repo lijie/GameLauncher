@@ -19,6 +19,13 @@
       <p id="status" role="status">正在读取游戏库…</p>
       <div id="library" class="library" aria-label="游戏库"></div>
     </main>
+    <dialog id="history-dialog" aria-labelledby="history-heading">
+      <h2 id="history-heading"></h2>
+      <div id="history-body" aria-live="polite"></div>
+      <form method="dialog" class="form-actions">
+        <button class="action" type="submit">关闭</button>
+      </form>
+    </dialog>
     <dialog id="add-game-dialog" aria-labelledby="add-game-heading">
       <h2 id="add-game-heading">添加游戏</h2>
       <form id="game-form">

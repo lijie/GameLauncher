@@ -88,22 +88,48 @@ main { padding: 0 clamp(18px, 4vw, 48px) 32px; }
 
 .game {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: 1fr auto;
   overflow: hidden;
-  padding: 0;
-  color: inherit;
-  font: inherit;
-  text-align: left;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: #1c1b29;
+}
+
+.game:hover, .game:focus-within { border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+.game button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
-.game:hover { border-color: var(--accent); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.game:disabled { cursor: progress; }
+.game button:focus-visible { outline-offset: -3px; }
+.game-launch { display: grid; grid-template-rows: auto 1fr; padding: 0; }
+.game-launch:disabled { cursor: progress; }
 .game-title { padding: 10px 12px; overflow-wrap: anywhere; }
+
+.game .game-history {
+  border-top: 1px solid var(--border);
+  padding: 8px 12px;
+  color: var(--accent);
+  font-size: .875rem;
+}
+
+.game .game-history:hover { background: #252338; }
+
+.play-stats {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.play-stats dt { color: #c3bfd4; }
+.play-stats dd { margin: 0; overflow-wrap: anywhere; }
 
 .cover {
   display: grid;

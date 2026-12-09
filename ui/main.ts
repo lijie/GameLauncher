@@ -4,6 +4,12 @@ interface Game {
   has_cover: boolean;
 }
 
+interface PlayStats {
+  first_played_unix_ms: number | null;
+  last_played_unix_ms: number | null;
+  total_played_ms: number;
+}
+
 declare global {
   interface Window {
     __TAURI__: { core: { invoke<T>(command: string, args?: object): Promise<T> } };
@@ -24,6 +30,12 @@ const executable = document.querySelector<HTMLInputElement>("#game-executable")!
 const args = document.querySelector<HTMLTextAreaElement>("#game-args")!;
 const workingDirectory = document.querySelector<HTMLInputElement>("#game-cwd")!;
 const formError = document.querySelector<HTMLParagraphElement>("#game-form-error")!;
+const historyDialog = document.querySelector<HTMLDialogElement>("#history-dialog")!;
+const historyHeading = document.querySelector<HTMLHeadingElement>("#history-heading")!;
+const historyBody = document.querySelector<HTMLDivElement>("#history-body")!;
+const playedDate = new Intl.DateTimeFormat(document.documentElement.lang, {
+  dateStyle: "medium", timeStyle: "medium",
+});
 let games: Game[] = [];
 
 const coverVisibility = new IntersectionObserver(entries => {
@@ -51,9 +63,51 @@ function loadVisibleCovers(): HTMLImageElement[] {
   return visible;
 }
 
-function gameCard(game: Game): HTMLButtonElement {
+function formatPlayedTime(timestamp: number | null): string {
+  return timestamp === null ? "尚未游玩" : playedDate.format(timestamp);
+}
+
+function formatDuration(milliseconds: number): string {
+  const hours = Math.floor(milliseconds / 3_600_000);
+  const minutes = Math.floor(milliseconds / 60_000) % 60;
+  const seconds = (milliseconds % 60_000) / 1_000;
+  return [hours && hours + " 小时", minutes && minutes + " 分钟", seconds + " 秒"]
+    .filter(Boolean).join(" ");
+}
+
+async function showPlayHistory(game: Game): Promise<void> {
+  historyHeading.textContent = game.title + " · 游玩记录";
+  const content = document.createElement("div");
+  content.textContent = "正在读取游玩记录…";
+  historyBody.replaceChildren(content);
+  historyDialog.showModal();
+
+  try {
+    const stats = await invoke<PlayStats>("play_stats", { id: game.id });
+    const details = document.createElement("dl");
+    details.className = "play-stats";
+    for (const [label, value] of [
+      ["首次游玩", formatPlayedTime(stats.first_played_unix_ms)],
+      ["最近游玩", formatPlayedTime(stats.last_played_unix_ms)],
+      ["累计游玩时长", formatDuration(stats.total_played_ms)],
+    ]) {
+      const term = document.createElement("dt");
+      term.textContent = label;
+      const description = document.createElement("dd");
+      description.textContent = value;
+      details.append(term, description);
+    }
+    content.replaceChildren(details);
+  } catch (error) {
+    content.textContent = "无法读取游玩记录 · " + String(error);
+  }
+}
+
+function gameCard(game: Game): HTMLElement {
+  const card = document.createElement("article");
+  card.className = "game";
   const button = document.createElement("button");
-  button.className = "game";
+  button.className = "game-launch";
   button.type = "button";
 
   const cover = document.createElement("span");
@@ -86,7 +140,15 @@ function gameCard(game: Game): HTMLButtonElement {
     }
   });
 
-  return button;
+  const history = document.createElement("button");
+  history.className = "game-history";
+  history.type = "button";
+  history.textContent = "游玩记录";
+  history.setAttribute("aria-label", game.title + " · 游玩记录");
+  history.addEventListener("click", () => { void showPlayHistory(game); });
+
+  card.append(button, history);
+  return card;
 }
 
 function renderLibrary(): HTMLImageElement[] {

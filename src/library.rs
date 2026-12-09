@@ -42,6 +42,13 @@ pub struct PlaySession {
     exit_code: Option<i32>,
 }
 
+#[derive(Serialize)]
+pub struct PlayStats {
+    pub first_played_unix_ms: Option<u64>,
+    pub last_played_unix_ms: Option<u64>,
+    pub total_played_ms: u64,
+}
+
 impl Library {
     pub fn open(directory: &Path) -> Result<Self> {
         fs::create_dir_all(directory)?;
@@ -227,6 +234,36 @@ impl Library {
             }
         }
         Ok(())
+    }
+
+    pub fn play_stats(&self, id: i64) -> Result<PlayStats> {
+        // Session IDs preserve recording order across wall-clock adjustments.
+        self.0
+            .query_row(
+                "WITH completed AS (
+                     SELECT MIN(id) AS first_id, MAX(id) AS last_id,
+                            COALESCE(SUM(duration_ms), 0) AS total_played_ms
+                     FROM play_sessions
+                     WHERE game_id = ?1 AND ended_unix_ms IS NOT NULL
+                 )
+                 SELECT first_session.started_unix_ms, last_session.started_unix_ms,
+                        completed.total_played_ms
+                 FROM games
+                 CROSS JOIN completed
+                 LEFT JOIN play_sessions AS first_session ON first_session.id = completed.first_id
+                 LEFT JOIN play_sessions AS last_session ON last_session.id = completed.last_id
+                 WHERE games.id = ?1",
+                [id],
+                |row| {
+                    Ok(PlayStats {
+                        first_played_unix_ms: row.get(0)?,
+                        last_played_unix_ms: row.get(1)?,
+                        total_played_ms: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .with_context(|| format!("No game entry for ID {id}"))
     }
 
     pub fn sessions(&self, id: i64) -> Result<Vec<PlaySession>> {

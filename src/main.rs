@@ -32,6 +32,8 @@ enum Action {
     Launch { id: i64 },
     /// List play sessions for a game.
     Sessions { id: i64 },
+    /// Show first played, last played, and total time for completed sessions.
+    Stats { id: i64 },
     #[command(hide = true)]
     Track { id: i64, receipt: PathBuf },
 }
@@ -67,6 +69,12 @@ fn main() -> Result<()> {
             println!(
                 "{}",
                 serde_json::to_string(&Library::open(&directory)?.sessions(id)?)?
+            );
+        }
+        Action::Stats { id } => {
+            println!(
+                "{}",
+                serde_json::to_string(&Library::open(&directory)?.play_stats(id)?)?
             );
         }
         Action::Track { id, receipt } => track(&std::env::current_dir()?, id, &receipt)?,

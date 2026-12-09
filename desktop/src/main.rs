@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-use game_launcher::{Game, Installation, Library, data_dir, launch};
+use game_launcher::{Game, Installation, Library, PlayStats, data_dir, launch};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -118,6 +118,16 @@ async fn launch_game(state: State<'_, Desktop>, id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn play_stats(state: State<'_, Desktop>, id: i64) -> Result<PlayStats, String> {
+    state
+        .library
+        .lock()
+        .map_err(|error| error.to_string())?
+        .play_stats(id)
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
 fn library_ready(
     state: State<'_, Desktop>,
     entries: usize,
@@ -200,6 +210,7 @@ fn main() {
             add_game,
             choose_installation_path,
             launch_game,
+            play_stats,
             library_ready
         ])
         .run(tauri::generate_context!())
