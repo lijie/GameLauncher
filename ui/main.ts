@@ -14,6 +14,18 @@ const { invoke } = window.__TAURI__.core;
 const library = document.querySelector<HTMLDivElement>("#library")!;
 const search = document.querySelector<HTMLInputElement>("#search")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
+const refresh = document.querySelector<HTMLButtonElement>("#refresh-library")!;
+const addGame = document.querySelector<HTMLButtonElement>("#add-game")!;
+const dialog = document.querySelector<HTMLDialogElement>("#add-game-dialog")!;
+const form = document.querySelector<HTMLFormElement>("#game-form")!;
+const fields = document.querySelector<HTMLFieldSetElement>("#game-fields")!;
+const titleInput = document.querySelector<HTMLInputElement>("#game-title")!;
+const executable = document.querySelector<HTMLInputElement>("#game-executable")!;
+const args = document.querySelector<HTMLTextAreaElement>("#game-args")!;
+const workingDirectory = document.querySelector<HTMLInputElement>("#game-cwd")!;
+const formError = document.querySelector<HTMLParagraphElement>("#game-form-error")!;
+let games: Game[] = [];
+
 const coverVisibility = new IntersectionObserver(entries => {
   for (const entry of entries) {
     if (entry.isIntersecting && entry.target instanceof HTMLImageElement) requestCover(entry.target);
@@ -77,26 +89,63 @@ function gameCard(game: Game): HTMLButtonElement {
   return button;
 }
 
-async function loadLibrary(): Promise<void> {
+function renderLibrary(): HTMLImageElement[] {
+  coverVisibility.disconnect();
+  const query = search.value.trim().toLocaleLowerCase();
+  const results = games.filter(game => game.title.toLocaleLowerCase().includes(query));
+  library.replaceChildren(...results.map(gameCard));
+  status.textContent = results.length
+    ? results.length + " 个游戏条目"
+    : query ? "没有匹配的游戏条目" : "游戏库为空";
+  return loadVisibleCovers();
+}
+
+async function loadLibrary(addedTitle?: string): Promise<void> {
+  const initialLoad = search.disabled;
   const requestedAt = performance.now();
-  const { entries: games, measure_startup } = await invoke<{
-    entries: Game[]; measure_startup: boolean;
-  }>("games");
-  const receivedAt = performance.now();
-  function render(): HTMLImageElement[] {
-    coverVisibility.disconnect();
-    const query = search.value.trim().toLocaleLowerCase();
-    const results = games.filter(game => game.title.toLocaleLowerCase().includes(query));
-    library.replaceChildren(...results.map(gameCard));
-    status.textContent = results.length ? results.length + " 个游戏条目" : "没有匹配的游戏条目";
-    return loadVisibleCovers();
+  refresh.disabled = true;
+  addGame.disabled = true;
+  try {
+    const { entries, measure_startup } = await invoke<{
+      entries: Game[]; measure_startup: boolean;
+    }>("games");
+    const receivedAt = performance.now();
+    games = entries;
+    const visibleCovers = renderLibrary();
+    search.disabled = false;
+    if (addedTitle) status.textContent = "已添加 " + addedTitle;
+    if (initialLoad && measure_startup) {
+      void recordStartup(games, visibleCovers, receivedAt - requestedAt, performance.now() - receivedAt)
+        .catch(console.warn);
+    }
+  } catch (error) {
+    const saved = addedTitle ? "已添加 " + addedTitle + "。" : "";
+    status.textContent = saved + "无法读取游戏库 · " + String(error);
+  } finally {
+    refresh.disabled = false;
+    addGame.disabled = false;
   }
-  const visibleCovers = render();
-  search.addEventListener("input", render);
-  search.disabled = false;
-  if (measure_startup) {
-    void recordStartup(games, visibleCovers, receivedAt - requestedAt, performance.now() - receivedAt)
-      .catch(console.warn);
+}
+
+function showFormError(message = ""): void {
+  formError.textContent = message;
+  formError.hidden = !message;
+}
+
+async function choosePath(
+  field: HTMLInputElement,
+  kind: "executable" | "working_directory",
+): Promise<void> {
+  fields.disabled = true;
+  showFormError();
+  try {
+    const selected = await invoke<string | null>("choose_installation_path", { kind });
+    if (selected !== null) field.value = selected;
+  } catch (error) {
+    showFormError("无法选择路径 · " + String(error));
+  } finally {
+    fields.disabled = false;
+    field.focus();
   }
 }
 
@@ -124,6 +173,50 @@ async function recordStartup(
   });
 }
 
-void loadLibrary().catch(error => { status.textContent = "无法读取游戏库 · " + String(error); });
+search.addEventListener("input", renderLibrary);
+refresh.addEventListener("click", () => { void loadLibrary(); });
+addGame.addEventListener("click", () => {
+  form.reset();
+  showFormError();
+  dialog.showModal();
+});
+document.querySelector("#cancel-add")!.addEventListener("click", () => dialog.close());
+dialog.addEventListener("cancel", event => {
+  if (fields.disabled) event.preventDefault();
+});
+document.querySelector("#browse-executable")!.addEventListener("click", () => {
+  void choosePath(executable, "executable");
+});
+document.querySelector("#browse-cwd")!.addEventListener("click", () => {
+  void choosePath(workingDirectory, "working_directory");
+});
+
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (fields.disabled) return;
+  fields.disabled = true;
+  showFormError();
+  const argumentLines = args.value;
+  try {
+    const game = await invoke<Game>("add_game", {
+      title: titleInput.value,
+      installation: {
+        executable: executable.value.trim(),
+        args: argumentLines ? argumentLines.replace(/\n$/, "").split("\n") : [],
+        working_directory: workingDirectory.value.trim() || null,
+      },
+    });
+    dialog.close();
+    search.value = "";
+    await loadLibrary(game.title);
+    addGame.focus();
+  } catch (error) {
+    showFormError("无法添加游戏 · " + String(error));
+  } finally {
+    fields.disabled = false;
+  }
+});
+
+void loadLibrary();
 
 export {};

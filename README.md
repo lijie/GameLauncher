@@ -20,14 +20,16 @@ cargo test --locked --workspace
 
 ```powershell
 $cli = '.\target\release\game-launcher.exe'
-& $cli add '我的游戏' 'C:\Games\Example\Game.exe' --cover 'C:\Covers\Example.jpg'
+& $cli add '我的游戏' 'C:\Games\Example\Game.exe' --arg=-windowed --cwd 'C:\Games\Example'
 & $cli list
 & $cli launch 1
 & $cli sessions 1
 .\target\release\game-launcher-desktop.exe
 ```
 
-`launch` 和 `sessions` 接收 `list` 显示的游戏条目 ID。`add` 接受可选的 JPEG 封面、`--cwd` 和可重复提供的 `--arg`。游戏库默认存放在 `%LOCALAPPDATA%\GameLauncherPrototype`，可设定 `GAME_LAUNCHER_DATA_DIR` 使用独立游戏库。桌面端通过点击封面或聚焦后按 Enter 启动游戏。
+在桌面端点击「添加游戏」，填写名称并选择游戏的 `.exe` 文件。启动参数和工作目录可留空。填写多个参数时，每行输入一个，参数内的空格会保留，空白行表示空参数。CLI 添加的条目会在打开桌面端或点击「刷新」时显示。没有封面的条目显示游戏名称。
+
+`launch` 和 `sessions` 接收 `list` 显示的游戏条目 ID。`add` 接受可选的 `--cover`（JPEG 封面）、`--cwd`（工作目录）和可重复提供的 `--arg`（每次一个启动参数）。两个入口都能离线使用同一份本机 SQLite 游戏库，无需 Google 登录。游戏库默认存放在 `%LOCALAPPDATA%\GameLauncherPrototype`，可设定 `GAME_LAUNCHER_DATA_DIR` 使用独立游戏库。桌面端通过点击游戏条目或聚焦后按 Enter 启动游戏。
 
 游玩会话跟踪指定 `.exe` 的进程，后台进程以 Windows 排除睡眠的时钟计时。CLI 返回表示 Windows 已创建指定进程且已保存会话起点。验收脚本随后确认实际游戏窗口出现。若游戏通过启动壳转交给另一个进程，会话会随指定进程退出。意外断电或重启后的游玩会话恢复由后续票据处理。
 

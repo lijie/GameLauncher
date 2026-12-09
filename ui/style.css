@@ -29,8 +29,7 @@ h1 {
 
 label, #status { color: #c3bfd4; font-size: .875rem; }
 
-input {
-  width: min(100%, 240px);
+input, textarea {
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -38,6 +37,45 @@ input {
   color: inherit;
   font: inherit;
 }
+
+#search { width: min(100%, 240px); }
+
+.action {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: inherit;
+  font: inherit;
+  background: #252338;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.action:hover { border-color: var(--accent); }
+.action:disabled { opacity: .6; cursor: progress; }
+.primary { border-color: var(--accent); background: var(--accent); color: #181226; }
+.primary:hover { border-color: #dfd4ff; background: #dfd4ff; }
+
+dialog {
+  width: min(520px, calc(100% - 36px));
+  max-height: calc(100% - 36px);
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: inherit;
+  background: #191924;
+}
+
+dialog::backdrop { background: rgb(0 0 0 / .64); }
+dialog h2 { margin: 0 0 16px; font-size: 1.25rem; }
+
+fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+fieldset label:not(:first-child) { margin-top: 8px; }
+fieldset input, fieldset textarea { width: 100%; min-width: 0; }
+fieldset textarea { resize: vertical; }
+.path-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+#game-form-error { margin: 4px 0 0; color: #ffb4b4; overflow-wrap: anywhere; }
 
 main { padding: 0 clamp(18px, 4vw, 48px) 32px; }
 #status { margin: 16px 0; min-height: 1.5em; }

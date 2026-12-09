@@ -1,13 +1,14 @@
 #![windows_subsystem = "windows"]
 
-use game_launcher::{Game, Library, data_dir, launch};
+use game_launcher::{Game, Installation, Library, data_dir, launch};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use tauri::http::{Response, StatusCode};
-use tauri::{Manager, State};
+use tauri::{Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 struct Desktop {
     library: Mutex<Library>,
@@ -56,6 +57,51 @@ fn games(state: State<'_, Desktop>) -> Result<GameLibrary, String> {
         entries,
         measure_startup: state.startup.is_some(),
     })
+}
+
+#[tauri::command]
+fn add_game(
+    state: State<'_, Desktop>,
+    title: String,
+    installation: Installation,
+) -> Result<Game, String> {
+    state
+        .library
+        .lock()
+        .map_err(|error| error.to_string())?
+        .add(title, installation, None)
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InstallationPathKind {
+    Executable,
+    WorkingDirectory,
+}
+
+#[tauri::command]
+async fn choose_installation_path(
+    window: WebviewWindow,
+    kind: InstallationPathKind,
+) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = window.dialog().file().set_parent(&window);
+        let selected = match kind {
+            InstallationPathKind::Executable => dialog
+                .set_title("选择游戏程序")
+                .add_filter("游戏程序", &["exe"])
+                .blocking_pick_file(),
+            InstallationPathKind::WorkingDirectory => {
+                dialog.set_title("选择工作目录").blocking_pick_folder()
+            }
+        };
+        selected
+            .map(|path| path.into_path().map_err(|error| error.to_string()))
+            .transpose()
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -113,6 +159,7 @@ fn main() {
         cover_requests: AtomicUsize::new(0),
     });
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Desktop {
             library: Mutex::new(library),
             directory,
@@ -148,7 +195,13 @@ fn main() {
             }
             .expect("Build cover response")
         })
-        .invoke_handler(tauri::generate_handler![games, launch_game, library_ready])
+        .invoke_handler(tauri::generate_handler![
+            games,
+            add_game,
+            choose_installation_path,
+            launch_game,
+            library_ready
+        ])
         .run(tauri::generate_context!())
         .expect("Run the desktop game launcher");
 }

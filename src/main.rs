@@ -15,11 +15,14 @@ enum Action {
     /// Add a game and its local installation.
     Add {
         title: String,
+        /// Path to the game's .exe file.
         executable: PathBuf,
         #[arg(long)]
         cover: Option<PathBuf>,
+        /// One launch argument. Repeat for additional arguments.
         #[arg(long = "arg", allow_hyphen_values = true)]
         args: Vec<String>,
+        /// Working directory for the game process.
         #[arg(long)]
         cwd: Option<PathBuf>,
     },

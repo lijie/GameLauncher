@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
@@ -24,6 +24,7 @@ pub struct Game {
     pub has_cover: bool,
 }
 
+#[derive(Deserialize)]
 pub struct Installation {
     pub executable: PathBuf,
     pub args: Vec<String>,
@@ -93,6 +94,9 @@ impl Library {
         {
             bail!("Choose a game executable (.exe)");
         }
+        if fs::metadata(&executable).is_ok_and(|metadata| !metadata.is_file()) {
+            bail!("Game executable must be a file");
+        }
         let working_directory = installation
             .working_directory
             .map(std::path::absolute)
@@ -100,6 +104,9 @@ impl Library {
         let working_directory = working_directory
             .as_deref()
             .map(|directory| {
+                if fs::metadata(directory).is_ok_and(|metadata| !metadata.is_dir()) {
+                    bail!("Working directory must be a folder");
+                }
                 directory
                     .to_str()
                     .context("Working directory contains invalid Unicode")

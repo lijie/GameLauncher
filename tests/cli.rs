@@ -24,6 +24,32 @@ fn json(output: Output) -> Value {
 }
 
 #[test]
+fn paths_of_the_wrong_type_do_not_create_library_entries() {
+    let data = TempDir::new().unwrap();
+    let folder = data.path().join("folder.exe");
+    let file = data.path().join("file.exe");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&file, []).unwrap();
+    let folder = folder.to_str().unwrap();
+    let file = file.to_str().unwrap();
+
+    assert!(
+        !invoke(&data, &["add", "Invalid executable", folder])
+            .status
+            .success()
+    );
+    assert!(
+        !invoke(
+            &data,
+            &["add", "Invalid working directory", file, "--cwd", file]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(json(invoke(&data, &["list"])), serde_json::json!([]));
+}
+
+#[test]
 fn an_unlaunchable_game_creates_no_play_session() {
     let data = TempDir::new().unwrap();
     let exe = data.path().join("missing.exe");
