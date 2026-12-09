@@ -177,6 +177,7 @@ impl Library {
     }
 
     pub(crate) fn prepare_session(&mut self, id: i64) -> Result<PendingSession<'_>> {
+        // Keep the write lock from the active-session check through process start and confirmation.
         let transaction = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -194,7 +195,7 @@ impl Library {
             |row| row.get(0),
         )?;
         if active {
-            bail!("Game {id} already has an active play session");
+            bail!("游戏正在运行");
         }
         let installation = Installation {
             executable: PathBuf::from(executable),

@@ -1,17 +1,23 @@
 #![cfg(windows)]
 
 use serde_json::Value;
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const CLI: &str = env!("CARGO_BIN_EXE_game-launcher");
 
-fn invoke(data: &TempDir, args: &[&str]) -> Output {
-    Command::new(CLI)
+fn command(data: &TempDir, args: &[&str]) -> Command {
+    let mut command = Command::new(CLI);
+    command
         .env("GAME_LAUNCHER_DATA_DIR", data.path())
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    command
+}
+
+fn invoke(data: &TempDir, args: &[&str]) -> Output {
+    command(data, args).output().unwrap()
 }
 
 fn json(output: Output) -> Value {
@@ -21,6 +27,12 @@ fn json(output: Output) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn assert_already_running(output: Output) {
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("游戏正在运行"), "{message}");
 }
 
 #[test]
@@ -71,22 +83,15 @@ fn an_unlaunchable_game_creates_no_play_session() {
     );
 }
 
-#[test]
-fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
-    use std::time::{Duration, Instant};
-
-    let data = TempDir::new().unwrap();
-    let cwd = data.path().join("Game working directory");
-    std::fs::create_dir(&cwd).unwrap();
-    let launch_result = cwd.join("launch result.txt");
-    let finish_signal = cwd.join("finish.txt");
+fn add_game_with_finish_signal(data: &TempDir, title: &str, cwd: &Path) -> String {
+    std::fs::create_dir(cwd).unwrap();
     let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let game = json(invoke(
-        &data,
+        data,
         &[
             "add",
-            "Process fixture",
+            title,
             powershell.to_str().unwrap(),
             "--cwd",
             cwd.to_str().unwrap(),
@@ -100,7 +105,28 @@ fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
             ),
         ],
     ));
-    let id = game["id"].as_i64().unwrap().to_string();
+    game["id"].as_i64().unwrap().to_string()
+}
+
+fn finish_game(data: &TempDir, id: &str, cwd: &Path) -> Value {
+    std::fs::write(cwd.join("finish.txt"), []).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let sessions = json(invoke(data, &["sessions", id]));
+        if sessions[0]["ended_unix_ms"].is_u64() {
+            return sessions;
+        }
+        assert!(Instant::now() < deadline, "Play session did not finish");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
+    let data = TempDir::new().unwrap();
+    let cwd = data.path().join("Game working directory");
+    let launch_result = cwd.join("launch result.txt");
+    let id = add_game_with_finish_signal(&data, "Process fixture", &cwd);
     let mut first_played = Value::Null;
     let mut total_played_ms = 0;
     let mut previous_stats = json(invoke(&data, &["stats", &id]));
@@ -112,22 +138,12 @@ fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
         assert_eq!(active[0]["game_pid"], receipt["game_pid"]);
         assert_eq!(active[0]["worker_pid"], receipt["worker_pid"]);
         assert!(active[0]["ended_unix_ms"].is_null());
-        assert!(!invoke(&data, &["launch", &id]).status.success());
+        assert_already_running(invoke(&data, &["launch", &id]));
         assert_eq!(json(invoke(&data, &["stats", &id])), previous_stats);
 
         let idle_time = Duration::from_millis(250);
         std::thread::sleep(idle_time);
-        std::fs::write(&finish_signal, []).unwrap();
-
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let sessions = loop {
-            let sessions = json(invoke(&data, &["sessions", &id]));
-            if sessions[0]["ended_unix_ms"].is_u64() {
-                break sessions;
-            }
-            assert!(Instant::now() < deadline, "Play session did not finish");
-            std::thread::sleep(Duration::from_millis(100));
-        };
+        let sessions = finish_game(&data, &id, &cwd);
         let completed = &sessions[0];
         let duration = completed["duration_ms"].as_u64().unwrap();
         assert_eq!(completed["id"], receipt["session_id"]);
@@ -139,7 +155,7 @@ fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
             "configured argument"
         );
         std::fs::remove_file(&launch_result).unwrap();
-        std::fs::remove_file(&finish_signal).unwrap();
+        std::fs::remove_file(cwd.join("finish.txt")).unwrap();
 
         let last_played = &completed["started_unix_ms"];
         if play == 1 {
@@ -153,6 +169,60 @@ fn launch_returns_while_the_game_is_running_and_saves_its_session_after_exit() {
                 "first_played_unix_ms": first_played,
                 "last_played_unix_ms": last_played,
                 "total_played_ms": total_played_ms
+            })
+        );
+    }
+}
+
+#[test]
+fn concurrent_launches_share_one_session_per_game_and_keep_each_games_play_time() {
+    let data = TempDir::new().unwrap();
+    let first_cwd = data.path().join("First working directory");
+    let second_cwd = data.path().join("Second working directory");
+    let first_id = add_game_with_finish_signal(&data, "First fixture", &first_cwd);
+    let second_id = add_game_with_finish_signal(&data, "Second fixture", &second_cwd);
+
+    let requests = [&first_id, &first_id, &second_id].map(|id| {
+        command(&data, &["launch", id])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let [first, duplicate, second] = requests.map(|request| request.wait_with_output().unwrap());
+    let (first, duplicate) = if first.status.success() {
+        (first, duplicate)
+    } else {
+        (duplicate, first)
+    };
+    let first = json(first);
+    assert_already_running(duplicate);
+    let second = json(second);
+    assert_ne!(first["game_pid"], second["game_pid"]);
+
+    for (id, receipt, cwd) in [
+        (&first_id, first, &first_cwd),
+        (&second_id, second, &second_cwd),
+    ] {
+        let active = json(invoke(&data, &["sessions", id]));
+        assert_eq!(active.as_array().unwrap().len(), 1);
+        assert_eq!(active[0]["id"], receipt["session_id"]);
+        assert_eq!(active[0]["game_pid"], receipt["game_pid"]);
+        assert!(active[0]["ended_unix_ms"].is_null());
+        assert_eq!(json(invoke(&data, &["stats", id]))["total_played_ms"], 0);
+
+        let sessions = finish_game(&data, id, cwd);
+        let completed = &sessions[0];
+        assert_eq!(sessions.as_array().unwrap().len(), 1);
+        assert_eq!(completed["id"], receipt["session_id"]);
+        assert_eq!(completed["exit_code"], 0);
+        assert!(completed["duration_ms"].as_u64().unwrap() > 0);
+        assert_eq!(
+            json(invoke(&data, &["stats", id])),
+            serde_json::json!({
+                "first_played_unix_ms": completed["started_unix_ms"],
+                "last_played_unix_ms": completed["started_unix_ms"],
+                "total_played_ms": completed["duration_ms"]
             })
         );
     }
