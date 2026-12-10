@@ -15,6 +15,16 @@ interface GameDetails {
   title: string;
   has_cover: boolean;
   installation: Installation;
+  drive_sync: DriveSync;
+}
+
+type DriveSync =
+  | { status: "disabled" | "pending" }
+  | { status: "linked"; folder_id: string };
+
+interface DriveFolder {
+  id: string;
+  name: string;
 }
 
 interface GameLibrary {
@@ -67,6 +77,19 @@ const formError = document.querySelector<HTMLParagraphElement>("#game-form-error
 const historyDialog = document.querySelector<HTMLDialogElement>("#history-dialog")!;
 const historyHeading = document.querySelector<HTMLHeadingElement>("#history-heading")!;
 const historyBody = document.querySelector<HTMLDivElement>("#history-body")!;
+const driveDialog = document.querySelector<HTMLDialogElement>("#drive-dialog")!;
+const driveHeading = document.querySelector<HTMLHeadingElement>("#drive-heading")!;
+const driveStatus = document.querySelector<HTMLParagraphElement>("#drive-status")!;
+const driveFeedback = document.querySelector<HTMLParagraphElement>("#drive-feedback")!;
+const driveError = document.querySelector<HTMLParagraphElement>("#drive-error")!;
+const driveFields = document.querySelector<HTMLFieldSetElement>("#drive-fields")!;
+const driveEnable = document.querySelector<HTMLButtonElement>("#drive-enable")!;
+const driveSetup = document.querySelector<HTMLDivElement>("#drive-setup")!;
+const driveChoices = document.querySelector<HTMLDivElement>("#drive-choices")!;
+const driveFolders = document.querySelector<HTMLSelectElement>("#drive-folders")!;
+const driveLink = document.querySelector<HTMLButtonElement>("#drive-link")!;
+let driveGame: { id: number } | null = null;
+
 const playedDate = new Intl.DateTimeFormat(document.documentElement.lang, {
   dateStyle: "medium", timeStyle: "medium",
 });
@@ -142,6 +165,98 @@ async function showPlayHistory(game: Game): Promise<void> {
   }
 }
 
+function setDriveNotice(element: HTMLParagraphElement, message = ""): void {
+  element.textContent = message;
+  element.hidden = !message;
+}
+
+function showDriveSync(sync: DriveSync): void {
+  driveEnable.hidden = sync.status !== "disabled";
+  driveSetup.hidden = sync.status !== "pending";
+  driveStatus.textContent = sync.status === "linked"
+    ? "已关联 · Google Drive 文件夹 ID " + sync.folder_id
+    : sync.status === "pending"
+      ? "已启用。联网后可创建或关联云端存档目录。"
+      : "尚未启用 Google Drive 同步";
+}
+
+async function runDriveAction<T>(
+  command: string, params: object, progress: string, onSuccess: (result: T) => void,
+): Promise<void> {
+  const game = driveGame;
+  driveFields.disabled = true;
+  setDriveNotice(driveError);
+  setDriveNotice(driveFeedback, progress);
+  try {
+    const result = await invoke<T>(command, params);
+    if (driveGame === game) {
+      setDriveNotice(driveFeedback);
+      onSuccess(result);
+    }
+  } catch (error) {
+    if (driveGame === game) {
+      setDriveNotice(driveFeedback);
+      setDriveNotice(driveError, String(error));
+    }
+  } finally {
+    if (driveGame === game) driveFields.disabled = false;
+  }
+}
+
+function openDriveDialog(game: Game): void {
+  driveGame = { id: game.id };
+  driveHeading.textContent = game.title + " · 云端存档";
+  driveStatus.textContent = "";
+  driveEnable.hidden = true;
+  driveSetup.hidden = true;
+  driveChoices.hidden = true;
+  driveDialog.showModal();
+  void runDriveAction<GameDetails>("game_details", { id: game.id }, "正在读取配置…", details => {
+    showDriveSync(details.drive_sync);
+  });
+}
+
+driveDialog.addEventListener("close", () => {
+  if (!driveDialog.open) driveGame = null;
+});
+driveEnable.addEventListener("click", () => {
+  void runDriveAction<DriveSync>("drive_enable", { id: driveGame!.id }, "正在保存配置…", showDriveSync);
+});
+document.querySelector("#drive-authorize")!.addEventListener("click", () => {
+  driveChoices.hidden = true;
+  void runDriveAction("drive_authorize", {}, "请在浏览器中完成 Google 登录…", () => {
+    setDriveNotice(driveFeedback, "已登录 Google Drive");
+  });
+});
+document.querySelector("#drive-create")!.addEventListener("click", () => {
+  driveChoices.hidden = true;
+  void runDriveAction<DriveSync>(
+    "drive_create", { id: driveGame!.id }, "正在创建云端存档目录…", showDriveSync,
+  );
+});
+document.querySelector("#drive-list")!.addEventListener("click", () => {
+  driveChoices.hidden = true;
+  void runDriveAction<DriveFolder[]>("drive_list", {}, "正在查找云端存档目录…", folders => {
+    if (!folders.length) {
+      setDriveNotice(driveFeedback, "未找到已有云端存档目录");
+      return;
+    }
+    const placeholder = new Option("请选择目录", "");
+    placeholder.disabled = true;
+    driveFolders.replaceChildren(placeholder, ...folders.map(folder =>
+      new Option(folder.name + " · " + folder.id, folder.id)));
+    driveFolders.value = "";
+    driveLink.disabled = true;
+    driveChoices.hidden = false;
+  });
+});
+driveFolders.addEventListener("change", () => { driveLink.disabled = !driveFolders.value; });
+driveLink.addEventListener("click", () => {
+  void runDriveAction<DriveSync>(
+    "drive_link", { id: driveGame!.id, folderId: driveFolders.value }, "正在关联目录…", showDriveSync,
+  );
+});
+
 function gameAction(game: Game, label: string, onClick: () => void): HTMLButtonElement {
   const button = document.createElement("button");
   button.className = "game-action";
@@ -199,7 +314,10 @@ function gameCard(game: Game): HTMLElement {
   history.classList.add("game-history");
   actions.append(history);
   if (!showingArchive) {
-    actions.append(gameAction(game, "编辑", () => { void openGameForm(game); }));
+    actions.append(
+      gameAction(game, "编辑", () => { void openGameForm(game); }),
+      gameAction(game, "云端存档", () => { openDriveDialog(game); }),
+    );
   }
   const archiveEntry = !showingArchive;
   const archiveAction = archiveEntry ? "归档" : "恢复";

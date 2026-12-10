@@ -65,6 +65,28 @@ $cli = '.\target\release\game-launcher.exe'
 
 游玩会话跟踪指定 `.exe` 的进程，后台进程以 Windows 排除睡眠的时钟计时，通常每 5 秒保存一次时长。CLI 返回表示 Windows 已创建指定进程且已保存会话起点。验收脚本随后确认实际游戏窗口出现。若游戏通过启动壳转交给另一个进程，会话会随指定进程退出。意外断电或重启后，打开游戏库会恢复中断会话，时长保留到最后一次保存。保存进度前发生中断时，时长记为零。
 
+## Google Drive 云端存档目录
+
+在 Google Cloud 项目中启用 Google Drive API，创建类型为「桌面应用」的 OAuth 客户端。如果同意屏幕处于测试状态，将要登录的 Google 账号添加为测试用户。下载客户端 JSON，在两台电脑上都将同一份文件保存为游戏库目录下的 `google-oauth-client.json`。授权时，两台电脑选择同一个 Google 账号。启动器请求 `drive.file` 权限，并通过 Windows 用户保护保存用于续期的授权。
+
+在桌面端打开游戏卡片的「云端存档」，点击「启用 Google Drive 同步」。离线时可先保存这一步。联网后点击「登录 Google Drive」，在浏览器完成授权，然后点击「创建云端存档目录」。在 Google Drive 的「我的云端硬盘」中，游戏文件夹位于 `GameLauncher Saves` 下。
+
+在第二台电脑上为本机安装配置存档位置，然后在「云端存档」中登录并点击「查找已有目录」。选择第一台电脑创建的文件夹，再点击「关联目录」。列表同时显示文件夹名称和 ID，便于区分同名目录。游戏或文件夹改名后，已保存的关联仍使用同一个 ID。
+
+```powershell
+# 两台电脑都执行一次，可先离线启用
+& $cli drive enable 1
+& $cli drive auth
+
+# 第一台创建目录
+& $cli drive create 1
+
+# 第二台列出目录，用选中的 ID 关联
+& $cli drive list
+& $cli drive link 1 '<Drive 文件夹 ID>'
+& $cli show 1
+```
+
 ## Windows 原型验收
 
 在交互式 PowerShell 7 会话中，选择一个可直接启动及正常关闭的本机游戏。脚本会启动并关闭两次游戏窗口，并在 `.local/validation/` 中保留独立测试库与 JSON 报告。

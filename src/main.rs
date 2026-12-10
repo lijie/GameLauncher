@@ -1,7 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use game_launcher::{
-    CoverEdit, DirectoryEdit, GameEdit, Installation, Library, data_dir, launch, track,
+    CoverEdit, DirectoryEdit, GameEdit, Installation, Library, authorize_drive, create_save_folder,
+    data_dir, launch, link_save_folder, list_save_folders, track,
 };
 use std::path::PathBuf;
 
@@ -75,6 +76,11 @@ enum Action {
     },
     /// Show a game's local installation settings, including its save directory.
     Show { id: i64 },
+    /// Configure Google Drive save folders.
+    Drive {
+        #[command(subcommand)]
+        command: DriveAction,
+    },
     /// Archive a game entry.
     Archive { id: i64 },
     /// Restore an archived game entry.
@@ -87,6 +93,20 @@ enum Action {
     Stats { id: i64 },
     #[command(hide = true)]
     Track { id: i64, receipt: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum DriveAction {
+    /// Sign in to Google Drive in the system browser.
+    Auth,
+    /// List cloud save folders and their IDs.
+    List,
+    /// Enable Drive sync locally. Works offline.
+    Enable { id: i64 },
+    /// Create a cloud save folder for a game.
+    Create { id: i64 },
+    /// Link an existing cloud save folder by its Drive ID.
+    Link { id: i64, folder_id: String },
 }
 
 fn main() -> Result<()> {
@@ -168,6 +188,28 @@ fn main() -> Result<()> {
             let game = Library::open(&directory)?.game_details(id)?;
             println!("{}", serde_json::to_string(&game)?);
         }
+        Action::Drive { command } => match command {
+            DriveAction::Auth => {
+                authorize_drive(&directory)?;
+                println!("{}", serde_json::json!({ "authorized": true }));
+            }
+            DriveAction::List => println!(
+                "{}",
+                serde_json::to_string(&list_save_folders(&directory)?)?
+            ),
+            DriveAction::Enable { id } => {
+                let sync = Library::open(&directory)?.enable_drive_sync(id)?;
+                println!("{}", serde_json::to_string(&sync)?);
+            }
+            DriveAction::Create { id } => println!(
+                "{}",
+                serde_json::to_string(&create_save_folder(&directory, id)?)?
+            ),
+            DriveAction::Link { id, folder_id } => println!(
+                "{}",
+                serde_json::to_string(&link_save_folder(&directory, id, &folder_id)?)?
+            ),
+        },
         Action::Launch { id } => {
             let receipt = launch(&std::env::current_exe()?, &directory, id)?;
             println!("{}", serde_json::to_string(&receipt)?);

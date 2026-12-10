@@ -75,7 +75,12 @@ fieldset input, fieldset textarea { width: 100%; min-width: 0; }
 fieldset textarea { resize: vertical; }
 .path-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-#game-form-error { margin: 4px 0 0; color: #ffb4b4; overflow-wrap: anywhere; }
+#game-form-error, #drive-error { margin: 4px 0 0; color: #ffb4b4; overflow-wrap: anywhere; }
+
+.drive-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#drive-choices { margin-top: 16px; }
+#drive-folders { min-width: 0; }
+#drive-status { overflow-wrap: anywhere; }
 
 main { padding: 0 clamp(18px, 4vw, 48px) 32px; }
 #status { margin: 16px 0; min-height: 1.5em; }

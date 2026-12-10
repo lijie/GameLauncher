@@ -32,6 +32,34 @@
         <button class="action" type="submit">关闭</button>
       </form>
     </dialog>
+    <dialog id="drive-dialog" aria-labelledby="drive-heading">
+      <h2 id="drive-heading"></h2>
+      <p id="drive-status" role="status"></p>
+      <fieldset id="drive-fields">
+        <div>
+          <button id="drive-enable" class="action primary" type="button" hidden>启用 Google Drive 同步</button>
+        </div>
+        <div id="drive-setup" hidden>
+          <div class="drive-actions">
+            <button id="drive-authorize" class="action" type="button">登录 Google Drive</button>
+            <button id="drive-create" class="action" type="button">创建云端存档目录</button>
+            <button id="drive-list" class="action" type="button">查找已有目录</button>
+          </div>
+          <div id="drive-choices" hidden>
+            <label for="drive-folders">云端存档目录</label>
+            <div class="path-field">
+              <select id="drive-folders"></select>
+              <button id="drive-link" class="action primary" type="button" disabled>关联目录</button>
+            </div>
+          </div>
+        </div>
+      </fieldset>
+      <p id="drive-feedback" role="status" hidden></p>
+      <p id="drive-error" role="alert" hidden></p>
+      <form method="dialog" class="form-actions">
+        <button class="action" type="submit">关闭</button>
+      </form>
+    </dialog>
     <dialog id="game-dialog" aria-labelledby="game-heading">
       <h2 id="game-heading">添加游戏</h2>
       <form id="game-form">

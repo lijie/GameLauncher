@@ -117,6 +117,30 @@ fn a_save_directory_can_be_configured_when_adding_or_editing_a_local_installatio
 }
 
 #[test]
+fn drive_sync_can_be_enabled_offline_and_retried_without_losing_configuration() {
+    let data = TempDir::new().unwrap();
+    let game = json(invoke(
+        &data,
+        &["add", "Offline game", "game.exe", "--save-dir", "saves"],
+    ));
+    let id = game["id"].as_i64().unwrap().to_string();
+    let show = || json(invoke(&data, &["show", &id]));
+
+    assert_eq!(
+        show()["drive_sync"],
+        serde_json::json!({ "status": "disabled" })
+    );
+    let enabled = json(invoke(&data, &["drive", "enable", &id]));
+    assert_eq!(enabled, serde_json::json!({ "status": "pending" }));
+    assert!(!invoke(&data, &["drive", "create", &id]).status.success());
+    assert_eq!(show()["drive_sync"], enabled);
+    assert_eq!(
+        show()["installation"]["save_directory"],
+        std::path::absolute("saves").unwrap().to_str().unwrap()
+    );
+}
+
+#[test]
 fn an_unlaunchable_game_creates_no_play_session() {
     let data = TempDir::new().unwrap();
     let exe = data.path().join("missing.exe");

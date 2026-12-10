@@ -1,11 +1,12 @@
 #![windows_subsystem = "windows"]
 
 use game_launcher::{
-    Game, GameDetails, GameEdit, Installation, Library, PlayStats, cover_content_type, data_dir,
-    launch,
+    DriveFolder, DriveSync, Game, GameDetails, GameEdit, Installation, Library, PlayStats,
+    authorize_drive, cover_content_type, create_save_folder, data_dir, launch, link_save_folder,
+    list_save_folders,
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -156,6 +157,57 @@ async fn launch_game(state: State<'_, Desktop>, id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn drive_enable(state: State<'_, Desktop>, id: i64) -> Result<DriveSync, String> {
+    state
+        .library
+        .lock()
+        .map_err(|error| error.to_string())?
+        .enable_drive_sync(id)
+        .map_err(|error| format!("{error:#}"))
+}
+
+async fn run_drive_operation<T: Send + 'static, E: std::fmt::Display>(
+    directory: PathBuf,
+    operation: impl FnOnce(&Path) -> Result<T, E> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        operation(&directory).map_err(|error| format!("{error:#}"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn drive_authorize(state: State<'_, Desktop>) -> Result<(), String> {
+    run_drive_operation(state.directory.clone(), authorize_drive).await
+}
+
+#[tauri::command]
+async fn drive_list(state: State<'_, Desktop>) -> Result<Vec<DriveFolder>, String> {
+    run_drive_operation(state.directory.clone(), list_save_folders).await
+}
+
+#[tauri::command]
+async fn drive_create(state: State<'_, Desktop>, id: i64) -> Result<DriveSync, String> {
+    run_drive_operation(state.directory.clone(), move |directory| {
+        create_save_folder(directory, id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn drive_link(
+    state: State<'_, Desktop>,
+    id: i64,
+    folder_id: String,
+) -> Result<DriveSync, String> {
+    run_drive_operation(state.directory.clone(), move |directory| {
+        link_save_folder(directory, id, &folder_id)
+    })
+    .await
+}
+
+#[tauri::command]
 fn play_stats(state: State<'_, Desktop>, id: i64) -> Result<PlayStats, String> {
     state
         .library
@@ -254,6 +306,11 @@ fn main() {
             set_archived,
             choose_path,
             launch_game,
+            drive_enable,
+            drive_authorize,
+            drive_list,
+            drive_create,
+            drive_link,
             play_stats,
             library_ready
         ])
