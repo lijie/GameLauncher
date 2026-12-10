@@ -18,6 +18,7 @@
         <option value="recent">最近游玩</option>
       </select>
       <button id="show-archive" class="action" type="button" aria-pressed="false">已归档</button>
+      <button id="sync-library" class="action" type="button">同步游戏库</button>
       <button id="refresh-library" class="action" type="button">刷新</button>
       <button id="add-game" class="action primary" type="button">添加游戏</button>
     </header>
@@ -25,6 +26,24 @@
       <p id="status" role="status">正在读取游戏库…</p>
       <div id="library" class="library" aria-label="游戏库"></div>
     </main>
+    <dialog id="sync-library-dialog" aria-labelledby="sync-library-heading">
+      <h2 id="sync-library-heading">同步游戏库</h2>
+      <form id="sync-library-form">
+        <fieldset id="sync-library-fields">
+          <label for="library-sync-folder">Drive 同步文件夹</label>
+          <div class="path-field">
+            <input id="library-sync-folder" required spellcheck="false" aria-describedby="sync-library-help">
+            <button id="library-sync-browse" class="action" type="button">选择文件夹</button>
+          </div>
+          <p id="sync-library-help">在两台电脑上选择同一个 Drive 文件夹。先让 Drive 完成文件传输，再在另一台电脑上同步游戏库。</p>
+          <p id="sync-library-error" role="alert" hidden></p>
+          <div class="form-actions">
+            <button id="sync-library-cancel" class="action" type="button">取消</button>
+            <button class="action primary" type="submit">立即同步</button>
+          </div>
+        </fieldset>
+      </form>
+    </dialog>
     <dialog id="history-dialog" aria-labelledby="history-heading">
       <h2 id="history-heading"></h2>
       <div id="history-body" aria-live="polite"></div>

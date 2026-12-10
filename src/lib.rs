@@ -12,6 +12,7 @@ pub use library::{
     CoverEdit, DirectoryEdit, DriveSync, Game, GameDetails, GameEdit, Installation, Library,
     PlayStats, cover_content_type, data_dir,
 };
+pub use library::{EntryDetails, LibrarySync};
 #[doc(hidden)]
 pub use session::track;
 pub use session::{LaunchReceipt, launch};

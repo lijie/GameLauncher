@@ -1,10 +1,10 @@
 #![windows_subsystem = "windows"]
 
 use game_launcher::{
-    DriveFolder, DriveSync, Game, GameDetails, GameEdit, Installation, Library, PlayStats,
-    authorize_drive, cover_content_type, create_save_folder, data_dir, launch, link_save_folder,
-    list_save_folders,
+    DriveFolder, DriveSync, Game, GameEdit, Installation, Library, PlayStats, authorize_drive,
+    cover_content_type, create_save_folder, data_dir, launch, link_save_folder, list_save_folders,
 };
+use game_launcher::{EntryDetails, LibrarySync};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -81,12 +81,12 @@ fn add_game(
 }
 
 #[tauri::command]
-fn game_details(state: State<'_, Desktop>, id: i64) -> Result<GameDetails, String> {
+fn game_details(state: State<'_, Desktop>, id: i64) -> Result<EntryDetails, String> {
     state
         .library
         .lock()
         .map_err(|error| error.to_string())?
-        .game_details(id)
+        .entry_details(id)
         .map_err(|error| format!("{error:#}"))
 }
 
@@ -115,6 +115,7 @@ fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Result<()
 enum PathKind {
     Executable,
     WorkingDirectory,
+    LibrarySyncDirectory,
     SaveDirectory,
     Cover,
 }
@@ -129,6 +130,9 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
                 .add_filter("游戏程序", &["exe"])
                 .blocking_pick_file(),
             PathKind::WorkingDirectory => dialog.set_title("选择工作目录").blocking_pick_folder(),
+            PathKind::LibrarySyncDirectory => dialog
+                .set_title("选择游戏库同步文件夹")
+                .blocking_pick_folder(),
             PathKind::SaveDirectory => dialog.set_title("选择存档位置").blocking_pick_folder(),
             PathKind::Cover => dialog
                 .set_title("选择游戏封面")
@@ -138,6 +142,18 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
         selected
             .map(|path| path.into_path().map_err(|error| error.to_string()))
             .transpose()
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn sync_library(state: State<'_, Desktop>, folder: PathBuf) -> Result<LibrarySync, String> {
+    let directory = state.directory.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Library::open(&directory)
+            .and_then(|mut library| library.sync_entries(&folder))
+            .map_err(|error| format!("{error:#}"))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -304,6 +320,7 @@ fn main() {
             game_details,
             edit_game,
             set_archived,
+            sync_library,
             choose_path,
             launch_game,
             drive_enable,

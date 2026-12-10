@@ -2,6 +2,8 @@
 
 这是个人游戏启动器的 Windows 11 x64 技术原型。桌面端用 Tauri 2 和 TypeScript 显示可搜索的封面网格，CLI 与桌面端共享本机 SQLite 游戏库。每次游玩由独立进程计时，游戏退出后保存游玩会话。
 
+使用两台电脑时，可通过 [跨设备同步游戏条目](docs/library-sync.md) 共享游戏库。
+
 ## 构建
 
 准备好 Node.js、Rust MSVC 工具链、Visual Studio C++ 生成工具和 WebView2 Runtime。在仓库根目录运行以下命令。

@@ -1,3 +1,7 @@
+mod sync;
+
+pub use sync::LibrarySync;
+
 use crate::session::{ProcessCreation, process_is_running, worker_event_exists};
 use anyhow::{Context, Result, bail};
 use image::{ImageFormat, ImageReader};
@@ -27,6 +31,7 @@ pub struct Game {
     pub id: i64,
     pub title: String,
     pub has_cover: bool,
+    pub installed: bool,
 }
 
 impl Game {
@@ -35,8 +40,20 @@ impl Game {
             id: row.get(0)?,
             title: row.get(1)?,
             has_cover: row.get(2)?,
+            installed: row.get(3)?,
         })
     }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum EntryDetails {
+    Installed(GameDetails),
+    Uninstalled {
+        title: String,
+        has_cover: bool,
+        installation: (),
+    },
 }
 
 #[derive(Serialize)]
@@ -201,6 +218,7 @@ impl Library {
             }
             migration.commit()?;
         }
+        sync::migrate(&mut connection)?;
         let library = Self(connection);
         library.recover_interrupted_sessions()?;
         Ok(library)
@@ -245,6 +263,7 @@ impl Library {
             id,
             title: title.to_owned(),
             has_cover: cover.is_some(),
+            installed: true,
         })
     }
 
@@ -266,12 +285,13 @@ impl Library {
             None => None,
         };
         let transaction = self.0.transaction()?;
-        let game = transaction
+        let mut game = transaction
             .query_row(
                 "UPDATE games SET title = COALESCE(?2, title),
                                   cover = CASE WHEN ?3 THEN ?4 ELSE cover END
                  WHERE id = ?1
-                 RETURNING id, title, cover IS NOT NULL",
+                 RETURNING id, title, cover IS NOT NULL,
+                     EXISTS(SELECT 1 FROM installations WHERE game_id = games.id)",
                 params![id, title, cover.is_some(), cover.flatten()],
                 Game::from_row,
             )
@@ -282,25 +302,39 @@ impl Library {
             || working_directory.is_some()
             || save_directory.is_some()
         {
-            let updated = transaction.execute(
-                "UPDATE installations
+            if !game.installed {
+                let executable = executable.context("请先为游戏条目选择本机安装")?;
+                transaction.execute(
+                    "INSERT INTO installations
+                         (game_id, executable, args, working_directory, save_directory)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        id,
+                        executable,
+                        args.as_deref().unwrap_or("[]"),
+                        working_directory.flatten(),
+                        save_directory.flatten(),
+                    ],
+                )?;
+                game.installed = true;
+            } else {
+                transaction.execute(
+                    "UPDATE installations
                  SET executable = COALESCE(?2, executable),
                      args = COALESCE(?3, args),
                      working_directory = CASE WHEN ?4 THEN ?5 ELSE working_directory END,
                      save_directory = CASE WHEN ?6 THEN ?7 ELSE save_directory END
                  WHERE game_id = ?1",
-                params![
-                    id,
-                    executable,
-                    args,
-                    working_directory.is_some(),
-                    working_directory.flatten(),
-                    save_directory.is_some(),
-                    save_directory.flatten(),
-                ],
-            )?;
-            if updated == 0 {
-                bail!("No local installation for game {id}");
+                    params![
+                        id,
+                        executable,
+                        args,
+                        working_directory.is_some(),
+                        working_directory.flatten(),
+                        save_directory.is_some(),
+                        save_directory.flatten(),
+                    ],
+                )?;
             }
         }
         transaction.commit()?;
@@ -318,7 +352,8 @@ impl Library {
     pub fn browse(&self, archived: bool, recent: bool) -> Result<Vec<Game>> {
         // Use the same last recorded session as play_stats when reading the start time.
         let mut query = self.0.prepare(
-            "SELECT games.id, title, cover IS NOT NULL FROM games
+            "SELECT games.id, title, cover IS NOT NULL, installations.game_id IS NOT NULL
+             FROM games LEFT JOIN installations ON installations.game_id = games.id
              WHERE archived = ?1
              ORDER BY CASE WHEN ?2 THEN (
                  SELECT started_unix_ms FROM play_sessions
@@ -339,6 +374,29 @@ impl Library {
             bail!("No game entry for ID {id}");
         }
         Ok(())
+    }
+
+    pub fn entry_details(&self, id: i64) -> Result<EntryDetails> {
+        let game = self
+            .0
+            .query_row(
+                "SELECT games.id, title, cover IS NOT NULL, installations.game_id IS NOT NULL
+             FROM games LEFT JOIN installations ON installations.game_id = games.id
+             WHERE games.id = ?1",
+                [id],
+                Game::from_row,
+            )
+            .optional()?
+            .with_context(|| format!("No game entry for ID {id}"))?;
+        if game.installed {
+            Ok(EntryDetails::Installed(self.game_details(id)?))
+        } else {
+            Ok(EntryDetails::Uninstalled {
+                title: game.title,
+                has_cover: game.has_cover,
+                installation: (),
+            })
+        }
     }
 
     pub fn game_details(&self, id: i64) -> Result<GameDetails> {
@@ -667,11 +725,14 @@ fn cover_format(bytes: &[u8]) -> Option<ImageFormat> {
 
 fn read_cover(path: &Path) -> Result<Vec<u8>> {
     let bytes = fs::read(path).with_context(|| format!("无法读取封面 {}", path.display()))?;
-    let format = cover_format(&bytes).context("请选择 JPEG 或 PNG 封面")?;
-    ImageReader::with_format(Cursor::new(&bytes), format)
-        .decode()
-        .with_context(|| format!("无法解码封面 {}", path.display()))?;
+    validate_cover(&bytes).with_context(|| format!("无法解码封面 {}", path.display()))?;
     Ok(bytes)
+}
+
+fn validate_cover(bytes: &[u8]) -> Result<()> {
+    let format = cover_format(bytes).context("请选择 JPEG 或 PNG 封面")?;
+    ImageReader::with_format(Cursor::new(bytes), format).decode()?;
+    Ok(())
 }
 
 fn game_title(title: &str) -> Result<&str> {

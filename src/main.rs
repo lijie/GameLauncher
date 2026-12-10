@@ -74,8 +74,10 @@ enum Action {
         #[arg(long)]
         recent: bool,
     },
-    /// Show a game's local installation settings, including its save directory.
+    /// Show a game entry and its local installation, if configured.
     Show { id: i64 },
+    /// Exchange game entries through a shared Drive desktop folder.
+    SyncLibrary { directory: PathBuf },
     /// Configure Google Drive save folders.
     Drive {
         #[command(subcommand)]
@@ -179,13 +181,17 @@ fn main() -> Result<()> {
             }
             println!("{}", serde_json::to_string(&games)?);
         }
+        Action::SyncLibrary { directory: folder } => {
+            let summary = Library::open(&directory)?.sync_entries(&folder)?;
+            println!("{}", serde_json::to_string(&summary)?);
+        }
         Action::Archive { id } | Action::Restore { id } => {
             let archived = matches!(command, Action::Archive { .. });
             Library::open(&directory)?.set_archived(id, archived)?;
             println!("{}", serde_json::json!({ "id": id, "archived": archived }));
         }
         Action::Show { id } => {
-            let game = Library::open(&directory)?.game_details(id)?;
+            let game = Library::open(&directory)?.entry_details(id)?;
             println!("{}", serde_json::to_string(&game)?);
         }
         Action::Drive { command } => match command {

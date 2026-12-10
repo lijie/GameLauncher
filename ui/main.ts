@@ -2,6 +2,7 @@ interface Game {
   id: number;
   title: string;
   has_cover: boolean;
+  installed: boolean;
 }
 
 interface Installation {
@@ -11,12 +12,10 @@ interface Installation {
   save_directory: string | null;
 }
 
-interface GameDetails {
-  title: string;
-  has_cover: boolean;
-  installation: Installation;
-  drive_sync: DriveSync;
-}
+type GameDetails = { title: string; has_cover: boolean } & (
+  | { installation: Installation; drive_sync: DriveSync }
+  | { installation: null; drive_sync?: never }
+);
 
 type DriveSync =
   | { status: "disabled" | "pending" }
@@ -25,6 +24,12 @@ type DriveSync =
 interface DriveFolder {
   id: string;
   name: string;
+}
+
+interface LibrarySync {
+  published: number;
+  imported: number;
+  updated: number;
 }
 
 interface GameLibrary {
@@ -58,6 +63,12 @@ const search = document.querySelector<HTMLInputElement>("#search")!;
 const sort = document.querySelector<HTMLSelectElement>("#sort")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const refresh = document.querySelector<HTMLButtonElement>("#refresh-library")!;
+const syncLibrary = document.querySelector<HTMLButtonElement>("#sync-library")!;
+const syncLibraryDialog = document.querySelector<HTMLDialogElement>("#sync-library-dialog")!;
+const syncLibraryForm = document.querySelector<HTMLFormElement>("#sync-library-form")!;
+const syncLibraryFields = document.querySelector<HTMLFieldSetElement>("#sync-library-fields")!;
+const librarySyncFolder = document.querySelector<HTMLInputElement>("#library-sync-folder")!;
+const syncLibraryError = document.querySelector<HTMLParagraphElement>("#sync-library-error")!;
 const addGame = document.querySelector<HTMLButtonElement>("#add-game")!;
 const archiveToggle = document.querySelector<HTMLButtonElement>("#show-archive")!;
 const dialog = document.querySelector<HTMLDialogElement>("#game-dialog")!;
@@ -212,7 +223,7 @@ function openDriveDialog(game: Game): void {
   driveChoices.hidden = true;
   driveDialog.showModal();
   void runDriveAction<GameDetails>("game_details", { id: game.id }, "正在读取配置…", details => {
-    showDriveSync(details.drive_sync);
+    if (details.installation) showDriveSync(details.drive_sync);
   });
 }
 
@@ -271,7 +282,7 @@ function gameCard(game: Game): HTMLElement {
   const card = document.createElement("article");
   card.className = "game";
   card.dataset.gameId = String(game.id);
-  const entry = document.createElement(showingArchive ? "div" : "button");
+  const entry = document.createElement(showingArchive || !game.installed ? "div" : "button");
   entry.className = "game-entry";
 
   const cover = document.createElement("span");
@@ -314,10 +325,14 @@ function gameCard(game: Game): HTMLElement {
   history.classList.add("game-history");
   actions.append(history);
   if (!showingArchive) {
-    actions.append(
-      gameAction(game, "编辑", () => { void openGameForm(game); }),
-      gameAction(game, "云端存档", () => { openDriveDialog(game); }),
-    );
+    const edit = gameAction(game, game.installed ? "编辑" : "配置本机安装", () => {
+      void openGameForm(game);
+    });
+    edit.classList.toggle("game-setup", !game.installed);
+    actions.append(edit);
+    if (game.installed) {
+      actions.append(gameAction(game, "云端存档", () => { openDriveDialog(game); }));
+    }
   }
   const archiveEntry = !showingArchive;
   const archiveAction = archiveEntry ? "归档" : "恢复";
@@ -349,6 +364,7 @@ function renderLibrary(): HTMLImageElement[] {
 
 function setLibraryBusy(busy: boolean): void {
   refresh.disabled = busy;
+  syncLibrary.disabled = busy;
   addGame.disabled = busy;
   archiveToggle.disabled = busy;
   sort.disabled = busy;
@@ -392,7 +408,7 @@ async function checkRecentGames(): Promise<void> {
     if (version !== loadVersion || library.inert) return;
     const unchanged = entries.length === games.length && entries.every((game, index) =>
       game.id === games[index].id && game.title === games[index].title &&
-      game.has_cover === games[index].has_cover
+      game.has_cover === games[index].has_cover && game.installed === games[index].installed
     );
     if (!unchanged) {
       loadVersion++;
@@ -479,15 +495,57 @@ sort.addEventListener("change", async () => {
 window.setInterval(() => { void checkRecentGames(); }, 2000);
 library.addEventListener("keydown", event => {
   const button = event.target;
-  if (!(button instanceof HTMLButtonElement) || !button.classList.contains("game-launch")) return;
+  const primaryActions = ".game-launch, .game-setup";
+  if (!(button instanceof HTMLButtonElement) || !button.matches(primaryActions)) return;
   const columns = getComputedStyle(library).gridTemplateColumns.split(" ").length;
   const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key];
   if (offset === undefined) return;
-  const entries = Array.from(library.querySelectorAll<HTMLButtonElement>(".game-launch"));
+  const entries = Array.from(library.querySelectorAll<HTMLButtonElement>(primaryActions));
   event.preventDefault();
   entries[entries.indexOf(button) + offset]?.focus();
 });
 refresh.addEventListener("click", () => { void loadLibrary(); });
+syncLibrary.addEventListener("click", () => {
+  syncLibraryError.hidden = true;
+  syncLibraryDialog.showModal();
+});
+document.querySelector("#sync-library-cancel")!.addEventListener("click", () => {
+  syncLibraryDialog.close();
+});
+syncLibraryDialog.addEventListener("cancel", event => {
+  if (syncLibraryFields.disabled) event.preventDefault();
+});
+document.querySelector("#library-sync-browse")!.addEventListener("click", async () => {
+  syncLibraryFields.disabled = true;
+  syncLibraryError.hidden = true;
+  try {
+    const selected = await invoke<string | null>("choose_path", { kind: "library_sync_directory" });
+    if (selected !== null) librarySyncFolder.value = selected;
+  } catch (error) {
+    syncLibraryError.textContent = "无法选择文件夹 · " + String(error);
+    syncLibraryError.hidden = false;
+  } finally {
+    syncLibraryFields.disabled = false;
+    librarySyncFolder.focus();
+  }
+});
+syncLibraryForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (syncLibraryFields.disabled) return;
+  syncLibraryFields.disabled = true;
+  syncLibraryError.hidden = true;
+  try {
+    const summary = await invoke<LibrarySync>("sync_library", { folder: librarySyncFolder.value.trim() });
+    syncLibraryDialog.close();
+    await loadLibrary("已同步。发布 " + summary.published + " 个版本，导入 "
+      + summary.imported + " 个条目，更新 " + summary.updated + " 个条目。");
+  } catch (error) {
+    syncLibraryError.textContent = "无法同步游戏库 · " + String(error);
+    syncLibraryError.hidden = false;
+  } finally {
+    syncLibraryFields.disabled = false;
+  }
+});
 archiveToggle.addEventListener("click", async () => {
   await loadLibrary(undefined, !showingArchive);
   archiveToggle.focus();
@@ -525,6 +583,7 @@ async function openGameForm(game?: Game): Promise<void> {
   formHeading.textContent = game ? "编辑游戏" : "添加游戏";
   saveGame.textContent = game ? "保存更改" : "添加到游戏库";
   fields.disabled = Boolean(game);
+  executable.required = !game || game.installed;
   dialog.showModal();
   if (!game) return;
 
@@ -532,15 +591,16 @@ async function openGameForm(game?: Game): Promise<void> {
     const original = await invoke<GameDetails>("game_details", { id: game.id });
     const installation = original.installation;
     titleInput.value = original.title;
-    executable.value = installation.executable;
-    workingDirectory.value = installation.working_directory ?? "";
-    saveDirectory.value = installation.save_directory ?? "";
+    executable.value = installation?.executable ?? "";
+    workingDirectory.value = installation?.working_directory ?? "";
+    saveDirectory.value = installation?.save_directory ?? "";
     if (original.has_cover) {
       coverPath.placeholder = "已设置封面";
       removeCover.hidden = false;
     }
     // Preserve a final empty argument when displaying the argument list.
-    args.value = installation.args.join("\n") + (installation.args.at(-1) === "" ? "\n" : "");
+    const launchArgs = installation?.args ?? [];
+    args.value = launchArgs.join("\n") + (launchArgs.at(-1) === "" ? "\n" : "");
     editing = { id: game.id, initial: gameFormValues() };
   } catch (error) {
     dialog.close();
