@@ -12,6 +12,11 @@
       <h1>游戏库</h1>
       <label for="search">搜索游戏</label>
       <input id="search" type="search" placeholder="输入游戏名" disabled>
+      <label for="sort">排序</label>
+      <select id="sort" disabled>
+        <option value="title">名称</option>
+        <option value="recent">最近游玩</option>
+      </select>
       <button id="show-archive" class="action" type="button" aria-pressed="false">已归档</button>
       <button id="refresh-library" class="action" type="button">刷新</button>
       <button id="add-game" class="action primary" type="button">添加游戏</button>
@@ -47,6 +52,15 @@
           <div class="path-field">
             <input id="game-cwd">
             <button id="browse-cwd" class="action" type="button">选择文件夹</button>
+          </div>
+
+          <label for="game-cover">封面（可选）</label>
+          <div class="path-field">
+            <input id="game-cover" placeholder="未设置封面" readonly>
+            <button id="browse-cover" class="action" type="button">选择图片</button>
+          </div>
+          <div>
+            <button id="remove-cover" class="action" type="button" hidden>移除封面</button>
           </div>
 
           <p id="game-form-error" role="alert" hidden></p>

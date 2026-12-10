@@ -30,7 +30,17 @@ $cli = '.\target\release\game-launcher.exe'
 
 在桌面端点击「添加游戏」，填写名称并选择游戏的 `.exe` 文件。启动参数和工作目录可留空。填写多个参数时，每行输入一个，参数内的空格会保留，空白行表示空参数。CLI 添加的条目会在打开桌面端或点击「刷新」时显示。没有封面的条目显示游戏名称。
 
-`launch`、`sessions` 和 `stats` 接收 `list` 显示的游戏条目 ID。`add` 接受可选的 `--cover`（JPEG 封面）、`--cwd`（工作目录）和可重复提供的 `--arg`（每次一个启动参数）。两个入口都能离线使用同一份本机 SQLite 游戏库，无需 Google 登录。游戏库默认存放在 `%LOCALAPPDATA%\GameLauncherPrototype`，可设定 `GAME_LAUNCHER_DATA_DIR` 使用独立游戏库。桌面端通过点击游戏条目或聚焦后按 Enter 启动游戏。
+`launch`、`sessions` 和 `stats` 接收 `list` 显示的游戏条目 ID。`add` 接受可选的 `--cover`（JPEG 或 PNG 封面）、`--cwd`（工作目录）和可重复提供的 `--arg`（每次一个启动参数）。两个入口都能离线使用同一份本机 SQLite 游戏库，无需 Google 登录。游戏库默认存放在 `%LOCALAPPDATA%\GameLauncherPrototype`，可设定 `GAME_LAUNCHER_DATA_DIR` 使用独立游戏库。
+
+在桌面端添加或编辑游戏时，可选择、替换或移除本地封面。封面保存在游戏库中。用搜索框按名称查找游戏，或选择「最近游玩」排序。游玩会话记录保存后，桌面端会更新顺序，尚未游玩的条目排在末尾。点击封面或游戏名即可启动游戏，也可用 Tab 聚焦游戏卡片、用方向键在卡片之间移动，再按 Enter 启动。
+
+```powershell
+& $cli edit 1 --cover 'C:\Games\Example\Cover.png'
+& $cli edit 1 --clear-cover
+& $cli list --search '我的游戏' --recent
+```
+
+在 CLI 修改封面后，可点击桌面端的「刷新」查看变更。
 
 在桌面端点击游戏卡片上的「编辑」，即可修改游戏名称、程序路径、启动参数和工作目录。点击「归档」可把条目收进工具栏的「已归档」视图，在那里点击「恢复」可将条目放回游戏库。归档后仍能查看游玩记录，恢复后可沿用原本机安装启动。CLI 对应命令如下。
 

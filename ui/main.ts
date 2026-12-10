@@ -12,7 +12,13 @@ interface Installation {
 
 interface GameDetails {
   title: string;
+  has_cover: boolean;
   installation: Installation;
+}
+
+interface GameLibrary {
+  entries: Game[];
+  measure_startup: boolean;
 }
 
 interface GameFormValues {
@@ -37,6 +43,7 @@ declare global {
 const { invoke } = window.__TAURI__.core;
 const library = document.querySelector<HTMLDivElement>("#library")!;
 const search = document.querySelector<HTMLInputElement>("#search")!;
+const sort = document.querySelector<HTMLSelectElement>("#sort")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
 const refresh = document.querySelector<HTMLButtonElement>("#refresh-library")!;
 const addGame = document.querySelector<HTMLButtonElement>("#add-game")!;
@@ -50,6 +57,9 @@ const titleInput = document.querySelector<HTMLInputElement>("#game-title")!;
 const executable = document.querySelector<HTMLInputElement>("#game-executable")!;
 const args = document.querySelector<HTMLTextAreaElement>("#game-args")!;
 const workingDirectory = document.querySelector<HTMLInputElement>("#game-cwd")!;
+const coverPath = document.querySelector<HTMLInputElement>("#game-cover")!;
+const removeCover = document.querySelector<HTMLButtonElement>("#remove-cover")!;
+const browseCover = document.querySelector<HTMLButtonElement>("#browse-cover")!;
 const formError = document.querySelector<HTMLParagraphElement>("#game-form-error")!;
 const historyDialog = document.querySelector<HTMLDialogElement>("#history-dialog")!;
 const historyHeading = document.querySelector<HTMLHeadingElement>("#history-heading")!;
@@ -60,6 +70,9 @@ const playedDate = new Intl.DateTimeFormat(document.documentElement.lang, {
 let games: Game[] = [];
 let showingArchive = false;
 let editing: { id: number; initial: GameFormValues } | null = null;
+let coverCleared = false;
+let loadVersion = 0;
+let checkingRecent = false;
 
 const coverVisibility = new IntersectionObserver(entries => {
   for (const entry of entries) {
@@ -152,7 +165,7 @@ function gameCard(game: Game): HTMLElement {
     image.alt = "";
     image.decoding = "async";
     image.addEventListener("error", () => { cover.textContent = game.title; }, { once: true });
-    image.dataset.src = "http://cover.localhost/" + game.id;
+    image.dataset.src = "http://cover.localhost/" + game.id + "?version=" + loadVersion;
     cover.replaceChildren(image);
   }
 
@@ -164,14 +177,15 @@ function gameCard(game: Game): HTMLElement {
     entry.classList.add("game-launch");
     entry.type = "button";
     entry.addEventListener("click", async () => {
-      entry.disabled = true;
+      if (entry.getAttribute("aria-disabled") === "true") return;
+      entry.setAttribute("aria-disabled", "true");
       try {
         await invoke("launch_game", { id: game.id });
         status.textContent = "已启动 " + game.title;
       } catch (error) {
         status.textContent = "无法启动 " + game.title + " · " + String(error);
       } finally {
-        entry.disabled = false;
+        entry.removeAttribute("aria-disabled");
       }
     });
   }
@@ -195,9 +209,17 @@ function gameCard(game: Game): HTMLElement {
 
 function renderLibrary(): HTMLImageElement[] {
   coverVisibility.disconnect();
-  const query = search.value.trim().toLocaleLowerCase();
-  const results = games.filter(game => game.title.toLocaleLowerCase().includes(query));
-  library.replaceChildren(...results.map(gameCard));
+  const query = search.value.trim().toLowerCase();
+  const results = games.filter(game => game.title.toLowerCase().includes(query));
+  const active = document.activeElement;
+  const activeCard = active?.closest<HTMLElement>(".game");
+  const cards = results.map(gameCard);
+  library.replaceChildren(...cards);
+  if (active instanceof HTMLButtonElement && activeCard) {
+    const buttonIndex = Array.from(activeCard.querySelectorAll("button")).indexOf(active);
+    const replacement = cards.find(card => card.dataset.gameId === activeCard.dataset.gameId);
+    replacement?.querySelectorAll("button")[buttonIndex]?.focus();
+  }
   status.textContent = results.length
     ? results.length + (showingArchive ? " 个已归档条目" : " 个游戏条目")
     : query ? "没有匹配的游戏条目" : showingArchive ? "没有已归档的游戏条目" : "游戏库为空";
@@ -208,17 +230,19 @@ function setLibraryBusy(busy: boolean): void {
   refresh.disabled = busy;
   addGame.disabled = busy;
   archiveToggle.disabled = busy;
+  sort.disabled = busy;
   library.inert = busy;
 }
 
 async function loadLibrary(message?: string, archived = showingArchive): Promise<void> {
   const initialLoad = search.disabled;
   const requestedAt = performance.now();
+  loadVersion++;
   setLibraryBusy(true);
   try {
-    const { entries, measure_startup } = await invoke<{
-      entries: Game[]; measure_startup: boolean;
-    }>("games", { archived });
+    const { entries, measure_startup } = await invoke<GameLibrary>("games", {
+      archived, recent: sort.value === "recent",
+    });
     const receivedAt = performance.now();
     games = entries;
     showingArchive = archived;
@@ -235,6 +259,29 @@ async function loadLibrary(message?: string, archived = showingArchive): Promise
     status.textContent = (message ? message + "。" : "") + "无法读取游戏库 · " + String(error);
   } finally {
     setLibraryBusy(false);
+  }
+}
+
+async function checkRecentGames(): Promise<void> {
+  if (sort.value !== "recent" || document.hidden || library.inert || checkingRecent) return;
+  const version = loadVersion;
+  checkingRecent = true;
+  try {
+    const { entries } = await invoke<GameLibrary>("games", { archived: showingArchive, recent: true });
+    if (version !== loadVersion || library.inert) return;
+    const unchanged = entries.length === games.length && entries.every((game, index) =>
+      game.id === games[index].id && game.title === games[index].title &&
+      game.has_cover === games[index].has_cover
+    );
+    if (!unchanged) {
+      loadVersion++;
+      games = entries;
+      renderLibrary();
+    }
+  } catch (error) {
+    console.warn("无法更新最近游玩顺序", error);
+  } finally {
+    checkingRecent = false;
   }
 }
 
@@ -258,13 +305,19 @@ function showFormError(message = ""): void {
 
 async function choosePath(
   field: HTMLInputElement,
-  kind: "executable" | "working_directory",
+  kind: "executable" | "working_directory" | "cover",
 ): Promise<void> {
   fields.disabled = true;
   showFormError();
   try {
-    const selected = await invoke<string | null>("choose_installation_path", { kind });
-    if (selected !== null) field.value = selected;
+    const selected = await invoke<string | null>("choose_path", { kind });
+    if (selected !== null) {
+      field.value = selected;
+      if (kind === "cover") {
+        coverCleared = false;
+        removeCover.hidden = false;
+      }
+    }
   } catch (error) {
     showFormError("无法选择路径 · " + String(error));
   } finally {
@@ -298,6 +351,21 @@ async function recordStartup(
 }
 
 search.addEventListener("input", renderLibrary);
+sort.addEventListener("change", async () => {
+  await loadLibrary();
+  sort.focus();
+});
+window.setInterval(() => { void checkRecentGames(); }, 2000);
+library.addEventListener("keydown", event => {
+  const button = event.target;
+  if (!(button instanceof HTMLButtonElement) || !button.classList.contains("game-launch")) return;
+  const columns = getComputedStyle(library).gridTemplateColumns.split(" ").length;
+  const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key];
+  if (offset === undefined) return;
+  const entries = Array.from(library.querySelectorAll<HTMLButtonElement>(".game-launch"));
+  event.preventDefault();
+  entries[entries.indexOf(button) + offset]?.focus();
+});
 refresh.addEventListener("click", () => { void loadLibrary(); });
 archiveToggle.addEventListener("click", async () => {
   await loadLibrary(undefined, !showingArchive);
@@ -314,10 +382,21 @@ document.querySelector("#browse-executable")!.addEventListener("click", () => {
 document.querySelector("#browse-cwd")!.addEventListener("click", () => {
   void choosePath(workingDirectory, "working_directory");
 });
+browseCover.addEventListener("click", () => { void choosePath(coverPath, "cover"); });
+removeCover.addEventListener("click", () => {
+  coverCleared = true;
+  coverPath.value = "";
+  coverPath.placeholder = "未设置封面";
+  removeCover.hidden = true;
+  browseCover.focus();
+});
 
 async function openGameForm(game?: Game): Promise<void> {
   editing = null;
   form.reset();
+  coverCleared = false;
+  coverPath.placeholder = "未设置封面";
+  removeCover.hidden = true;
   showFormError();
   formHeading.textContent = game ? "编辑游戏" : "添加游戏";
   saveGame.textContent = game ? "保存更改" : "添加到游戏库";
@@ -331,6 +410,10 @@ async function openGameForm(game?: Game): Promise<void> {
     titleInput.value = original.title;
     executable.value = installation.executable;
     workingDirectory.value = installation.working_directory ?? "";
+    if (original.has_cover) {
+      coverPath.placeholder = "已设置封面";
+      removeCover.hidden = false;
+    }
     // Preserve a final empty argument when displaying the argument list.
     args.value = installation.args.join("\n") + (installation.args.at(-1) === "" ? "\n" : "");
     editing = { id: game.id, initial: gameFormValues() };
@@ -374,11 +457,13 @@ form.addEventListener("submit", async event => {
           executable: values.executable !== initial.executable ? values.executable : undefined,
           args: values.argumentText !== initial.argumentText ? launchArgs : undefined,
           working_directory: cwdChanged ? cwdEdit : undefined,
+          cover: coverPath.value ? { set: coverPath.value } : coverCleared ? "clear" : undefined,
         },
       });
     } else {
       game = await invoke<Game>("add_game", {
         title: values.title,
+        cover: coverPath.value || null,
         installation: {
           executable: values.executable.trim(),
           args: launchArgs,

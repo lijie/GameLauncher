@@ -29,7 +29,7 @@ h1 {
 
 label, #status { color: #c3bfd4; font-size: .875rem; }
 
-input, textarea {
+input, textarea, select {
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -109,7 +109,7 @@ main { padding: 0 clamp(18px, 4vw, 48px) 32px; }
 
 .game button:focus-visible { outline-offset: -3px; }
 .game-entry { display: grid; grid-template-rows: auto 1fr; padding: 0; }
-.game-launch:disabled { cursor: progress; }
+.game-launch[aria-disabled="true"] { cursor: progress; }
 .game-title { padding: 10px 12px; overflow-wrap: anywhere; }
 
 .game-actions {

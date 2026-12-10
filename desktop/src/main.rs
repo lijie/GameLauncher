@@ -1,7 +1,8 @@
 #![windows_subsystem = "windows"]
 
 use game_launcher::{
-    Game, GameDetails, GameEdit, Installation, Library, PlayStats, data_dir, launch,
+    Game, GameDetails, GameEdit, Installation, Library, PlayStats, cover_content_type, data_dir,
+    launch,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -48,10 +49,14 @@ struct GameLibrary {
 }
 
 #[tauri::command]
-fn games(state: State<'_, Desktop>, archived: Option<bool>) -> Result<GameLibrary, String> {
+fn games(
+    state: State<'_, Desktop>,
+    archived: Option<bool>,
+    recent: Option<bool>,
+) -> Result<GameLibrary, String> {
     let library = state.library.lock().map_err(|error| error.to_string())?;
     let entries = library
-        .games_with_archive_status(archived.unwrap_or_default())
+        .browse(archived.unwrap_or_default(), recent.unwrap_or_default())
         .map_err(|error| error.to_string())?;
     Ok(GameLibrary {
         entries,
@@ -64,12 +69,13 @@ fn add_game(
     state: State<'_, Desktop>,
     title: String,
     installation: Installation,
+    cover: Option<PathBuf>,
 ) -> Result<Game, String> {
     state
         .library
         .lock()
         .map_err(|error| error.to_string())?
-        .add(title, installation, None)
+        .add(title, installation, cover.as_deref())
         .map_err(|error| format!("{error:#}"))
 }
 
@@ -105,26 +111,26 @@ fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Result<()
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum InstallationPathKind {
+enum PathKind {
     Executable,
     WorkingDirectory,
+    Cover,
 }
 
 #[tauri::command]
-async fn choose_installation_path(
-    window: WebviewWindow,
-    kind: InstallationPathKind,
-) -> Result<Option<PathBuf>, String> {
+async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<PathBuf>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dialog = window.dialog().file().set_parent(&window);
         let selected = match kind {
-            InstallationPathKind::Executable => dialog
+            PathKind::Executable => dialog
                 .set_title("选择游戏程序")
                 .add_filter("游戏程序", &["exe"])
                 .blocking_pick_file(),
-            InstallationPathKind::WorkingDirectory => {
-                dialog.set_title("选择工作目录").blocking_pick_folder()
-            }
+            PathKind::WorkingDirectory => dialog.set_title("选择工作目录").blocking_pick_folder(),
+            PathKind::Cover => dialog
+                .set_title("选择游戏封面")
+                .add_filter("JPEG 或 PNG 封面", &["jpg", "jpeg", "png"])
+                .blocking_pick_file(),
         };
         selected
             .map(|path| path.into_path().map_err(|error| error.to_string()))
@@ -223,14 +229,17 @@ fn main() {
                 .trim_start_matches('/')
                 .parse::<i64>()
                 .ok()
-                .and_then(|id| state.library.lock().ok()?.cover(id).ok().flatten());
+                .and_then(|id| state.library.lock().ok()?.cover(id).ok().flatten())
+                .and_then(|bytes| Some((cover_content_type(&bytes)?, bytes)));
             match cover {
-                Some(bytes) => Response::builder()
-                    .header("Content-Type", "image/jpeg")
+                Some((content_type, bytes)) => Response::builder()
+                    .header("Content-Type", content_type)
+                    .header("Cache-Control", "no-store")
                     .header("X-Content-Type-Options", "nosniff")
                     .body(bytes),
                 None => Response::builder()
                     .status(StatusCode::NOT_FOUND)
+                    .header("Cache-Control", "no-store")
                     .body(Vec::new()),
             }
             .expect("Build cover response")
@@ -241,7 +250,7 @@ fn main() {
             game_details,
             edit_game,
             set_archived,
-            choose_installation_path,
+            choose_path,
             launch_game,
             play_stats,
             library_ready

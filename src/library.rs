@@ -1,9 +1,11 @@
 use crate::session::{ProcessCreation, process_is_running, worker_event_exists};
 use anyhow::{Context, Result, bail};
+use image::{ImageFormat, ImageReader};
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use serde::{Deserialize, Serialize};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs};
@@ -40,6 +42,7 @@ impl Game {
 #[derive(Serialize)]
 pub struct GameDetails {
     pub title: String,
+    pub has_cover: bool,
     pub installation: Installation,
 }
 
@@ -56,6 +59,14 @@ pub struct GameEdit {
     pub executable: Option<PathBuf>,
     pub args: Option<Vec<String>>,
     pub working_directory: Option<WorkingDirectoryEdit>,
+    pub cover: Option<CoverEdit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverEdit {
+    Set(PathBuf),
+    Clear,
 }
 
 #[derive(Deserialize)]
@@ -123,7 +134,9 @@ impl Library {
                  exit_code INTEGER
              );
              CREATE UNIQUE INDEX IF NOT EXISTS one_active_session
-             ON play_sessions(game_id) WHERE ended_unix_ms IS NULL;",
+             ON play_sessions(game_id) WHERE ended_unix_ms IS NULL;
+             CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
+             ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
         if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 2 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -164,13 +177,7 @@ impl Library {
             .working_directory
             .map(working_directory_path)
             .transpose()?;
-        let cover = cover_path.map(fs::read).transpose()?;
-        if cover
-            .as_ref()
-            .is_some_and(|bytes| !bytes.starts_with(&[0xff, 0xd8, 0xff]))
-        {
-            bail!("Choose a JPEG cover");
-        }
+        let cover = cover_path.map(read_cover).transpose()?;
         let transaction = self.0.transaction()?;
         transaction.execute(
             "INSERT INTO games (title, cover) VALUES (?1, ?2)",
@@ -204,12 +211,19 @@ impl Library {
             Some(WorkingDirectoryEdit::Clear) => Some(None),
             None => None,
         };
+        let cover = match edit.cover {
+            Some(CoverEdit::Set(path)) => Some(Some(read_cover(&path)?)),
+            Some(CoverEdit::Clear) => Some(None),
+            None => None,
+        };
         let transaction = self.0.transaction()?;
         let game = transaction
             .query_row(
-                "UPDATE games SET title = COALESCE(?2, title) WHERE id = ?1
+                "UPDATE games SET title = COALESCE(?2, title),
+                                  cover = CASE WHEN ?3 THEN ?4 ELSE cover END
+                 WHERE id = ?1
                  RETURNING id, title, cover IS NOT NULL",
-                params![id, title],
+                params![id, title, cover.is_some(), cover.flatten()],
                 Game::from_row,
             )
             .optional()?
@@ -242,11 +256,21 @@ impl Library {
     }
 
     pub fn games_with_archive_status(&self, archived: bool) -> Result<Vec<Game>> {
+        self.browse(archived, false)
+    }
+
+    pub fn browse(&self, archived: bool, recent: bool) -> Result<Vec<Game>> {
+        // Use the same last recorded session as play_stats when reading the start time.
         let mut query = self.0.prepare(
-            "SELECT id, title, cover IS NOT NULL FROM games
-             WHERE archived = ?1 ORDER BY title COLLATE NOCASE, id",
+            "SELECT games.id, title, cover IS NOT NULL FROM games
+             WHERE archived = ?1
+             ORDER BY CASE WHEN ?2 THEN (
+                 SELECT started_unix_ms FROM play_sessions
+                 WHERE game_id = games.id AND ended_unix_ms IS NOT NULL
+                 ORDER BY id DESC LIMIT 1
+             ) END DESC, title COLLATE NOCASE, games.id",
         )?;
-        let rows = query.query_map([archived], Game::from_row)?;
+        let rows = query.query_map([archived, recent], Game::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -473,24 +497,57 @@ impl Library {
 }
 
 fn game_details(connection: &Connection, id: i64) -> Result<GameDetails> {
-    let (title, executable, args, working_directory): (String, String, String, Option<String>) =
-        connection
-            .query_row(
-                "SELECT title, executable, args, working_directory
+    let (title, has_cover, executable, args, working_directory): (
+        String,
+        bool,
+        String,
+        String,
+        Option<String>,
+    ) = connection
+        .query_row(
+            "SELECT title, cover IS NOT NULL, executable, args, working_directory
              FROM games JOIN installations ON games.id = installations.game_id WHERE games.id = ?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()?
-            .with_context(|| format!("No local installation for game {id}"))?;
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?
+        .with_context(|| format!("No local installation for game {id}"))?;
     Ok(GameDetails {
         title,
+        has_cover,
         installation: Installation {
             executable: PathBuf::from(executable),
             args: serde_json::from_str(&args)?,
             working_directory: working_directory.map(PathBuf::from),
         },
     })
+}
+
+pub fn cover_content_type(bytes: &[u8]) -> Option<&'static str> {
+    cover_format(bytes).map(|format| format.to_mime_type())
+}
+
+fn cover_format(bytes: &[u8]) -> Option<ImageFormat> {
+    image::guess_format(bytes)
+        .ok()
+        .filter(|format| matches!(format, ImageFormat::Jpeg | ImageFormat::Png))
+}
+
+fn read_cover(path: &Path) -> Result<Vec<u8>> {
+    let bytes = fs::read(path).with_context(|| format!("无法读取封面 {}", path.display()))?;
+    let format = cover_format(&bytes).context("请选择 JPEG 或 PNG 封面")?;
+    ImageReader::with_format(Cursor::new(&bytes), format)
+        .decode()
+        .with_context(|| format!("无法解码封面 {}", path.display()))?;
+    Ok(bytes)
 }
 
 fn game_title(title: &str) -> Result<&str> {

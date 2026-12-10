@@ -83,6 +83,67 @@ fn an_unlaunchable_game_creates_no_play_session() {
     );
 }
 
+#[test]
+fn a_game_keeps_its_cover_when_replacement_cannot_be_decoded() {
+    let data = TempDir::new().unwrap();
+    let game = json(invoke(&data, &["add", "Cover fixture", "fixture.exe"]));
+    let id = game["id"].as_i64().unwrap();
+    let id_arg = id.to_string();
+    let cover = data.path().join("封面 image");
+    let cover_arg = cover.to_str().unwrap();
+    let png = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\
+        \x00\x12\x00\x00\x00\x1b\x08\x06\x00\x00\x00\x71\xc1\xdf\x9f\x00\x00\x00\
+        \x39\x49\x44\x41\x54\x78\x01\xec\xd2\xb1\x0d\x00\x30\x08\x03\x41\x2b\xfb\
+        \xef\x9c\x84\x09\xbe\x00\x51\xbd\x04\x9d\xe5\xe2\xe4\x93\xe4\x4e\x7c\x15\
+        \xfd\x9e\xfe\x59\xc4\x86\x1a\x69\xc4\x02\x9c\x70\x47\x1a\xb1\x00\x27\xdc\
+        \xd1\xa2\xd1\x03\x00\x00\xff\xff\xd4\xf6\x61\x58\x00\x00\x00\x06\x49\x44\
+        \x41\x54\x03\x00\x49\x55\x12\x25\x09\xf9\x34\x16\x00\x00\x00\x00\x49\x45\
+        \x4e\x44\xae\x42\x60\x82";
+    std::fs::write(&cover, png).unwrap();
+    let edited = json(invoke(&data, &["edit", &id_arg, "--cover", cover_arg]));
+    assert_eq!(edited["has_cover"], true);
+    std::fs::remove_file(&cover).unwrap();
+    let library = game_launcher::Library::open(data.path()).unwrap();
+    assert_eq!(library.cover(id).unwrap().as_deref(), Some(png.as_slice()));
+
+    for invalid_cover in [
+        b"not an image".as_slice(),
+        &png[..8],
+        &[0xff, 0xd8, 0xff, 0xd9],
+    ] {
+        std::fs::write(&cover, invalid_cover).unwrap();
+        assert!(
+            !invoke(&data, &["edit", &id_arg, "--cover", cover_arg])
+                .status
+                .success()
+        );
+        assert_eq!(library.cover(id).unwrap().as_deref(), Some(png.as_slice()));
+    }
+
+    let edited = json(invoke(&data, &["edit", &id_arg, "--clear-cover"]));
+    assert_eq!(edited["has_cover"], false);
+    assert!(library.cover(id).unwrap().is_none());
+}
+
+#[test]
+fn listing_can_find_game_titles_in_the_selected_archive_view() {
+    let data = TempDir::new().unwrap();
+    let active = json(invoke(&data, &["add", "Étoile 100%", "fixture.exe"]));
+    let archived = json(invoke(&data, &["add", "ÉTOILE 50%", "fixture.exe"]));
+    let archived_id = archived["id"].as_i64().unwrap().to_string();
+    json(invoke(&data, &["archive", &archived_id]));
+    json(invoke(&data, &["add", "Étoile 1001", "fixture.exe"]));
+
+    assert_eq!(
+        json(invoke(&data, &["list", "--search", "  ÉTOILE 100%  "])),
+        serde_json::json!([active])
+    );
+    assert_eq!(
+        json(invoke(&data, &["list", "--archived", "--search", "étoile"])),
+        serde_json::json!([archived])
+    );
+}
+
 fn add_game_with_finish_signal(data: &TempDir, title: &str, cwd: &Path) -> String {
     std::fs::create_dir(cwd).unwrap();
     let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
@@ -119,6 +180,49 @@ fn finish_game(data: &TempDir, id: &str, cwd: &Path) -> Value {
         assert!(Instant::now() < deadline, "Play session did not finish");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+#[test]
+fn recent_games_reorder_when_a_play_session_finishes() {
+    let data = TempDir::new().unwrap();
+    let first_cwd = data.path().join("First game");
+    let second_cwd = data.path().join("Second game");
+    let first = add_game_with_finish_signal(&data, "Zulu Galaxy", &first_cwd);
+    let second = add_game_with_finish_signal(&data, "Beta Galaxy", &second_cwd);
+    json(invoke(&data, &["add", "Alpha Galaxy", "fixture.exe"]));
+    json(invoke(&data, &["add", "Another game", "fixture.exe"]));
+
+    let recent_titles = || {
+        let games = json(invoke(&data, &["list", "--search", "galaxy", "--recent"]));
+        games
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|game| game["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        recent_titles(),
+        ["Alpha Galaxy", "Beta Galaxy", "Zulu Galaxy"]
+    );
+
+    json(invoke(&data, &["launch", &first]));
+    assert_eq!(
+        recent_titles(),
+        ["Alpha Galaxy", "Beta Galaxy", "Zulu Galaxy"]
+    );
+    finish_game(&data, &first, &first_cwd);
+    assert_eq!(
+        recent_titles(),
+        ["Zulu Galaxy", "Alpha Galaxy", "Beta Galaxy"]
+    );
+
+    json(invoke(&data, &["launch", &second]));
+    finish_game(&data, &second, &second_cwd);
+    assert_eq!(
+        recent_titles(),
+        ["Beta Galaxy", "Zulu Galaxy", "Alpha Galaxy"]
+    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use game_launcher::{
-    GameEdit, Installation, Library, WorkingDirectoryEdit, data_dir, launch, track,
+    CoverEdit, GameEdit, Installation, Library, WorkingDirectoryEdit, data_dir, launch, track,
 };
 use std::path::PathBuf;
 
@@ -19,6 +19,7 @@ enum Action {
         title: String,
         /// Path to the game's .exe file.
         executable: PathBuf,
+        /// Local JPEG or PNG cover.
         #[arg(long)]
         cover: Option<PathBuf>,
         /// One launch argument. Repeat for additional arguments.
@@ -45,12 +46,23 @@ enum Action {
         cwd: Option<PathBuf>,
         #[arg(long, conflicts_with = "cwd")]
         clear_cwd: bool,
+        /// Replace the cover with a local JPEG or PNG file.
+        #[arg(long)]
+        cover: Option<PathBuf>,
+        #[arg(long, conflicts_with = "cover")]
+        clear_cover: bool,
     },
     /// List entries in the game library.
     List {
         /// Show archived entries.
         #[arg(long)]
         archived: bool,
+        /// Find titles containing this text, ignoring case.
+        #[arg(long)]
+        search: Option<String>,
+        /// Put recently played games first, using recorded sessions.
+        #[arg(long)]
+        recent: bool,
     },
     /// Archive a game entry.
     Archive { id: i64 },
@@ -93,6 +105,8 @@ fn main() -> Result<()> {
             clear_args,
             cwd,
             clear_cwd,
+            cover,
+            clear_cover,
         } => {
             let edit = GameEdit {
                 title,
@@ -103,13 +117,26 @@ fn main() -> Result<()> {
                 } else {
                     cwd.map(WorkingDirectoryEdit::Set)
                 },
+                cover: if clear_cover {
+                    Some(CoverEdit::Clear)
+                } else {
+                    cover.map(CoverEdit::Set)
+                },
             };
             let game = Library::open(&directory)?.edit(id, edit)?;
             println!("{}", serde_json::to_string(&game)?);
         }
-        Action::List { archived } => {
+        Action::List {
+            archived,
+            search,
+            recent,
+        } => {
             let library = Library::open(&directory)?;
-            let games = library.games_with_archive_status(archived)?;
+            let mut games = library.browse(archived, recent)?;
+            if let Some(search) = search {
+                let search = search.trim().to_lowercase();
+                games.retain(|game| game.title.to_lowercase().contains(&search));
+            }
             println!("{}", serde_json::to_string(&games)?);
         }
         Action::Archive { id } | Action::Restore { id } => {
