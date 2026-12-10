@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use game_launcher::{
-    CoverEdit, GameEdit, Installation, Library, WorkingDirectoryEdit, data_dir, launch, track,
+    CoverEdit, DirectoryEdit, GameEdit, Installation, Library, data_dir, launch, track,
 };
 use std::path::PathBuf;
 
@@ -28,6 +28,9 @@ enum Action {
         /// Working directory for the game process.
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Local folder where the game stores saves.
+        #[arg(long)]
+        save_dir: Option<PathBuf>,
     },
     /// Edit a game and its local installation. Omitted fields keep their current values.
     Edit {
@@ -46,6 +49,12 @@ enum Action {
         cwd: Option<PathBuf>,
         #[arg(long, conflicts_with = "cwd")]
         clear_cwd: bool,
+        /// Local folder where the game stores saves.
+        #[arg(long)]
+        save_dir: Option<PathBuf>,
+        /// Remove the configured local save directory.
+        #[arg(long, conflicts_with = "save_dir")]
+        clear_save_dir: bool,
         /// Replace the cover with a local JPEG or PNG file.
         #[arg(long)]
         cover: Option<PathBuf>,
@@ -64,6 +73,8 @@ enum Action {
         #[arg(long)]
         recent: bool,
     },
+    /// Show a game's local installation settings, including its save directory.
+    Show { id: i64 },
     /// Archive a game entry.
     Archive { id: i64 },
     /// Restore an archived game entry.
@@ -88,11 +99,13 @@ fn main() -> Result<()> {
             cover,
             args,
             cwd,
+            save_dir,
         } => {
             let installation = Installation {
                 executable,
                 args,
                 working_directory: cwd,
+                save_directory: save_dir,
             };
             let game = Library::open(&directory)?.add(title, installation, cover.as_deref())?;
             println!("{}", serde_json::to_string(&game)?);
@@ -105,6 +118,8 @@ fn main() -> Result<()> {
             clear_args,
             cwd,
             clear_cwd,
+            save_dir,
+            clear_save_dir,
             cover,
             clear_cover,
         } => {
@@ -113,9 +128,14 @@ fn main() -> Result<()> {
                 executable: exe,
                 args: (clear_args || !args.is_empty()).then_some(args),
                 working_directory: if clear_cwd {
-                    Some(WorkingDirectoryEdit::Clear)
+                    Some(DirectoryEdit::Clear)
                 } else {
-                    cwd.map(WorkingDirectoryEdit::Set)
+                    cwd.map(DirectoryEdit::Set)
+                },
+                save_directory: if clear_save_dir {
+                    Some(DirectoryEdit::Clear)
+                } else {
+                    save_dir.map(DirectoryEdit::Set)
                 },
                 cover: if clear_cover {
                     Some(CoverEdit::Clear)
@@ -143,6 +163,10 @@ fn main() -> Result<()> {
             let archived = matches!(command, Action::Archive { .. });
             Library::open(&directory)?.set_archived(id, archived)?;
             println!("{}", serde_json::json!({ "id": id, "archived": archived }));
+        }
+        Action::Show { id } => {
+            let game = Library::open(&directory)?.game_details(id)?;
+            println!("{}", serde_json::to_string(&game)?);
         }
         Action::Launch { id } => {
             let receipt = launch(&std::env::current_exe()?, &directory, id)?;

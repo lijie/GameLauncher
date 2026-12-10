@@ -8,6 +8,7 @@ interface Installation {
   executable: string;
   args: string[];
   working_directory: string | null;
+  save_directory: string | null;
 }
 
 interface GameDetails {
@@ -26,6 +27,7 @@ interface GameFormValues {
   executable: string;
   argumentText: string;
   workingDirectory: string;
+  saveDirectory: string;
 }
 
 interface PlayStats {
@@ -57,6 +59,7 @@ const titleInput = document.querySelector<HTMLInputElement>("#game-title")!;
 const executable = document.querySelector<HTMLInputElement>("#game-executable")!;
 const args = document.querySelector<HTMLTextAreaElement>("#game-args")!;
 const workingDirectory = document.querySelector<HTMLInputElement>("#game-cwd")!;
+const saveDirectory = document.querySelector<HTMLInputElement>("#game-save-dir")!;
 const coverPath = document.querySelector<HTMLInputElement>("#game-cover")!;
 const removeCover = document.querySelector<HTMLButtonElement>("#remove-cover")!;
 const browseCover = document.querySelector<HTMLButtonElement>("#browse-cover")!;
@@ -305,7 +308,7 @@ function showFormError(message = ""): void {
 
 async function choosePath(
   field: HTMLInputElement,
-  kind: "executable" | "working_directory" | "cover",
+  kind: "executable" | "working_directory" | "save_directory" | "cover",
 ): Promise<void> {
   fields.disabled = true;
   showFormError();
@@ -382,6 +385,9 @@ document.querySelector("#browse-executable")!.addEventListener("click", () => {
 document.querySelector("#browse-cwd")!.addEventListener("click", () => {
   void choosePath(workingDirectory, "working_directory");
 });
+document.querySelector("#browse-save-dir")!.addEventListener("click", () => {
+  void choosePath(saveDirectory, "save_directory");
+});
 browseCover.addEventListener("click", () => { void choosePath(coverPath, "cover"); });
 removeCover.addEventListener("click", () => {
   coverCleared = true;
@@ -410,6 +416,7 @@ async function openGameForm(game?: Game): Promise<void> {
     titleInput.value = original.title;
     executable.value = installation.executable;
     workingDirectory.value = installation.working_directory ?? "";
+    saveDirectory.value = installation.save_directory ?? "";
     if (original.has_cover) {
       coverPath.placeholder = "已设置封面";
       removeCover.hidden = false;
@@ -432,6 +439,7 @@ function gameFormValues(): GameFormValues {
     executable: executable.value,
     argumentText: args.value,
     workingDirectory: workingDirectory.value,
+    saveDirectory: saveDirectory.value,
   };
 }
 
@@ -441,6 +449,7 @@ form.addEventListener("submit", async event => {
   fields.disabled = true;
   showFormError();
   const values = gameFormValues();
+  const saveDir = values.saveDirectory.trim() ? values.saveDirectory : null;
   const launchArgs = values.argumentText
     ? values.argumentText.replace(/\n$/, "").split("\n")
     : [];
@@ -450,6 +459,8 @@ form.addEventListener("submit", async event => {
       const { initial } = editing;
       const cwdChanged = values.workingDirectory !== initial.workingDirectory;
       const cwdEdit = values.workingDirectory.trim() ? { set: values.workingDirectory } : "clear";
+      const saveDirChanged = values.saveDirectory !== initial.saveDirectory;
+      const saveDirEdit = saveDir === null ? "clear" : { set: saveDir };
       game = await invoke<Game>("edit_game", {
         id: editing.id,
         edit: {
@@ -457,6 +468,7 @@ form.addEventListener("submit", async event => {
           executable: values.executable !== initial.executable ? values.executable : undefined,
           args: values.argumentText !== initial.argumentText ? launchArgs : undefined,
           working_directory: cwdChanged ? cwdEdit : undefined,
+          save_directory: saveDirChanged ? saveDirEdit : undefined,
           cover: coverPath.value ? { set: coverPath.value } : coverCleared ? "clear" : undefined,
         },
       });
@@ -468,6 +480,7 @@ form.addEventListener("submit", async event => {
           executable: values.executable.trim(),
           args: launchArgs,
           working_directory: values.workingDirectory.trim() || null,
+          save_directory: saveDir,
         },
       });
     }

@@ -58,7 +58,62 @@ fn paths_of_the_wrong_type_do_not_create_library_entries() {
         .status
         .success()
     );
+    assert!(
+        !invoke(
+            &data,
+            &["add", "Invalid save directory", file, "--save-dir", file]
+        )
+        .status
+        .success()
+    );
     assert_eq!(json(invoke(&data, &["list"])), serde_json::json!([]));
+}
+
+#[test]
+fn a_save_directory_can_be_configured_when_adding_or_editing_a_local_installation() {
+    let first_pc = TempDir::new().unwrap();
+    let second_pc = TempDir::new().unwrap();
+    let executable = first_pc.path().join("game.exe");
+    let first_saves = first_pc.path().join("游戏存档");
+    let moved_saves = first_pc.path().join("New saves");
+    let second_saves = second_pc.path().join("Different saves");
+
+    let first_game = json(invoke(
+        &first_pc,
+        &[
+            "add",
+            "Shared game",
+            executable.to_str().unwrap(),
+            "--save-dir",
+            first_saves.to_str().unwrap(),
+        ],
+    ));
+    let second_game = json(invoke(
+        &second_pc,
+        &["add", "Shared game", executable.to_str().unwrap()],
+    ));
+    assert_eq!(first_game["id"], second_game["id"]);
+    let id = first_game["id"].as_i64().unwrap().to_string();
+
+    let save_directory = |data: &TempDir| {
+        json(invoke(data, &["show", &id]))["installation"]["save_directory"].clone()
+    };
+    assert_eq!(save_directory(&first_pc), first_saves.to_str().unwrap());
+    assert_eq!(save_directory(&second_pc), Value::Null);
+
+    for (data, saves) in [(&first_pc, &moved_saves), (&second_pc, &second_saves)] {
+        json(invoke(
+            data,
+            &["edit", &id, "--save-dir", saves.to_str().unwrap()],
+        ));
+    }
+    json(invoke(&first_pc, &["edit", &id, "--title", "Renamed game"]));
+    assert_eq!(save_directory(&first_pc), moved_saves.to_str().unwrap());
+    assert_eq!(save_directory(&second_pc), second_saves.to_str().unwrap());
+
+    json(invoke(&first_pc, &["edit", &id, "--clear-save-dir"]));
+    assert_eq!(save_directory(&first_pc), Value::Null);
+    assert_eq!(save_directory(&second_pc), second_saves.to_str().unwrap());
 }
 
 #[test]
@@ -535,12 +590,18 @@ fn a_lost_worker_is_recovered_once_at_its_last_saved_duration() {
 }
 
 #[test]
-fn a_legacy_library_recovers_an_interruption_without_a_checkpoint() {
+fn a_legacy_library_keeps_its_installation_and_recovers_an_interruption() {
     let data = TempDir::new().unwrap();
     let database = rusqlite::Connection::open(data.path().join("library.sqlite3")).unwrap();
     database
         .execute_batch(
             "CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT NOT NULL, cover BLOB);
+         CREATE TABLE installations (
+             game_id INTEGER PRIMARY KEY REFERENCES games(id),
+             executable TEXT NOT NULL,
+             args TEXT NOT NULL,
+             working_directory TEXT
+         );
          CREATE TABLE play_sessions (
              id INTEGER PRIMARY KEY,
              game_id INTEGER NOT NULL REFERENCES games(id),
@@ -552,6 +613,7 @@ fn a_legacy_library_recovers_an_interruption_without_a_checkpoint() {
              exit_code INTEGER
          );
          INSERT INTO games (id, title) VALUES (1, 'Legacy fixture');
+         INSERT INTO installations VALUES (1, 'game.exe', '[\"-windowed\"]', NULL);
          INSERT INTO play_sessions VALUES (1, 1, 1, 2, 1000, 1400, 400, 0),
                                           (2, 1, 3, 0, 2000, NULL, NULL, NULL);",
         )
@@ -560,6 +622,16 @@ fn a_legacy_library_recovers_an_interruption_without_a_checkpoint() {
 
     let games = json(invoke(&data, &["list"]));
     assert_eq!(games[0]["title"], "Legacy fixture");
+    let details = json(invoke(&data, &["show", "1"]));
+    assert_eq!(
+        details["installation"],
+        serde_json::json!({
+            "executable": "game.exe",
+            "args": ["-windowed"],
+            "working_directory": null,
+            "save_directory": null
+        })
+    );
     assert_eq!(
         json(invoke(&data, &["list", "--archived"])),
         serde_json::json!([])

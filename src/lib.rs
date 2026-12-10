@@ -3,8 +3,9 @@
 mod library;
 mod session;
 
+pub use library::DirectoryEdit as WorkingDirectoryEdit;
 pub use library::{
-    CoverEdit, Game, GameDetails, GameEdit, Installation, Library, PlayStats, WorkingDirectoryEdit,
+    CoverEdit, DirectoryEdit, Game, GameDetails, GameEdit, Installation, Library, PlayStats,
     cover_content_type, data_dir,
 };
 #[doc(hidden)]

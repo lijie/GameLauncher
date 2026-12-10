@@ -53,6 +53,14 @@ $cli = '.\target\release\game-launcher.exe'
 
 `edit` 会保留省略的字段。重复提供 `--arg` 可替换整组启动参数。使用 `--clear-args` 或 `--clear-cwd` 可清空对应配置。
 
+在桌面端添加或编辑游戏时，可输入或选择一个本机存档位置。留空可清除已保存的位置。CLI 的 `add` 和 `edit` 均接受 `--save-dir`，`show` 可查看当前的本机安装配置。每台电脑独立保存这项配置，离线时也可修改。
+
+```powershell
+& $cli edit 1 --save-dir 'C:\Users\Me\Saved Games\Example'
+& $cli show 1
+& $cli edit 1 --clear-save-dir
+```
+
 游戏卡片上的「游玩记录」和 CLI 的 `stats` 显示首次游玩时间、最近游玩时间和累计时长，统计包含正常结束和中断的会话。CLI 的 `sessions` 可查看每次会话的状态（`active`、`completed` 或 `interrupted`）。
 
 游玩会话跟踪指定 `.exe` 的进程，后台进程以 Windows 排除睡眠的时钟计时，通常每 5 秒保存一次时长。CLI 返回表示 Windows 已创建指定进程且已保存会话起点。验收脚本随后确认实际游戏窗口出现。若游戏通过启动壳转交给另一个进程，会话会随指定进程退出。意外断电或重启后，打开游戏库会恢复中断会话，时长保留到最后一次保存。保存进度前发生中断时，时长记为零。

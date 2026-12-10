@@ -51,6 +51,7 @@ pub struct Installation {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub working_directory: Option<PathBuf>,
+    pub save_directory: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -58,7 +59,8 @@ pub struct GameEdit {
     pub title: Option<String>,
     pub executable: Option<PathBuf>,
     pub args: Option<Vec<String>>,
-    pub working_directory: Option<WorkingDirectoryEdit>,
+    pub working_directory: Option<DirectoryEdit>,
+    pub save_directory: Option<DirectoryEdit>,
     pub cover: Option<CoverEdit>,
 }
 
@@ -71,9 +73,18 @@ pub enum CoverEdit {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WorkingDirectoryEdit {
+pub enum DirectoryEdit {
     Set(PathBuf),
     Clear,
+}
+
+impl DirectoryEdit {
+    fn validated_path(self, label: &str) -> Result<Option<String>> {
+        match self {
+            Self::Set(path) => directory_path(path, label).map(Some),
+            Self::Clear => Ok(None),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -138,7 +149,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 2 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 3 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -158,6 +169,12 @@ impl Library {
                      PRAGMA user_version = 2;",
                 )?;
             }
+            if version < 3 {
+                migration.execute_batch(
+                    "ALTER TABLE installations ADD COLUMN save_directory TEXT;
+                     PRAGMA user_version = 3;",
+                )?;
+            }
             migration.commit()?;
         }
         let library = Self(connection);
@@ -175,7 +192,11 @@ impl Library {
         let executable = executable_path(installation.executable)?;
         let working_directory = installation
             .working_directory
-            .map(working_directory_path)
+            .map(|path| directory_path(path, "Working directory"))
+            .transpose()?;
+        let save_directory = installation
+            .save_directory
+            .map(|path| directory_path(path, "Save directory"))
             .transpose()?;
         let cover = cover_path.map(read_cover).transpose()?;
         let transaction = self.0.transaction()?;
@@ -185,13 +206,14 @@ impl Library {
         )?;
         let id = transaction.last_insert_rowid();
         transaction.execute(
-            "INSERT INTO installations (game_id, executable, args, working_directory)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO installations (game_id, executable, args, working_directory, save_directory)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 id,
                 executable,
                 serde_json::to_string(&installation.args)?,
                 working_directory,
+                save_directory,
             ],
         )?;
         transaction.commit()?;
@@ -206,11 +228,14 @@ impl Library {
         let title = edit.title.as_deref().map(game_title).transpose()?;
         let executable = edit.executable.map(executable_path).transpose()?;
         let args = edit.args.as_ref().map(serde_json::to_string).transpose()?;
-        let working_directory = match edit.working_directory {
-            Some(WorkingDirectoryEdit::Set(path)) => Some(Some(working_directory_path(path)?)),
-            Some(WorkingDirectoryEdit::Clear) => Some(None),
-            None => None,
-        };
+        let working_directory = edit
+            .working_directory
+            .map(|change| change.validated_path("Working directory"))
+            .transpose()?;
+        let save_directory = edit
+            .save_directory
+            .map(|change| change.validated_path("Save directory"))
+            .transpose()?;
         let cover = match edit.cover {
             Some(CoverEdit::Set(path)) => Some(Some(read_cover(&path)?)),
             Some(CoverEdit::Clear) => Some(None),
@@ -228,19 +253,26 @@ impl Library {
             )
             .optional()?
             .with_context(|| format!("No game entry for ID {id}"))?;
-        if executable.is_some() || args.is_some() || working_directory.is_some() {
+        if executable.is_some()
+            || args.is_some()
+            || working_directory.is_some()
+            || save_directory.is_some()
+        {
             let updated = transaction.execute(
                 "UPDATE installations
                  SET executable = COALESCE(?2, executable),
                      args = COALESCE(?3, args),
-                     working_directory = CASE WHEN ?4 THEN ?5 ELSE working_directory END
+                     working_directory = CASE WHEN ?4 THEN ?5 ELSE working_directory END,
+                     save_directory = CASE WHEN ?6 THEN ?7 ELSE save_directory END
                  WHERE game_id = ?1",
                 params![
                     id,
                     executable,
                     args,
                     working_directory.is_some(),
-                    working_directory.flatten()
+                    working_directory.flatten(),
+                    save_directory.is_some(),
+                    save_directory.flatten(),
                 ],
             )?;
             if updated == 0 {
@@ -497,15 +529,16 @@ impl Library {
 }
 
 fn game_details(connection: &Connection, id: i64) -> Result<GameDetails> {
-    let (title, has_cover, executable, args, working_directory): (
+    let (title, has_cover, executable, args, working_directory, save_directory): (
         String,
         bool,
         String,
         String,
         Option<String>,
+        Option<String>,
     ) = connection
         .query_row(
-            "SELECT title, cover IS NOT NULL, executable, args, working_directory
+            "SELECT title, cover IS NOT NULL, executable, args, working_directory, save_directory
              FROM games JOIN installations ON games.id = installations.game_id WHERE games.id = ?1",
             [id],
             |row| {
@@ -515,6 +548,7 @@ fn game_details(connection: &Connection, id: i64) -> Result<GameDetails> {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
@@ -527,6 +561,7 @@ fn game_details(connection: &Connection, id: i64) -> Result<GameDetails> {
             executable: PathBuf::from(executable),
             args: serde_json::from_str(&args)?,
             working_directory: working_directory.map(PathBuf::from),
+            save_directory: save_directory.map(PathBuf::from),
         },
     })
 }
@@ -574,14 +609,14 @@ fn executable_path(path: PathBuf) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("Executable path contains invalid Unicode"))
 }
 
-fn working_directory_path(path: PathBuf) -> Result<String> {
+fn directory_path(path: PathBuf, label: &str) -> Result<String> {
     let path = std::path::absolute(path)?;
     if fs::metadata(&path).is_ok_and(|metadata| !metadata.is_dir()) {
-        bail!("Working directory must be a folder");
+        bail!("{label} must be a folder");
     }
     path.into_os_string()
         .into_string()
-        .map_err(|_| anyhow::anyhow!("Working directory contains invalid Unicode"))
+        .map_err(|_| anyhow::anyhow!("{label} contains invalid Unicode"))
 }
 
 pub(crate) struct PendingSession<'a> {

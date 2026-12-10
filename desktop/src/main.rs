@@ -114,6 +114,7 @@ fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Result<()
 enum PathKind {
     Executable,
     WorkingDirectory,
+    SaveDirectory,
     Cover,
 }
 
@@ -127,6 +128,7 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
                 .add_filter("游戏程序", &["exe"])
                 .blocking_pick_file(),
             PathKind::WorkingDirectory => dialog.set_title("选择工作目录").blocking_pick_folder(),
+            PathKind::SaveDirectory => dialog.set_title("选择存档位置").blocking_pick_folder(),
             PathKind::Cover => dialog
                 .set_title("选择游戏封面")
                 .add_filter("JPEG 或 PNG 封面", &["jpg", "jpeg", "png"])
