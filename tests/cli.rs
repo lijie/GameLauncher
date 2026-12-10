@@ -117,27 +117,196 @@ fn a_save_directory_can_be_configured_when_adding_or_editing_a_local_installatio
 }
 
 #[test]
-fn drive_sync_can_be_enabled_offline_and_retried_without_losing_configuration() {
-    let data = TempDir::new().unwrap();
-    let game = json(invoke(
-        &data,
-        &["add", "Offline game", "game.exe", "--save-dir", "saves"],
-    ));
-    let id = game["id"].as_i64().unwrap().to_string();
-    let show = || json(invoke(&data, &["show", &id]));
+fn synced_save_versions_can_be_restored_before_launch_and_old_progress_is_recoverable() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let cloud_a = a.path().join("Drive A/GameLauncherSave/GameA");
+    let cloud_b = b.path().join("Drive B/GameLauncherSave/GameA");
+    let saves_a = a.path().join("存档 A");
+    let saves_b = b.path().join("存档 B");
+    let play_a = a.path().join("Game A");
+    let play_b = b.path().join("Game B");
+    let id_a = add_game_with_finish_signal(&a, "GameA", &play_a);
+    let id_b = add_game_with_finish_signal(&b, "GameA - B", &play_b);
 
-    assert_eq!(
-        show()["drive_sync"],
-        serde_json::json!({ "status": "disabled" })
+    for (data, id, save, cloud) in [
+        (&a, id_a.as_str(), &saves_a, &cloud_a),
+        (&b, id_b.as_str(), &saves_b, &cloud_b),
+    ] {
+        std::fs::create_dir_all(cloud).unwrap();
+        std::fs::create_dir_all(save.join("slots/empty")).unwrap();
+        json(invoke(
+            data,
+            &["edit", id, "--save-dir", save.to_str().unwrap()],
+        ));
+        assert!(
+            !invoke(data, &["saves", "configure", id, save.to_str().unwrap()])
+                .status
+                .success()
+        );
+        json(invoke(
+            data,
+            &["saves", "configure", id, cloud.to_str().unwrap()],
+        ));
+        let details = json(invoke(data, &["show", id]));
+        assert_eq!(
+            details["save_sync"]["directory"],
+            std::path::absolute(cloud).unwrap().to_str().unwrap()
+        );
+        assert_eq!(
+            details["installation"]["save_directory"],
+            save.to_str().unwrap()
+        );
+    }
+    std::fs::write(saves_b.join("old.dat"), b"progress on B").unwrap();
+
+    json(
+        command(&a, &["launch", &id_a])
+            .env("COMPUTERNAME", "fixture-A")
+            .output()
+            .unwrap(),
     );
-    let enabled = json(invoke(&data, &["drive", "enable", &id]));
-    assert_eq!(enabled, serde_json::json!({ "status": "pending" }));
-    assert!(!invoke(&data, &["drive", "create", &id]).status.success());
-    assert_eq!(show()["drive_sync"], enabled);
+    std::fs::write(saves_a.join("progress.dat"), b"progress on A").unwrap();
+    std::fs::write(saves_a.join("slots/第二个存档.dat"), b"second file").unwrap();
+    assert_already_running(invoke(&a, &["saves", "snapshot", &id_a]));
     assert_eq!(
-        show()["installation"]["save_directory"],
-        std::path::absolute("saves").unwrap().to_str().unwrap()
+        json(invoke(&a, &["saves", "list", &id_a])),
+        serde_json::json!([])
     );
+    finish_game(&a, &id_a, &play_a);
+    let versions_a = wait_for_save_versions(&a, &id_a, 1);
+    let version = versions_a[0]["id"].as_str().unwrap();
+    assert_eq!(versions_a[0]["device"], "fixture-A");
+    assert!(versions_a[0]["created_unix_ms"].is_u64());
+    // The copy represents delivery by Drive to the second computer.
+    let file_name = format!("{version}.zip");
+    std::fs::copy(cloud_a.join(&file_name), cloud_b.join(&file_name)).unwrap();
+    assert_eq!(wait_for_save_versions(&b, &id_b, 1), versions_a);
+
+    json(
+        command(&b, &["launch", &id_b])
+            .env("COMPUTERNAME", "fixture-B")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        std::fs::read(saves_b.join("old.dat")).unwrap(),
+        b"progress on B"
+    );
+    assert_already_running(invoke(&b, &["saves", "restore-launch", &id_b, version]));
+    finish_game(&b, &id_b, &play_b);
+    let versions_b = wait_for_save_versions(&b, &id_b, 2);
+    assert!(
+        versions_b
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["device"] == "fixture-B")
+    );
+    std::fs::remove_file(play_b.join("finish.txt")).unwrap();
+
+    let incomplete = "9999999999000_0123456789abcdef0123456789abcdef_fixture";
+    std::fs::write(cloud_b.join(format!("{incomplete}.zip")), b"partial ZIP").unwrap();
+    assert!(
+        !invoke(&b, &["saves", "restore-launch", &id_b, incomplete])
+            .status
+            .success()
+    );
+    assert_eq!(
+        std::fs::read(saves_b.join("old.dat")).unwrap(),
+        b"progress on B"
+    );
+    assert_eq!(
+        json(invoke(&b, &["saves", "list", &id_b, "--backup"])),
+        serde_json::json!([])
+    );
+    std::fs::remove_file(cloud_b.join(format!("{incomplete}.zip"))).unwrap();
+
+    json(invoke(&b, &["saves", "restore-launch", &id_b, version]));
+    assert_eq!(
+        std::fs::read(saves_b.join("progress.dat")).unwrap(),
+        b"progress on A"
+    );
+    assert_eq!(
+        std::fs::read(saves_b.join("slots/第二个存档.dat")).unwrap(),
+        b"second file"
+    );
+    assert!(saves_b.join("slots/empty").is_dir());
+    assert!(!saves_b.join("old.dat").exists());
+    let backups = json(invoke(&b, &["saves", "list", &id_b, "--backup"]));
+    let backup = backups[0]["id"].as_str().unwrap();
+    finish_game(&b, &id_b, &play_b);
+    wait_for_save_versions(&b, &id_b, 3);
+    std::fs::remove_file(play_b.join("finish.txt")).unwrap();
+
+    json(invoke(
+        &b,
+        &["saves", "restore-launch", &id_b, backup, "--backup"],
+    ));
+    assert_eq!(
+        std::fs::read(saves_b.join("old.dat")).unwrap(),
+        b"progress on B"
+    );
+    assert!(!saves_b.join("progress.dat").exists());
+    finish_game(&b, &id_b, &play_b);
+    wait_for_save_versions(&b, &id_b, 4);
+}
+
+fn wait_for_save_versions(data: &TempDir, game: &str, count: usize) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let versions = json(invoke(data, &["saves", "list", game]));
+        if versions.as_array().unwrap().len() >= count {
+            return versions;
+        }
+        assert!(Instant::now() < deadline, "Save versions never appeared");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_unavailable_sync_folder_keeps_the_local_game_and_the_failed_snapshot_can_be_retried() {
+    let data = TempDir::new().unwrap();
+    let cwd = data.path().join("Play");
+    let saves = data.path().join("Local saves");
+    let sync = data.path().join("Drive/GameA");
+    let id = add_game_with_finish_signal(&data, "GameA", &cwd);
+    std::fs::create_dir(&saves).unwrap();
+    std::fs::create_dir_all(&sync).unwrap();
+    std::fs::write(saves.join("progress.dat"), b"local progress").unwrap();
+    json(invoke(
+        &data,
+        &["edit", &id, "--save-dir", saves.to_str().unwrap()],
+    ));
+    json(invoke(
+        &data,
+        &["saves", "configure", &id, sync.to_str().unwrap()],
+    ));
+    let unavailable = sync.with_file_name("offline");
+    std::fs::rename(&sync, &unavailable).unwrap();
+
+    json(invoke(&data, &["launch", &id]));
+    finish_game(&data, &id, &cwd);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let details = json(invoke(&data, &["show", &id]));
+        if details["save_sync"]["last_snapshot_error"].is_string() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Failed snapshot never reported");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        std::fs::read(saves.join("progress.dat")).unwrap(),
+        b"local progress"
+    );
+    std::fs::rename(&unavailable, &sync).unwrap();
+    let retried = json(invoke(&data, &["saves", "snapshot", &id]));
+    assert_eq!(
+        wait_for_save_versions(&data, &id, 1)[0]["id"],
+        retried["id"]
+    );
+    assert!(json(invoke(&data, &["show", &id]))["save_sync"]["last_snapshot_error"].is_null());
 }
 
 #[test]

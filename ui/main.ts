@@ -13,24 +13,47 @@ interface Installation {
 }
 
 type GameDetails = { title: string; has_cover: boolean } & (
-  | { installation: Installation; drive_sync: DriveSync }
-  | { installation: null; drive_sync?: never }
+  | { installation: Installation }
+  | { installation: null }
 );
 
-type DriveSync =
-  | { status: "disabled" | "pending" }
-  | { status: "linked"; folder_id: string };
-
-interface DriveFolder {
+interface SaveStatus {
+  directory: string | null;
+  local_directory: string | null;
+  drive_configured: boolean;
+  legacy_folder_id: string | null;
+  latest_local: SaveVersion | null;
+  pending: number;
+  local_error: string | null;
+  drive_error: string | null;
+}
+type SaveSource = "sync" | "backup" | "local";
+interface SaveVersion {
   id: string;
-  name: string;
+  device: string;
+  created_unix_ms: number;
 }
 
-interface LibrarySync {
-  published: number;
-  imported: number;
-  updated: number;
+interface DriveSettings {
+  root: string | null;
+  confirmed: boolean;
+  candidate: string | null;
 }
+interface DriveSync { warnings: string[] }
+
+type LaunchChoice = { kind: "automatic" | "continue_local" | "start_new" }
+  | { kind: "share_local"; seen_heads: string[] }
+  | { kind: "share_version"; version: string; seen_heads: string[] }
+  | { kind: "restore"; source: SaveSource; version: string };
+
+type LaunchOutcome = { status: "launched"; save_notice?: string } | {
+  status: "needs_choice";
+  message: string;
+  local_save: boolean;
+  can_share: boolean;
+  versions: SaveVersion[];
+  heads: string[];
+};
 
 interface GameLibrary {
   entries: Game[];
@@ -69,6 +92,8 @@ const syncLibraryForm = document.querySelector<HTMLFormElement>("#sync-library-f
 const syncLibraryFields = document.querySelector<HTMLFieldSetElement>("#sync-library-fields")!;
 const librarySyncFolder = document.querySelector<HTMLInputElement>("#library-sync-folder")!;
 const syncLibraryError = document.querySelector<HTMLParagraphElement>("#sync-library-error")!;
+const driveSkip = document.querySelector<HTMLButtonElement>("#drive-skip")!;
+let firstDriveSetup = false;
 const addGame = document.querySelector<HTMLButtonElement>("#add-game")!;
 const archiveToggle = document.querySelector<HTMLButtonElement>("#show-archive")!;
 const dialog = document.querySelector<HTMLDialogElement>("#game-dialog")!;
@@ -88,25 +113,61 @@ const formError = document.querySelector<HTMLParagraphElement>("#game-form-error
 const historyDialog = document.querySelector<HTMLDialogElement>("#history-dialog")!;
 const historyHeading = document.querySelector<HTMLHeadingElement>("#history-heading")!;
 const historyBody = document.querySelector<HTMLDivElement>("#history-body")!;
-const driveDialog = document.querySelector<HTMLDialogElement>("#drive-dialog")!;
-const driveHeading = document.querySelector<HTMLHeadingElement>("#drive-heading")!;
-const driveStatus = document.querySelector<HTMLParagraphElement>("#drive-status")!;
-const driveFeedback = document.querySelector<HTMLParagraphElement>("#drive-feedback")!;
-const driveError = document.querySelector<HTMLParagraphElement>("#drive-error")!;
-const driveFields = document.querySelector<HTMLFieldSetElement>("#drive-fields")!;
-const driveEnable = document.querySelector<HTMLButtonElement>("#drive-enable")!;
-const driveSetup = document.querySelector<HTMLDivElement>("#drive-setup")!;
-const driveChoices = document.querySelector<HTMLDivElement>("#drive-choices")!;
-const driveFolders = document.querySelector<HTMLSelectElement>("#drive-folders")!;
-const driveLink = document.querySelector<HTMLButtonElement>("#drive-link")!;
-let driveGame: { id: number } | null = null;
+const saveDialog = document.querySelector<HTMLDialogElement>("#save-dialog")!;
+const saveHeading = document.querySelector<HTMLHeadingElement>("#save-heading")!;
+const saveLocal = document.querySelector<HTMLParagraphElement>("#save-local")!;
+const saveStatus = document.querySelector<HTMLParagraphElement>("#save-status")!;
+const saveFeedback = document.querySelector<HTMLParagraphElement>("#save-feedback")!;
+const saveError = document.querySelector<HTMLParagraphElement>("#save-error")!;
+const saveFields = document.querySelector<HTMLFieldSetElement>("#save-fields")!;
+const saveSnapshot = document.querySelector<HTMLButtonElement>("#save-snapshot")!;
+const saveLegacy = document.querySelector<HTMLButtonElement>("#save-legacy")!;
+const saveRetry = document.querySelector<HTMLButtonElement>("#save-retry")!;
+const saveListSync = document.querySelector<HTMLButtonElement>("#save-list-sync")!;
+const saveListLocal = document.querySelector<HTMLButtonElement>("#save-list-local")!;
+const saveListBackup = document.querySelector<HTMLButtonElement>("#save-list-backup")!;
+const saveChoices = document.querySelector<HTMLDivElement>("#save-choices")!;
+const saveChoicesLabel = document.querySelector<HTMLLabelElement>("#save-choices-label")!;
+const saveVersions = document.querySelector<HTMLSelectElement>("#save-versions")!;
+const saveRestoreLaunch = document.querySelector<HTMLButtonElement>("#save-restore-launch")!;
+let saveView: { game: Game; source: SaveSource } | null = null;
+
+const entryPicker = document.querySelector<HTMLDialogElement>("#entry-picker")!;
+const entryPickerFields = document.querySelector<HTMLFieldSetElement>("#entry-picker-fields")!;
+const entryHeading = document.querySelector<HTMLHeadingElement>("#entry-picker-heading")!;
+const entrySearch = document.querySelector<HTMLInputElement>("#entry-search")!;
+const entryResults = document.querySelector<HTMLDivElement>("#entry-results")!;
+const entryInstallation = document.querySelector<HTMLSelectElement>("#entry-installation")!;
+const entryInstallationLabel = document.querySelector<HTMLLabelElement>("#entry-installation-label")!;
+const entryNotice = document.querySelector<HTMLParagraphElement>("#entry-picker-notice")!;
+const entryCreate = document.querySelector<HTMLButtonElement>("#entry-create")!;
+const entryLink = document.querySelector<HTMLButtonElement>("#entry-link")!;
+type EntryCandidate = Game & { archived: boolean };
+let entryCandidates: EntryCandidate[] = [];
+let linkSource: Game | undefined;
+let linkTarget: EntryCandidate | undefined;
+
+const launchDialog = document.querySelector<HTMLDialogElement>("#launch-dialog")!;
+const launchFields = document.querySelector<HTMLFieldSetElement>("#launch-fields")!;
+const launchHeading = document.querySelector<HTMLHeadingElement>("#launch-heading")!;
+const launchMessage = document.querySelector<HTMLParagraphElement>("#launch-message")!;
+const launchError = document.querySelector<HTMLParagraphElement>("#launch-error")!;
+const launchVersionsLabel = document.querySelector<HTMLLabelElement>("#launch-versions-label")!;
+const launchVersions = document.querySelector<HTMLSelectElement>("#launch-versions")!;
+const launchRestore = document.querySelector<HTMLButtonElement>("#launch-restore")!;
+const launchShareVersion = document.querySelector<HTMLButtonElement>("#launch-share-version")!;
+const launchLocal = document.querySelector<HTMLButtonElement>("#launch-local")!;
+const launchNew = document.querySelector<HTMLButtonElement>("#launch-new")!;
+const launchShareLocal = document.querySelector<HTMLButtonElement>("#launch-share-local")!;
+let launchTarget: Game | null = null;
+let launchHeads: string[] = [];
 
 const playedDate = new Intl.DateTimeFormat(document.documentElement.lang, {
   dateStyle: "medium", timeStyle: "medium",
 });
 let games: Game[] = [];
 let showingArchive = false;
-let editing: { id: number; initial: GameFormValues } | null = null;
+let editing: { id: number; initial: GameFormValues; archived: boolean } | null = null;
 let coverCleared = false;
 let loadVersion = 0;
 let checkingRecent = false;
@@ -176,97 +237,194 @@ async function showPlayHistory(game: Game): Promise<void> {
   }
 }
 
-function setDriveNotice(element: HTMLParagraphElement, message = ""): void {
+function setSaveNotice(element: HTMLParagraphElement, message = ""): void {
   element.textContent = message;
   element.hidden = !message;
 }
 
-function showDriveSync(sync: DriveSync): void {
-  driveEnable.hidden = sync.status !== "disabled";
-  driveSetup.hidden = sync.status !== "pending";
-  driveStatus.textContent = sync.status === "linked"
-    ? "已关联 · Google Drive 文件夹 ID " + sync.folder_id
-    : sync.status === "pending"
-      ? "已启用。联网后可创建或关联云端存档目录。"
-      : "尚未启用 Google Drive 同步";
+function showSaveSettings(details: SaveStatus): void {
+  const local = details.local_directory;
+  saveLocal.textContent = local ? "本机存档位置 · " + local : "请先在「编辑」中设置本机存档位置。";
+  const notices: string[] = [];
+  if (details.latest_local) {
+    notices.push("已保存到本机 · " + formatPlayedTime(details.latest_local.created_unix_ms));
+    if (!details.pending) notices.push("已写入 Drive 目录");
+  }
+  if (details.pending) notices.push(details.pending + " 份版本等待写入 Drive");
+  if (details.local_error) notices.push("本机保存失败 · " + details.local_error);
+  if (details.drive_error) notices.push("写入 Drive 失败 · " + details.drive_error);
+  if (details.legacy_folder_id) {
+    notices.push("旧版 Drive 文件夹 ID · " + details.legacy_folder_id + "。在资源管理器中找到对应文件夹后，可将原版本迁移到新目录。");
+  }
+  if (details.directory) notices.push("传输进度请在 Drive 桌面端查看。");
+  if (!notices.length) notices.push("可在「Drive 设置」中启用同步。");
+  saveStatus.textContent = notices.join("\n");
+  saveListSync.disabled = !details.directory;
+  saveListLocal.disabled = !details.latest_local;
+  saveListBackup.disabled = !local;
+  saveSnapshot.disabled = !details.directory || !local;
+  saveLegacy.hidden = !details.legacy_folder_id;
+  saveLegacy.disabled = !local;
+  saveRetry.hidden = !details.drive_configured || !details.pending;
+  saveChoices.hidden = true;
+  saveFields.hidden = false;
 }
 
-async function runDriveAction<T>(
-  command: string, params: object, progress: string, onSuccess: (result: T) => void,
+async function runSaveAction<T>(
+  command: string, params: object, progress: string, onSuccess: (result: T) => void | Promise<void>,
 ): Promise<void> {
-  const game = driveGame;
-  driveFields.disabled = true;
-  setDriveNotice(driveError);
-  setDriveNotice(driveFeedback, progress);
+  const view = saveView;
+  if (!view || saveFields.disabled) return;
+  saveFields.disabled = true;
+  setSaveNotice(saveError);
+  setSaveNotice(saveFeedback, progress);
   try {
     const result = await invoke<T>(command, params);
-    if (driveGame === game) {
-      setDriveNotice(driveFeedback);
-      onSuccess(result);
+    if (saveView === view) {
+      setSaveNotice(saveFeedback);
+      await onSuccess(result);
     }
   } catch (error) {
-    if (driveGame === game) {
-      setDriveNotice(driveFeedback);
-      setDriveNotice(driveError, String(error));
+    if (saveView === view) {
+      setSaveNotice(saveFeedback);
+      setSaveNotice(saveError, String(error));
     }
   } finally {
-    if (driveGame === game) driveFields.disabled = false;
+    if (saveView === view) saveFields.disabled = false;
   }
 }
 
-function openDriveDialog(game: Game): void {
-  driveGame = { id: game.id };
-  driveHeading.textContent = game.title + " · 云端存档";
-  driveStatus.textContent = "";
-  driveEnable.hidden = true;
-  driveSetup.hidden = true;
-  driveChoices.hidden = true;
-  driveDialog.showModal();
-  void runDriveAction<GameDetails>("game_details", { id: game.id }, "正在读取配置…", details => {
-    if (details.installation) showDriveSync(details.drive_sync);
+function openSaveDialog(game: Game): void {
+  saveView = { game, source: "sync" };
+  saveHeading.textContent = game.title + " · 云端存档";
+  saveLocal.textContent = "";
+  saveStatus.textContent = "";
+  saveFields.hidden = true;
+  saveFields.disabled = false;
+  saveDialog.showModal();
+  void runSaveAction<SaveStatus>("save_status", { id: game.id }, "正在读取存档状态…", showSaveSettings);
+}
+
+saveDialog.addEventListener("close", () => {
+  if (!saveDialog.open) saveView = null;
+});
+saveRetry.addEventListener("click", () => {
+  const view = saveView!;
+  void runSaveAction<DriveSync>("drive_sync", {}, "正在重试写入 Drive…", async () => {
+    const details = await invoke<SaveStatus>("save_status", { id: view.game.id });
+    if (saveView === view) showSaveSettings(details);
+  });
+});
+saveLegacy.addEventListener("click", () => {
+  const view = saveView!;
+  void runSaveAction<string | null>("choose_path", { kind: "legacy_save_directory" }, "正在选择旧版存档目录…", async folder => {
+    if (!folder || saveView !== view) return;
+    const result = await invoke<DriveSync>("save_legacy_folder", { id: view.game.id, folder });
+    const details = await invoke<SaveStatus>("save_status", { id: view.game.id });
+    if (saveView !== view) return;
+    showSaveSettings(details);
+    setSaveNotice(saveFeedback, result.warnings.join("。") || "已登记旧版存档目录。");
+  });
+});
+saveSnapshot.addEventListener("click", () => {
+  const view = saveView!;
+  saveChoices.hidden = true;
+  void runSaveAction<SaveVersion>("save_snapshot", { id: view.game.id }, "正在保存版本…", async () => {
+    const details = await invoke<SaveStatus>("save_status", { id: view.game.id });
+    if (saveView !== view) return;
+    showSaveSettings(details);
+    if (!details.drive_configured) setSaveNotice(saveFeedback, "已写入 Drive 目录。");
+  });
+});
+function fillVersions(select: HTMLSelectElement, versions: SaveVersion[]): void {
+  const placeholder = new Option("请选择存档版本", "");
+  placeholder.disabled = true;
+  select.replaceChildren(placeholder, ...versions.map(version => new Option(
+    version.device + " · " + formatPlayedTime(version.created_unix_ms), version.id,
+  )));
+  select.value = "";
+}
+
+function loadSaveVersions(source: SaveSource): void {
+  const view = saveView!;
+  saveChoices.hidden = true;
+  void runSaveAction<SaveVersion[]>("save_versions", { id: view.game.id, source }, "正在读取存档版本…", versions => {
+    if (!versions.length) {
+      setSaveNotice(saveFeedback, source === "sync" ? "暂无存档版本。换机时请确认 Drive 已同步。" : "暂无本机版本。");
+      return;
+    }
+    view.source = source;
+    saveChoicesLabel.textContent = { backup: "本机备份", sync: "云端存档版本", local: "本机保存版本" }[source];
+    fillVersions(saveVersions, versions);
+    saveRestoreLaunch.disabled = true;
+    saveChoices.hidden = false;
+  });
+}
+saveListSync.addEventListener("click", () => { loadSaveVersions("sync"); });
+saveListLocal.addEventListener("click", () => { loadSaveVersions("local"); });
+saveListBackup.addEventListener("click", () => { loadSaveVersions("backup"); });
+saveVersions.addEventListener("change", () => { saveRestoreLaunch.disabled = !saveVersions.value; });
+saveRestoreLaunch.addEventListener("click", () => {
+  const { game, source } = saveView!;
+  const selection = { source, version: saveVersions.value };
+  void runSaveAction("save_restore_launch", { id: game.id, selection }, "正在备份、恢复并启动…", () => {
+    saveDialog.close();
+    status.textContent = "已恢复存档并启动 " + game.title;
+  });
+});
+
+async function launchForGame(game: Game, choice: LaunchChoice): Promise<void> {
+  launchFields.disabled = true;
+  setSaveNotice(launchError);
+  status.textContent = "正在检查存档并启动 " + game.title + "…";
+  try {
+    const outcome = await invoke<LaunchOutcome>("launch_game", { id: game.id, choice });
+    if (outcome.status === "launched") {
+      if (launchDialog.open) launchDialog.close();
+      status.textContent = "已启动 " + game.title + (outcome.save_notice ? " · " + outcome.save_notice : "");
+      return;
+    }
+    launchTarget = game;
+    launchHeads = outcome.heads;
+    launchHeading.textContent = game.title + " · 存档接续";
+    launchMessage.textContent = outcome.message;
+    status.textContent = "请选择 " + game.title + " 的存档进度";
+    launchLocal.hidden = !outcome.local_save;
+    launchNew.hidden = outcome.local_save;
+    launchShareLocal.hidden = !outcome.local_save || !outcome.can_share;
+    launchVersionsLabel.hidden = launchVersions.hidden = launchRestore.hidden = !outcome.versions.length;
+    launchShareVersion.hidden = !outcome.versions.length || !outcome.can_share;
+    fillVersions(launchVersions, outcome.versions);
+    launchRestore.disabled = launchShareVersion.disabled = true;
+    if (!launchDialog.open) launchDialog.showModal();
+  } catch (error) {
+    status.textContent = "无法启动 " + game.title + " · " + String(error);
+    if (launchDialog.open) setSaveNotice(launchError, String(error));
+  } finally {
+    launchFields.disabled = false;
+  }
+}
+
+function launchAction(selector: string, choice: () => LaunchChoice): void {
+  document.querySelector(selector)!.addEventListener("click", () => {
+    if (launchTarget) void launchForGame(launchTarget, choice());
   });
 }
 
-driveDialog.addEventListener("close", () => {
-  if (!driveDialog.open) driveGame = null;
+launchAction("#launch-retry", () => ({ kind: "automatic" }));
+launchAction("#launch-local", () => ({ kind: "continue_local" }));
+launchAction("#launch-new", () => ({ kind: "start_new" }));
+launchAction("#launch-share-local", () => ({ kind: "share_local", seen_heads: launchHeads }));
+launchAction("#launch-share-version", () => ({ kind: "share_version", version: launchVersions.value, seen_heads: launchHeads }));
+launchAction("#launch-restore", () => ({ kind: "restore", source: "sync", version: launchVersions.value }));
+launchVersions.addEventListener("change", () => {
+  launchRestore.disabled = launchShareVersion.disabled = !launchVersions.value;
 });
-driveEnable.addEventListener("click", () => {
-  void runDriveAction<DriveSync>("drive_enable", { id: driveGame!.id }, "正在保存配置…", showDriveSync);
+document.querySelector("#launch-cancel")!.addEventListener("click", () => launchDialog.close());
+launchDialog.addEventListener("cancel", event => {
+  if (launchFields.disabled) event.preventDefault();
 });
-document.querySelector("#drive-authorize")!.addEventListener("click", () => {
-  driveChoices.hidden = true;
-  void runDriveAction("drive_authorize", {}, "请在浏览器中完成 Google 登录…", () => {
-    setDriveNotice(driveFeedback, "已登录 Google Drive");
-  });
-});
-document.querySelector("#drive-create")!.addEventListener("click", () => {
-  driveChoices.hidden = true;
-  void runDriveAction<DriveSync>(
-    "drive_create", { id: driveGame!.id }, "正在创建云端存档目录…", showDriveSync,
-  );
-});
-document.querySelector("#drive-list")!.addEventListener("click", () => {
-  driveChoices.hidden = true;
-  void runDriveAction<DriveFolder[]>("drive_list", {}, "正在查找云端存档目录…", folders => {
-    if (!folders.length) {
-      setDriveNotice(driveFeedback, "未找到已有云端存档目录");
-      return;
-    }
-    const placeholder = new Option("请选择目录", "");
-    placeholder.disabled = true;
-    driveFolders.replaceChildren(placeholder, ...folders.map(folder =>
-      new Option(folder.name + " · " + folder.id, folder.id)));
-    driveFolders.value = "";
-    driveLink.disabled = true;
-    driveChoices.hidden = false;
-  });
-});
-driveFolders.addEventListener("change", () => { driveLink.disabled = !driveFolders.value; });
-driveLink.addEventListener("click", () => {
-  void runDriveAction<DriveSync>(
-    "drive_link", { id: driveGame!.id, folderId: driveFolders.value }, "正在关联目录…", showDriveSync,
-  );
-});
+launchDialog.addEventListener("close", () => { launchTarget = null; });
 
 function gameAction(game: Game, label: string, onClick: () => void): HTMLButtonElement {
   const button = document.createElement("button");
@@ -309,10 +467,7 @@ function gameCard(game: Game): HTMLElement {
       if (entry.getAttribute("aria-disabled") === "true") return;
       entry.setAttribute("aria-disabled", "true");
       try {
-        await invoke("launch_game", { id: game.id });
-        status.textContent = "已启动 " + game.title;
-      } catch (error) {
-        status.textContent = "无法启动 " + game.title + " · " + String(error);
+        await launchForGame(game, { kind: "automatic" });
       } finally {
         entry.removeAttribute("aria-disabled");
       }
@@ -331,8 +486,11 @@ function gameCard(game: Game): HTMLElement {
     edit.classList.toggle("game-setup", !game.installed);
     actions.append(edit);
     if (game.installed) {
-      actions.append(gameAction(game, "云端存档", () => { openDriveDialog(game); }));
+      actions.append(gameAction(game, "存档", () => { openSaveDialog(game); }));
     }
+  }
+  if (game.installed) {
+    actions.append(gameAction(game, "关联条目", () => { void openEntryPicker(game); }));
   }
   const archiveEntry = !showingArchive;
   const archiveAction = archiveEntry ? "归档" : "恢复";
@@ -504,22 +662,52 @@ library.addEventListener("keydown", event => {
   event.preventDefault();
   entries[entries.indexOf(button) + offset]?.focus();
 });
-refresh.addEventListener("click", () => { void loadLibrary(); });
-syncLibrary.addEventListener("click", () => {
+async function checkDrive(): Promise<string | undefined> {
+  try {
+    const result = await invoke<DriveSync>("drive_sync");
+    return result.warnings.length ? result.warnings.join("。") : undefined;
+  } catch (error) {
+    return "无法同步 Drive · " + String(error);
+  }
+}
+
+async function refreshFromDrive(): Promise<void> {
+  setLibraryBusy(true);
+  await loadLibrary(await checkDrive());
+}
+
+function openDriveSettings(settings: DriveSettings): void {
+  firstDriveSetup = !settings.confirmed;
+  librarySyncFolder.value = settings.root ?? settings.candidate ?? "";
+  driveSkip.hidden = settings.confirmed && !settings.root;
+  driveSkip.textContent = settings.root ? "停用同步" : "暂时跳过";
+  document.querySelector<HTMLButtonElement>("#sync-library-cancel")!.hidden = !settings.confirmed;
   syncLibraryError.hidden = true;
   syncLibraryDialog.showModal();
+}
+
+refresh.addEventListener("click", () => { void refreshFromDrive(); });
+syncLibrary.addEventListener("click", async () => {
+  try {
+    openDriveSettings(await invoke<DriveSettings>("drive_settings"));
+  } catch (error) {
+    status.textContent = "无法读取 Drive 设置 · " + String(error);
+  }
 });
 document.querySelector("#sync-library-cancel")!.addEventListener("click", () => {
   syncLibraryDialog.close();
 });
 syncLibraryDialog.addEventListener("cancel", event => {
-  if (syncLibraryFields.disabled) event.preventDefault();
+  if (syncLibraryFields.disabled || firstDriveSetup) {
+    event.preventDefault();
+    if (!syncLibraryFields.disabled) void configureDrive(null);
+  }
 });
 document.querySelector("#library-sync-browse")!.addEventListener("click", async () => {
   syncLibraryFields.disabled = true;
   syncLibraryError.hidden = true;
   try {
-    const selected = await invoke<string | null>("choose_path", { kind: "library_sync_directory" });
+    const selected = await invoke<string | null>("choose_path", { kind: "drive_root" });
     if (selected !== null) librarySyncFolder.value = selected;
   } catch (error) {
     syncLibraryError.textContent = "无法选择文件夹 · " + String(error);
@@ -529,28 +717,167 @@ document.querySelector("#library-sync-browse")!.addEventListener("click", async 
     librarySyncFolder.focus();
   }
 });
-syncLibraryForm.addEventListener("submit", async event => {
-  event.preventDefault();
+async function configureDrive(root: string | null): Promise<void> {
   if (syncLibraryFields.disabled) return;
   syncLibraryFields.disabled = true;
   syncLibraryError.hidden = true;
   try {
-    const summary = await invoke<LibrarySync>("sync_library", { folder: librarySyncFolder.value.trim() });
+    const summary = await invoke<DriveSync>("drive_configure", { root });
     syncLibraryDialog.close();
-    await loadLibrary("已同步。发布 " + summary.published + " 个版本，导入 "
-      + summary.imported + " 个条目，更新 " + summary.updated + " 个条目。");
+    const message = root ? "已启用 Drive 同步。" : "Drive 同步已停用。";
+    await loadLibrary(message + summary.warnings.join("。"));
   } catch (error) {
-    syncLibraryError.textContent = "无法同步游戏库 · " + String(error);
+    syncLibraryError.textContent = "无法保存 Drive 设置 · " + String(error);
     syncLibraryError.hidden = false;
   } finally {
     syncLibraryFields.disabled = false;
   }
+}
+
+driveSkip.addEventListener("click", () => { void configureDrive(null); });
+syncLibraryForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const root = librarySyncFolder.value.trim();
+  if (root) void configureDrive(root);
 });
 archiveToggle.addEventListener("click", async () => {
   await loadLibrary(undefined, !showingArchive);
   archiveToggle.focus();
 });
-addGame.addEventListener("click", () => { void openGameForm(); });
+function nameMatches(title: string, query: string): boolean {
+  const name = title.normalize("NFKC").toLowerCase();
+  const words = query.normalize("NFKC").toLowerCase().trim().split(/\s+/);
+  return words.every(word => name.includes(word));
+}
+
+function renderEntryCandidates(): void {
+  const candidates = entryCandidates.filter(game => nameMatches(game.title, entrySearch.value));
+  entryResults.replaceChildren(...candidates.map(game => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "action entry-result";
+    const cover = document.createElement("span");
+    cover.className = "entry-cover";
+    cover.setAttribute("aria-hidden", "true");
+    if (game.has_cover) {
+      const image = new Image();
+      image.alt = "";
+      image.loading = "lazy";
+      image.src = "http://cover.localhost/" + game.id + "?version=" + loadVersion;
+      cover.append(image);
+    }
+    const text = document.createElement("span");
+    const title = document.createElement("strong");
+    title.textContent = game.title;
+    const state = document.createElement("small");
+    state.textContent = (game.installed ? "已配置本机安装" : "未配置本机安装") + (game.archived ? " · 已归档" : "");
+    text.append(title, state);
+    button.append(cover, text);
+    if (linkSource) button.setAttribute("aria-pressed", String(game.id === linkTarget?.id));
+    button.addEventListener("click", () => {
+      if (linkSource) {
+        void chooseLinkTarget(game, button);
+      } else {
+        entryPicker.close();
+        void openGameForm(game, game.archived, true);
+      }
+    });
+    return button;
+  }));
+  if (!candidates.length) entryResults.textContent = "没有匹配的游戏条目";
+}
+
+async function chooseLinkTarget(game: EntryCandidate, button: HTMLButtonElement): Promise<void> {
+  const source = linkSource!;
+  linkTarget = game;
+  entryResults.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+  button.setAttribute("aria-pressed", "true");
+  const needsChoice = source.installed && game.installed;
+  entryInstallation.hidden = entryInstallationLabel.hidden = !needsChoice;
+  entryLink.disabled = needsChoice;
+  if (!needsChoice) return;
+  entryPickerFields.disabled = true;
+  try {
+    const installations = await Promise.all([source, game].map(entry =>
+      invoke<GameDetails>("game_details", { id: entry.id }),
+    ));
+    entryInstallation.replaceChildren(new Option("请选择本机安装", ""), ...installations.map((entry, index) =>
+      new Option((index === 0 ? "原条目 · " : "目标条目 · ") + entry.installation?.executable, index === 0 ? "source" : "target"),
+    ));
+  } catch (error) {
+    setSaveNotice(entryNotice, "无法读取本机安装 · " + String(error));
+  } finally {
+    entryPickerFields.disabled = false;
+  }
+}
+
+async function openEntryPicker(source?: Game): Promise<void> {
+  linkSource = source;
+  linkTarget = undefined;
+  entryCandidates = [];
+  entryHeading.textContent = source ? "关联游戏条目 · " + source.title : "添加游戏";
+  entrySearch.value = source?.title ?? "";
+  entryResults.replaceChildren();
+  entryInstallation.hidden = entryInstallationLabel.hidden = true;
+  entryCreate.hidden = Boolean(source);
+  entryLink.hidden = !source;
+  entryLink.disabled = true;
+  entryPickerFields.disabled = true;
+  setSaveNotice(entryNotice, "正在检查游戏条目…");
+  entryPicker.showModal();
+  try {
+    const warning = await checkDrive();
+    const grouped = await Promise.all([false, true].map(async archived => {
+      const { entries } = await invoke<GameLibrary>("games", { archived });
+      return entries.filter(game => game.id !== source?.id).map(game => ({ ...game, archived }));
+    }));
+    entryCandidates = grouped.flat();
+    renderEntryCandidates();
+    setSaveNotice(entryNotice, warning);
+  } catch (error) {
+    setSaveNotice(entryNotice, "无法读取条目 · " + String(error));
+  } finally {
+    entryPickerFields.disabled = false;
+    entrySearch.focus();
+    entrySearch.select();
+  }
+}
+
+entrySearch.addEventListener("input", () => {
+  if (linkTarget && !nameMatches(linkTarget.title, entrySearch.value)) {
+    linkTarget = undefined;
+    entryLink.disabled = true;
+    entryInstallation.hidden = entryInstallationLabel.hidden = true;
+  }
+  renderEntryCandidates();
+});
+entryInstallation.addEventListener("change", () => { entryLink.disabled = !entryInstallation.value; });
+entryPicker.addEventListener("cancel", event => {
+  if (entryPickerFields.disabled) event.preventDefault();
+});
+entryLink.addEventListener("click", async () => {
+  if (!linkSource || !linkTarget) return;
+  entryPickerFields.disabled = true;
+  try {
+    const result = await invoke<DriveSync>("link_game", {
+      source: linkSource.id,
+      target: linkTarget.id,
+      choice: entryInstallation.hidden ? null : entryInstallation.value,
+    });
+    entryPicker.close();
+    await loadLibrary("已关联到 " + linkTarget.title + "。" + result.warnings.join("。"), linkTarget.archived);
+  } catch (error) {
+    setSaveNotice(entryNotice, "无法关联条目 · " + String(error));
+  } finally {
+    entryPickerFields.disabled = false;
+  }
+});
+document.querySelector("#entry-cancel")!.addEventListener("click", () => entryPicker.close());
+entryCreate.addEventListener("click", () => {
+  entryPicker.close();
+  void openGameForm(undefined, false, false, entrySearch.value.trim());
+});
+addGame.addEventListener("click", () => { void openEntryPicker(); });
 document.querySelector("#cancel-game")!.addEventListener("click", () => dialog.close());
 dialog.addEventListener("cancel", event => {
   if (fields.disabled) event.preventDefault();
@@ -573,17 +900,20 @@ removeCover.addEventListener("click", () => {
   browseCover.focus();
 });
 
-async function openGameForm(game?: Game): Promise<void> {
+async function openGameForm(game?: Game, archived = false, reuse = false, newTitle = ""): Promise<void> {
   editing = null;
   form.reset();
   coverCleared = false;
   coverPath.placeholder = "未设置封面";
   removeCover.hidden = true;
   showFormError();
-  formHeading.textContent = game ? "编辑游戏" : "添加游戏";
+  formHeading.textContent = reuse || game && !game.installed ? "配置本机安装" : game ? "编辑游戏" : "新建游戏条目";
   saveGame.textContent = game ? "保存更改" : "添加到游戏库";
   fields.disabled = Boolean(game);
-  executable.required = !game || game.installed;
+  titleInput.readOnly = reuse;
+  browseCover.disabled = reuse;
+  executable.required = true;
+  titleInput.value = newTitle;
   dialog.showModal();
   if (!game) return;
 
@@ -596,18 +926,18 @@ async function openGameForm(game?: Game): Promise<void> {
     saveDirectory.value = installation?.save_directory ?? "";
     if (original.has_cover) {
       coverPath.placeholder = "已设置封面";
-      removeCover.hidden = false;
+      removeCover.hidden = reuse;
     }
     // Preserve a final empty argument when displaying the argument list.
     const launchArgs = installation?.args ?? [];
     args.value = launchArgs.join("\n") + (launchArgs.at(-1) === "" ? "\n" : "");
-    editing = { id: game.id, initial: gameFormValues() };
+    editing = { id: game.id, initial: gameFormValues(), archived };
   } catch (error) {
     dialog.close();
     status.textContent = "无法读取游戏配置 · " + String(error);
   } finally {
     fields.disabled = false;
-    if (dialog.open) titleInput.focus();
+    if (dialog.open) (reuse ? executable : titleInput).focus();
   }
 }
 
@@ -664,7 +994,7 @@ form.addEventListener("submit", async event => {
     }
     dialog.close();
     search.value = "";
-    await loadLibrary((editing ? "已保存 " : "已添加 ") + game.title);
+    await loadLibrary((editing ? "已保存 " : "已添加 ") + game.title, editing?.archived ?? false);
     const focusTarget = editing
       ? library.querySelector<HTMLButtonElement>('[data-game-id="' + game.id + '"] .game-launch')
       : addGame;
@@ -676,6 +1006,17 @@ form.addEventListener("submit", async event => {
   }
 });
 
-void loadLibrary();
+async function start(): Promise<void> {
+  await loadLibrary();
+  try {
+    const settings = await invoke<DriveSettings>("drive_settings");
+    if (!settings.confirmed) openDriveSettings(settings);
+    else if (settings.root) await loadLibrary(await checkDrive());
+  } catch (error) {
+    console.warn("无法读取 Drive 设置", error);
+  }
+}
+
+void start();
 
 export {};

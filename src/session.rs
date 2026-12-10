@@ -1,5 +1,5 @@
-use crate::Library;
-use anyhow::{Context, Result, bail};
+use crate::{GameDetails, LaunchChoice, Library, RestoreSelection, SavePrompt, saves};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -28,20 +28,102 @@ pub struct LaunchReceipt {
     pub session_id: i64,
     pub game_pid: u32,
     pub worker_pid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_notice: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LaunchOutcome {
+    Launched(LaunchReceipt),
+    NeedsChoice(SavePrompt),
+}
+
+impl LaunchOutcome {
+    pub fn into_receipt(self) -> Result<LaunchReceipt> {
+        match self {
+            Self::Launched(receipt) => Ok(receipt),
+            Self::NeedsChoice(prompt) => {
+                let versions = prompt
+                    .versions
+                    .iter()
+                    .map(|version| version.id.as_str())
+                    .collect::<Vec<_>>();
+                let mut actions = vec!["重新运行 launch 以检查"];
+                if prompt.local_save {
+                    actions.push("--local 继续本机存档");
+                    if prompt.can_share {
+                        actions.push("--share-local 发布本机进度");
+                    }
+                } else {
+                    actions.push("--start-new 开始新进度");
+                }
+                if !versions.is_empty() {
+                    actions.push("saves restore-launch 恢复指定版本");
+                    if prompt.can_share {
+                        actions.push("--share-version <版本 ID> 发布所选进度");
+                    }
+                }
+                let seen_heads = prompt
+                    .heads
+                    .iter()
+                    .map(|head| format!("--expect-head {head}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                bail!(
+                    "{}\n{}\n{}{}",
+                    prompt.message,
+                    actions.join("；"),
+                    versions.join("\n"),
+                    if prompt.can_share && !seen_heads.is_empty() {
+                        format!("\n用以下参数确认发布基于这些可见进度：{seen_heads}")
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
+    }
 }
 
 pub fn launch(cli: &Path, directory: &Path, id: i64) -> Result<LaunchReceipt> {
+    launch_with_choice(cli, directory, id, &LaunchChoice::Automatic)?.into_receipt()
+}
+
+pub fn restore_and_launch(
+    cli: &Path,
+    directory: &Path,
+    id: i64,
+    selection: &RestoreSelection,
+) -> Result<LaunchReceipt> {
+    let selection = RestoreSelection {
+        source: selection.source,
+        version: selection.version.clone(),
+    };
+    launch_with_choice(cli, directory, id, &LaunchChoice::Restore(selection))?.into_receipt()
+}
+
+pub fn launch_with_choice(
+    cli: &Path,
+    directory: &Path,
+    id: i64,
+    choice: &LaunchChoice,
+) -> Result<LaunchOutcome> {
     fs::create_dir_all(directory)?;
     let pending = tempfile::Builder::new()
         .prefix("launch-")
         .tempdir_in(directory)?;
     let receipt = pending.path().join("receipt.json");
+    fs::write(
+        receipt.with_file_name("choice.json"),
+        serde_json::to_vec(choice)?,
+    )?;
     let worker = spawn_worker(cli, directory, id, &receipt)?;
     let mut exited = false;
     loop {
         match fs::read(&receipt) {
             Ok(data) => {
-                let result: Result<LaunchReceipt, String> = serde_json::from_slice(&data)?;
+                let result: Result<LaunchOutcome, String> = serde_json::from_slice(&data)?;
                 return result.map_err(anyhow::Error::msg);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -97,11 +179,32 @@ fn spawn_worker(cli: &Path, directory: &Path, id: i64, receipt: &Path) -> Result
 pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
     let started = (|| {
         let mut library = Library::open(directory)?;
-        let session = start_game(&mut library, id)?;
-        Ok::<_, anyhow::Error>((library, session))
+        let lock = saves::lock_game(directory, id)?;
+        let choice = match fs::read(receipt_file.with_file_name("choice.json")) {
+            Ok(data) => serde_json::from_slice(&data)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => LaunchChoice::Automatic,
+            Err(error) => return Err(error.into()),
+        };
+        library.ensure_game_idle(id)?;
+        let details = library.game_details(id)?;
+        let (restored_path, notice) =
+            match saves::prepare_for_launch(&library, directory, id, &details, choice)? {
+                saves::PreparedSave::Ready { restored, notice } => (
+                    details.installation.save_directory.filter(|_| restored),
+                    notice,
+                ),
+                saves::PreparedSave::Choice(prompt) => {
+                    send_receipt(receipt_file, Ok(LaunchOutcome::NeedsChoice(prompt)))?;
+                    return Ok(None);
+                }
+            };
+        let mut session = start_game(&mut library, id, restored_path.as_deref())?;
+        session.receipt.save_notice = notice;
+        Ok::<_, anyhow::Error>(Some((library, session, lock)))
     })();
-    let (library, session) = match started {
-        Ok(started) => started,
+    let (library, session, _lock) = match started {
+        Ok(Some(started)) => started,
+        Ok(None) => return Ok(()),
         Err(error) => {
             let _ = send_receipt(receipt_file, Err(format!("{error:#}")));
             return Err(error);
@@ -112,11 +215,12 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
         receipt,
         started_ticks,
         worker_event: _worker_event,
+        details,
     } = session;
 
     let session_id = receipt.session_id;
     // Once the session is saved, even an exited caller must not prevent recording.
-    let _ = send_receipt(receipt_file, Ok(receipt));
+    let _ = send_receipt(receipt_file, Ok(LaunchOutcome::Launched(receipt)));
     // Sample the exit independently of any SQLite checkpoint or disk flush.
     let (finished, exit) = mpsc::channel();
     let elapsed_ms =
@@ -132,7 +236,14 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
         match exit.recv_timeout(CHECKPOINT_INTERVAL) {
             Ok(result) => {
                 let (ended_unix_ms, duration_ms, exit_code) = result?;
-                return library.finish_session(session_id, ended_unix_ms, duration_ms, exit_code);
+                library.finish_session(session_id, ended_unix_ms, duration_ms, exit_code)?;
+                if details.installation.save_directory.is_some()
+                    && (library.drive_root()?.is_some()
+                        || details.save_sync.is_some() && !library.drive_confirmed()?)
+                {
+                    saves::save_after_play(&library, directory, id, &details)?;
+                }
+                return Ok(());
             }
             Err(RecvTimeoutError::Timeout) => {
                 library.checkpoint_session(session_id, unix_ms()?, elapsed_ms()?)?;
@@ -147,12 +258,23 @@ struct StartedSession {
     receipt: LaunchReceipt,
     started_ticks: u64,
     worker_event: OwnedHandle,
+    details: GameDetails,
 }
 
-fn start_game(library: &mut Library, id: i64) -> Result<StartedSession> {
+fn start_game(
+    library: &mut Library,
+    id: i64,
+    restored_path: Option<&Path>,
+) -> Result<StartedSession> {
     let pending = library.prepare_session(id)?;
     let worker_event = create_worker_event(&pending.worker_token)?;
-    let installation = &pending.installation;
+    let installation = &pending.details.installation;
+    if let Some(path) = restored_path {
+        ensure!(
+            installation.save_directory.as_deref() == Some(path),
+            "本机存档位置已改变，请确认配置后重试"
+        );
+    }
     let working_directory = installation
         .working_directory
         .as_deref()
@@ -173,8 +295,8 @@ fn start_game(library: &mut Library, id: i64) -> Result<StartedSession> {
     let game_pid = game.id();
     let confirmed = process_creation_time(game.as_raw_handle())
         .and_then(|created_at| pending.confirm(started_unix_ms, game_pid, worker_pid, created_at));
-    let session_id = match confirmed {
-        Ok(session_id) => session_id,
+    let (session_id, details) = match confirmed {
+        Ok(session) => session,
         Err(error) => {
             let _ = game.kill();
             let _ = game.wait();
@@ -187,9 +309,11 @@ fn start_game(library: &mut Library, id: i64) -> Result<StartedSession> {
             session_id,
             game_pid,
             worker_pid,
+            save_notice: None,
         },
         started_ticks,
         worker_event,
+        details,
     })
 }
 
@@ -288,7 +412,7 @@ fn process_creation_time(process: HANDLE) -> Result<u64> {
     Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
-fn send_receipt(file: &Path, receipt: Result<LaunchReceipt, String>) -> Result<()> {
+fn send_receipt(file: &Path, receipt: Result<LaunchOutcome, String>) -> Result<()> {
     let partial = file.with_extension("tmp");
     fs::write(&partial, serde_json::to_vec(&receipt)?)?;
     fs::rename(partial, file)?;

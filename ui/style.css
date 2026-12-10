@@ -75,12 +75,23 @@ fieldset input, fieldset textarea { width: 100%; min-width: 0; }
 fieldset textarea { resize: vertical; }
 .path-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-#game-form-error, #drive-error { margin: 4px 0 0; color: #ffb4b4; overflow-wrap: anywhere; }
+#game-form-error, #save-error, #launch-error, #sync-library-error { margin: 4px 0 0; color: #ffb4b4; overflow-wrap: anywhere; }
 
-.drive-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-#drive-choices { margin-top: 16px; }
-#drive-folders { min-width: 0; }
-#drive-status { overflow-wrap: anywhere; }
+.save-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#save-choices { display: grid; gap: 8px; margin-top: 12px; }
+#save-choices[hidden], #save-fields[hidden] { display: none; }
+#save-versions { min-width: 0; }
+#save-choices p { margin: 0; color: #c3bfd4; font-size: .875rem; }
+#save-local, #save-status, #save-feedback { overflow-wrap: anywhere; }
+#save-status { white-space: pre-line; }
+
+#entry-results { display: grid; gap: 6px; max-height: 260px; overflow: auto; padding: 3px; }
+.entry-result { display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: center; gap: 10px; text-align: left; white-space: normal; }
+.entry-result strong, .entry-result small { display: block; overflow-wrap: anywhere; }
+.entry-result small { color: #c3bfd4; }
+.entry-cover { width: 34px; height: 42px; overflow: hidden; border-radius: 4px; background: #312b48; }
+.entry-cover img { width: 100%; height: 100%; object-fit: cover; }
+#entry-picker-notice, #launch-message { overflow-wrap: anywhere; }
 
 main { padding: 0 clamp(18px, 4vw, 48px) 32px; }
 #status { margin: 16px 0; min-height: 1.5em; }

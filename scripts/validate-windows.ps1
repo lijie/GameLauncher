@@ -124,6 +124,7 @@ foreach ($name in $envNames) { $previousEnv[$name] = [Environment]::GetEnvironme
 try {
     $env:GAME_LAUNCHER_DATA_DIR = $directory
     $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $directory 'webview'
+    Invoke-Launcher drive configure | Out-Null
     $cover = Join-Path $directory 'fixture.jpg'
     $coverSize = 0L
     for ($i = 1; $i -le 200; $i++) {

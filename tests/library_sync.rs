@@ -1,15 +1,14 @@
 #![cfg(windows)]
 
 use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 fn cli(data: &TempDir, args: &[&str]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_game-launcher"))
-        .env("GAME_LAUNCHER_DATA_DIR", data.path())
-        .args(args)
-        .output()
-        .unwrap();
+    let output = command(data, args).output().unwrap();
     assert!(
         output.status.success(),
         "{args:?}: {}",
@@ -18,8 +17,383 @@ fn cli(data: &TempDir, args: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn command(data: &TempDir, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_game-launcher"));
+    command
+        .env("GAME_LAUNCHER_DATA_DIR", data.path())
+        .args(args);
+    command
+}
+
 fn game_id(game: &Value) -> String {
     game["id"].as_i64().unwrap().to_string()
+}
+
+fn cmd_exe() -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe")
+}
+
+fn drive(data: &TempDir, root: &Path) {
+    cli(data, &["drive", "configure", root.to_str().unwrap()]);
+}
+
+fn new_installation(data: &TempDir, title: &str, game_command: &str) -> String {
+    game_id(&cli(
+        data,
+        &[
+            "add",
+            title,
+            cmd_exe().to_str().unwrap(),
+            "--cwd",
+            data.path().to_str().unwrap(),
+            "--save-dir",
+            data.path().join("saves").to_str().unwrap(),
+            "--arg=/d",
+            "--arg=/c",
+            game_command,
+        ],
+    ))
+}
+
+fn setup_installation(data: &TempDir, id: &str, game_command: &str) {
+    cli(
+        data,
+        &[
+            "edit",
+            id,
+            "--exe",
+            cmd_exe().to_str().unwrap(),
+            "--cwd",
+            data.path().to_str().unwrap(),
+            "--save-dir",
+            data.path().join("saves").to_str().unwrap(),
+            "--arg=/d",
+            "--arg=/c",
+            game_command,
+        ],
+    );
+}
+
+fn transfer_files(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            transfer_files(&entry.path(), &target);
+        } else if !target.exists() {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn wait_for_local_save(data: &TempDir, id: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if cli(data, &["saves", "list", id, "--local"])
+            .as_array()
+            .unwrap()
+            .len()
+            >= count
+        {
+            // Sync uses the same game lock. A completed ZIP can appear before its Drive write.
+            let snapshot = cli(data, &["saves", "status", id]);
+            if snapshot["pending"] == 0 || snapshot["drive_error"].is_string() {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "Save version did not finish");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_reused_entry_restores_the_shared_save_after_a_rename() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let drive = TempDir::new().unwrap();
+    for data in [&a, &b] {
+        cli(
+            data,
+            &["drive", "configure", drive.path().to_str().unwrap()],
+        );
+    }
+    let exe =
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+    let saves_a = a.path().join("saves");
+    let saves_b = b.path().join("saves");
+    std::fs::create_dir(&saves_a).unwrap();
+    std::fs::write(saves_a.join("progress.txt"), "from A").unwrap();
+    let id_a = game_id(&cli(
+        &a,
+        &[
+            "add",
+            "First title",
+            exe.to_str().unwrap(),
+            "--save-dir",
+            saves_a.to_str().unwrap(),
+        ],
+    ));
+    cli(&a, &["saves", "snapshot", &id_a]);
+    let original = cli(&b, &["list", "--search", "First title"]);
+    let id_b = game_id(&original[0]);
+    cli(&a, &["edit", &id_a, "--title", "Updated title"]);
+    assert_eq!(
+        game_id(&cli(&b, &["list", "--search", "Updated title"])[0]),
+        id_b
+    );
+    cli(
+        &b,
+        &[
+            "edit",
+            &id_b,
+            "--exe",
+            exe.to_str().unwrap(),
+            "--save-dir",
+            saves_b.to_str().unwrap(),
+            "--arg=/d",
+            "--arg=/c",
+            "--arg=exit 0",
+        ],
+    );
+    cli(&b, &["launch", &id_b]);
+    assert_eq!(
+        std::fs::read_to_string(saves_b.join("progress.txt")).unwrap(),
+        "from A"
+    );
+}
+
+#[test]
+fn offline_save_branches_preserve_progress_until_a_shared_choice_is_published() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let drive_a = TempDir::new().unwrap();
+    let drive_b = TempDir::new().unwrap();
+    drive(&a, drive_a.path());
+    drive(&b, drive_b.path());
+    let id_a = new_installation(&a, "Branching game", r"--arg=echo A>saves\progress.txt");
+    let progress_a = a.path().join("saves/progress.txt");
+    let progress_b = b.path().join("saves/progress.txt");
+    fs::create_dir(progress_a.parent().unwrap()).unwrap();
+    fs::write(&progress_a, "initial").unwrap();
+    let initial = cli(&a, &["saves", "snapshot", &id_a]);
+    transfer_files(drive_a.path(), drive_b.path());
+
+    let id_b = game_id(&cli(&b, &["list"])[0]);
+    setup_installation(&b, &id_b, r"--arg=echo B>saves\progress.txt");
+    cli(&a, &["launch", &id_a]);
+    cli(&b, &["launch", &id_b]);
+    wait_for_local_save(&a, &id_a, 2);
+    wait_for_local_save(&b, &id_b, 1);
+    transfer_files(drive_a.path(), drive_b.path());
+    transfer_files(drive_b.path(), drive_a.path());
+    let b_branch = fs::read(&progress_b).unwrap();
+    assert!(b_branch.starts_with(b"B"));
+    let conflict = command(&b, &["launch", &id_b]).output().unwrap();
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("--share-local"));
+    assert_eq!(fs::read(&progress_b).unwrap(), b_branch);
+
+    cli(&a, &["edit", &id_a, "--arg=/d", "--arg=/c", "--arg=exit 0"]);
+    let stale = command(
+        &a,
+        &[
+            "launch",
+            &id_a,
+            "--share-local",
+            "--expect-head",
+            initial["id"].as_str().unwrap(),
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("进度已变化"));
+    let a_head = cli(&a, &["saves", "status", &id_a]);
+    let b_head = cli(&b, &["saves", "status", &id_b]);
+    cli(
+        &a,
+        &[
+            "launch",
+            &id_a,
+            "--share-local",
+            "--expect-head",
+            a_head["latest_local"]["id"].as_str().unwrap(),
+            "--expect-head",
+            b_head["latest_local"]["id"].as_str().unwrap(),
+        ],
+    );
+    wait_for_local_save(&a, &id_a, 4);
+    transfer_files(drive_a.path(), drive_b.path());
+
+    // The resolution is visible, but B has also played outside the launcher.
+    fs::write(&progress_b, "new independent progress").unwrap();
+    let conflict = command(&b, &["launch", &id_b]).output().unwrap();
+    assert!(!conflict.status.success());
+    assert_eq!(
+        fs::read_to_string(&progress_b).unwrap(),
+        "new independent progress"
+    );
+
+    fs::write(&progress_b, b_branch).unwrap();
+    cli(&b, &["edit", &id_b, "--arg=/d", "--arg=/c", "--arg=exit 0"]);
+    cli(&b, &["launch", &id_b]);
+    assert_eq!(
+        fs::read(&progress_b).unwrap(),
+        fs::read(&progress_a).unwrap()
+    );
+    wait_for_local_save(&b, &id_b, 2);
+    let versions = cli(&b, &["saves", "list", &id_b]);
+    assert_eq!(versions.as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn retry_publishes_the_exit_zip_once_and_first_launch_can_wait_for_drive() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let mount = TempDir::new().unwrap();
+    let root = mount.path().join("My Drive");
+    let offline = mount.path().join("offline");
+    let mirror = TempDir::new().unwrap();
+    fs::create_dir(&root).unwrap();
+    drive(&a, &root);
+    drive(&b, mirror.path());
+    let id_a = new_installation(
+        &a,
+        "Pending game",
+        r"--arg=echo from exit>saves\progress.txt",
+    );
+    fs::create_dir(a.path().join("saves")).unwrap();
+    let progress = a.path().join("saves/progress.txt");
+    fs::write(&progress, "before launch").unwrap();
+    transfer_files(&root, mirror.path());
+    let id_b = game_id(&cli(&b, &["list"])[0]);
+    setup_installation(&b, &id_b, "--arg=exit 0");
+    let first = command(&b, &["launch", &id_b]).output().unwrap();
+    assert!(!first.status.success());
+    assert!(String::from_utf8_lossy(&first.stderr).contains("--start-new"));
+    assert_eq!(cli(&b, &["sessions", &id_b]), serde_json::json!([]));
+
+    fs::rename(&root, &offline).unwrap();
+    cli(&a, &["launch", &id_a]);
+    wait_for_local_save(&a, &id_a, 1);
+    let pending = cli(&a, &["saves", "status", &id_a]);
+    assert_eq!(pending["pending"], 1);
+    assert!(pending["drive_error"].is_string());
+    let version = pending["latest_local"]["id"].as_str().unwrap();
+    fs::write(&progress, "changed after exit").unwrap();
+    fs::rename(&offline, &root).unwrap();
+    cli(&a, &["drive", "sync"]);
+    cli(&a, &["drive", "sync"]);
+    let shared = cli(&a, &["saves", "list", &id_a]);
+    assert_eq!(shared.as_array().unwrap().len(), 1);
+    assert_eq!(shared[0]["id"], version);
+    assert_eq!(cli(&a, &["saves", "status", &id_a])["pending"], 0);
+    transfer_files(&root, mirror.path());
+    cli(&b, &["launch", &id_b]);
+    assert!(
+        fs::read_to_string(b.path().join("saves/progress.txt"))
+            .unwrap()
+            .starts_with("from exit")
+    );
+    wait_for_local_save(&b, &id_b, 1);
+}
+
+#[test]
+fn associating_legacy_entries_keeps_the_chosen_installation_history_and_both_archives() {
+    let data = TempDir::new().unwrap();
+    let legacy_a = TempDir::new().unwrap();
+    let legacy_b = TempDir::new().unwrap();
+    let shared = TempDir::new().unwrap();
+    let source = new_installation(&data, "Old entry", "--arg=exit 0");
+    let target = new_installation(&data, "Shared entry", "--arg=exit 0");
+    let other_saves = data.path().join("other-saves");
+    let saves = data.path().join("saves");
+    fs::create_dir(&saves).unwrap();
+    fs::create_dir(&other_saves).unwrap();
+    fs::write(saves.join("progress.txt"), "source").unwrap();
+    fs::write(other_saves.join("progress.txt"), "target").unwrap();
+    cli(
+        &data,
+        &["edit", &target, "--save-dir", other_saves.to_str().unwrap()],
+    );
+    for (id, legacy) in [(&source, &legacy_a), (&target, &legacy_b)] {
+        cli(
+            &data,
+            &["saves", "configure", id, legacy.path().to_str().unwrap()],
+        );
+    }
+    cli(&data, &["launch", &source]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let source_versions = loop {
+        let versions = cli(&data, &["saves", "list", &source]);
+        if !versions.as_array().unwrap().is_empty() {
+            break versions;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let target_version = cli(&data, &["saves", "snapshot", &target]);
+    drive(&data, shared.path());
+    assert!(
+        !command(&data, &["drive", "associate", &source, &target])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    cli(
+        &data,
+        &[
+            "drive",
+            "associate",
+            &source,
+            &target,
+            "--installation",
+            "source",
+        ],
+    );
+    assert_eq!(cli(&data, &["list"]).as_array().unwrap().len(), 1);
+    assert_eq!(
+        cli(&data, &["sessions", &target]).as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        cli(&data, &["show", &target])["installation"]["save_directory"],
+        saves.to_str().unwrap()
+    );
+    let old = cli(&data, &["saves", "list", &target]);
+    assert_eq!(old.as_array().unwrap().len(), 2);
+    assert!(
+        old.as_array()
+            .unwrap()
+            .iter()
+            .any(|version| version["id"] == source_versions[0]["id"])
+    );
+    assert!(fs::read_dir(legacy_a.path()).unwrap().next().is_some());
+    assert!(fs::read_dir(legacy_b.path()).unwrap().next().is_some());
+    cli(
+        &data,
+        &[
+            "saves",
+            "restore-launch",
+            &target,
+            target_version["id"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        fs::read_to_string(saves.join("progress.txt")).unwrap(),
+        "target"
+    );
+    wait_for_local_save(&data, &target, 1);
+    cli(&data, &["drive", "sync"]);
+    assert_eq!(
+        cli(&data, &["saves", "list", &target])
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
 }
 
 #[test]

@@ -108,9 +108,10 @@ impl Library {
         fs::create_dir_all(&exchange)?;
         let latest = latest_revisions(&exchange)?;
         let local = {
-            let mut query = self
-                .0
-                .prepare("SELECT game_id, entry_id, revision, change_id FROM entry_revisions")?;
+            let mut query = self.0.prepare(
+                "SELECT game_id, entry_id, revision, change_id FROM entry_revisions
+                          WHERE game_id NOT IN (SELECT source_id FROM entry_links)",
+            )?;
             query
                 .query_map([], |row| {
                     Ok((
@@ -131,11 +132,17 @@ impl Library {
             imported: 0,
             updated: 0,
         };
+        let mut errors = Vec::new();
 
         for (entry_id, (game_id, revision)) in &local {
             let path = exchange.join(revision.filename(entry_id));
-            if path.try_exists()? {
-                continue;
+            match path.try_exists() {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    errors.push(format!("{} · {error}", path.display()));
+                    continue;
+                }
             }
             // The payload and its revision must come from the same database state.
             let entry = self
@@ -155,7 +162,10 @@ impl Library {
                 )
                 .optional()?;
             if let Some(entry) = entry {
-                summary.published += usize::from(publish(&path, &entry)?);
+                match publish(&path, &entry) {
+                    Ok(written) => summary.published += usize::from(written),
+                    Err(error) => errors.push(format!("{} · {error:#}", path.display())),
+                }
             }
         }
 
@@ -164,9 +174,16 @@ impl Library {
             if existing.is_some_and(|(_, current)| *current >= revision) {
                 continue;
             }
-            let entry = read_entry(&path)?;
-            self.apply_revision(&entry_id, &revision, entry, &mut summary)?;
+            match read_entry(&path) {
+                Ok(entry) => self.apply_revision(&entry_id, &revision, entry, &mut summary)?,
+                Err(error) => errors.push(format!("{error:#}")),
+            }
         }
+        ensure!(
+            errors.is_empty(),
+            "部分游戏条目未能同步：{}",
+            errors.join("；")
+        );
         Ok(summary)
     }
 
@@ -210,7 +227,12 @@ impl Library {
                 "INSERT INTO games (title, cover, archived) VALUES (?1, ?2, ?3)",
                 params![entry.title, entry.cover, entry.archived],
             )?;
-            transaction.last_insert_rowid()
+            let game_id = transaction.last_insert_rowid();
+            transaction.execute(
+                "INSERT INTO entries_with_possible_shared_saves VALUES (?1)",
+                [game_id],
+            )?;
+            game_id
         };
         // The game write fires a trigger for local edits. Install the incoming identity
         // and revision explicitly so receiving an entry never creates another edit.

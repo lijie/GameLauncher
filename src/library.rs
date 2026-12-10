@@ -1,5 +1,7 @@
+mod drive;
 mod sync;
 
+pub use drive::{DriveSettings, InstallationChoice};
 pub use sync::LibrarySync;
 
 use crate::session::{ProcessCreation, process_is_running, worker_event_exists};
@@ -61,15 +63,13 @@ pub struct GameDetails {
     pub title: String,
     pub has_cover: bool,
     pub installation: Installation,
-    pub drive_sync: DriveSync,
+    pub save_sync: Option<SaveSync>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum DriveSync {
-    Disabled,
-    Pending,
-    Linked { folder_id: String },
+#[derive(Serialize)]
+pub struct SaveSync {
+    pub directory: PathBuf,
+    pub last_snapshot_error: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -175,7 +175,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 4 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 6 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -201,20 +201,18 @@ impl Library {
                      PRAGMA user_version = 3;",
                 )?;
             }
-            if version < 4 {
+            if version < 5 {
                 migration.execute_batch(
-                    "CREATE TABLE drive_save_links (
+                    "CREATE TABLE save_sync (
                          game_id INTEGER PRIMARY KEY REFERENCES games(id),
-                         folder_id TEXT,
-                         pending_folder_id TEXT,
-                         pending_account_id TEXT
+                         directory TEXT NOT NULL,
+                         last_snapshot_error TEXT
                      );
-                     CREATE TABLE drive_roots (
-                         account_id TEXT PRIMARY KEY,
-                         folder_id TEXT NOT NULL
-                     );
-                     PRAGMA user_version = 4;",
+                     PRAGMA user_version = 5;",
                 )?;
+            }
+            if version < 6 {
+                drive::migrate(&migration)?;
             }
             migration.commit()?;
         }
@@ -259,6 +257,7 @@ impl Library {
             ],
         )?;
         transaction.commit()?;
+        self.sync_configured_entries().ok();
         Ok(Game {
             id,
             title: title.to_owned(),
@@ -338,6 +337,7 @@ impl Library {
             }
         }
         transaction.commit()?;
+        self.sync_configured_entries().ok();
         Ok(game)
     }
 
@@ -354,7 +354,7 @@ impl Library {
         let mut query = self.0.prepare(
             "SELECT games.id, title, cover IS NOT NULL, installations.game_id IS NOT NULL
              FROM games LEFT JOIN installations ON installations.game_id = games.id
-             WHERE archived = ?1
+             WHERE archived = ?1 AND games.id NOT IN (SELECT source_id FROM entry_links)
              ORDER BY CASE WHEN ?2 THEN (
                  SELECT started_unix_ms FROM play_sessions
                  WHERE game_id = games.id AND ended_unix_ms IS NOT NULL
@@ -365,7 +365,7 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn set_archived(&self, id: i64, archived: bool) -> Result<()> {
+    pub fn set_archived(&mut self, id: i64, archived: bool) -> Result<()> {
         let updated = self.0.execute(
             "UPDATE games SET archived = ?2 WHERE id = ?1",
             params![id, archived],
@@ -373,6 +373,7 @@ impl Library {
         if updated == 0 {
             bail!("No game entry for ID {id}");
         }
+        self.sync_configured_entries().ok();
         Ok(())
     }
 
@@ -403,67 +404,33 @@ impl Library {
         game_details(&self.0, id)
     }
 
-    pub fn enable_drive_sync(&self, id: i64) -> Result<DriveSync> {
-        let game = self.game_details(id)?;
-        if game.drive_sync != DriveSync::Disabled {
-            return Ok(game.drive_sync);
+    pub(crate) fn set_save_sync(&self, id: i64, folder: Option<PathBuf>) -> Result<()> {
+        self.game_details(id)?;
+        if let Some(folder) = folder {
+            let folder = directory_path(folder, "Cloud save folder")?;
+            self.0.execute(
+                "INSERT INTO save_sync (game_id, directory) VALUES (?1, ?2)
+                 ON CONFLICT (game_id) DO UPDATE SET directory = excluded.directory,
+                                                    last_snapshot_error = NULL",
+                params![id, folder],
+            )?;
+        } else {
+            self.0
+                .execute("DELETE FROM save_sync WHERE game_id = ?1", [id])?;
         }
-        self.0.execute(
-            "INSERT INTO drive_save_links (game_id) VALUES (?1) ON CONFLICT DO NOTHING",
-            [id],
-        )?;
-        Ok(self.game_details(id)?.drive_sync)
+        Ok(())
     }
 
-    pub(crate) fn pending_drive_folder(&self, id: i64, account: &str) -> Result<Option<String>> {
-        Ok(self
-            .0
-            .query_row(
-                "SELECT pending_folder_id FROM drive_save_links
-             WHERE game_id = ?1 AND pending_account_id = ?2",
-                params![id, account],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
-    pub(crate) fn reserve_drive_folder(&self, id: i64, account: &str, folder: &str) -> Result<()> {
+    pub(crate) fn record_snapshot_error(&self, id: i64, error: Option<String>) -> Result<()> {
         self.0.execute(
-            "UPDATE drive_save_links SET pending_account_id = ?2, pending_folder_id = ?3
-             WHERE game_id = ?1",
-            params![id, account, folder],
+            "UPDATE save_sync SET last_snapshot_error = ?2 WHERE game_id = ?1",
+            params![id, error],
         )?;
         Ok(())
     }
 
-    pub(crate) fn bind_drive_folder(&self, id: i64, folder: String) -> Result<DriveSync> {
-        self.0.execute(
-            "UPDATE drive_save_links SET folder_id = ?2,
-                                        pending_account_id = NULL, pending_folder_id = NULL
-             WHERE game_id = ?1 AND folder_id IS NULL",
-            params![id, folder],
-        )?;
-        Ok(self.game_details(id)?.drive_sync)
-    }
-
-    pub(crate) fn reserved_drive_root(&self, account: &str) -> Result<Option<String>> {
-        Ok(self
-            .0
-            .query_row(
-                "SELECT folder_id FROM drive_roots WHERE account_id = ?1",
-                [account],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
-    pub(crate) fn reserve_drive_root(&self, account: &str, folder: &str) -> Result<()> {
-        self.0.execute(
-            "INSERT INTO drive_roots (account_id, folder_id) VALUES (?1, ?2)
-             ON CONFLICT (account_id) DO UPDATE SET folder_id = excluded.folder_id",
-            params![account, folder],
-        )?;
-        Ok(())
+    pub(crate) fn ensure_game_idle(&self, id: i64) -> Result<()> {
+        ensure_game_idle(&self.0, id)
     }
 
     pub fn cover(&self, id: i64) -> Result<Option<Vec<u8>>> {
@@ -482,20 +449,13 @@ impl Library {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let game = game_details(&transaction, id)?;
-        let active: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM play_sessions WHERE game_id = ?1 AND ended_unix_ms IS NULL)",
-            [id],
-            |row| row.get(0),
-        )?;
-        if active {
-            bail!("游戏正在运行");
-        }
+        ensure_game_idle(&transaction, id)?;
         let worker_token =
             transaction.query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))?;
         Ok(PendingSession {
             transaction,
             game_id: id,
-            installation: game.installation,
+            details: game,
             worker_token,
         })
     }
@@ -673,13 +633,25 @@ impl Library {
     }
 }
 
+fn ensure_game_idle(connection: &Connection, id: i64) -> Result<()> {
+    let active: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM play_sessions WHERE game_id = ?1 AND ended_unix_ms IS NULL)",
+        [id],
+        |row| row.get(0),
+    )?;
+    if active {
+        bail!("游戏正在运行");
+    }
+    Ok(())
+}
+
 fn game_details(connection: &Connection, id: i64) -> Result<GameDetails> {
     connection
         .query_row(
             "SELECT title, cover IS NOT NULL, executable, args, working_directory, save_directory,
-                    drive_save_links.game_id IS NOT NULL, folder_id
+                    save_sync.directory, last_snapshot_error
              FROM games JOIN installations ON games.id = installations.game_id
-             LEFT JOIN drive_save_links ON games.id = drive_save_links.game_id
+             LEFT JOIN save_sync ON games.id = save_sync.game_id
              WHERE games.id = ?1",
             [id],
             |row| {
@@ -691,15 +663,15 @@ fn game_details(connection: &Connection, id: i64) -> Result<GameDetails> {
                         Box::new(error),
                     )
                 })?;
-                let drive_sync = match row.get(7)? {
-                    Some(folder_id) => DriveSync::Linked { folder_id },
-                    None if row.get(6)? => DriveSync::Pending,
-                    None => DriveSync::Disabled,
-                };
+                let sync_directory: Option<String> = row.get(6)?;
+                let last_snapshot_error = row.get(7)?;
                 Ok(GameDetails {
                     title: row.get(0)?,
                     has_cover: row.get(1)?,
-                    drive_sync,
+                    save_sync: sync_directory.map(|directory| SaveSync {
+                        directory: PathBuf::from(directory),
+                        last_snapshot_error,
+                    }),
                     installation: Installation {
                         executable: PathBuf::from(row.get::<_, String>(2)?),
                         args,
@@ -772,7 +744,7 @@ fn directory_path(path: PathBuf, label: &str) -> Result<String> {
 pub(crate) struct PendingSession<'a> {
     transaction: Transaction<'a>,
     game_id: i64,
-    pub(crate) installation: Installation,
+    pub(crate) details: GameDetails,
     pub(crate) worker_token: String,
 }
 
@@ -783,7 +755,7 @@ impl PendingSession<'_> {
         game_pid: u32,
         worker_pid: u32,
         game_created_at: u64,
-    ) -> Result<i64> {
+    ) -> Result<(i64, GameDetails)> {
         self.transaction.execute(
             "INSERT INTO play_sessions
                  (game_id, started_unix_ms, game_pid, worker_pid, worker_token, game_created_at)
@@ -799,6 +771,6 @@ impl PendingSession<'_> {
         )?;
         let session_id = self.transaction.last_insert_rowid();
         self.transaction.commit()?;
-        Ok(session_id)
+        Ok((session_id, self.details))
     }
 }

@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
 use game_launcher::{
-    DriveFolder, DriveSync, Game, GameEdit, Installation, Library, PlayStats, authorize_drive,
-    cover_content_type, create_save_folder, data_dir, launch, link_save_folder, list_save_folders,
+    DriveSettings, DriveSync, EntryDetails, Game, GameEdit, Installation, InstallationChoice,
+    LaunchChoice, LaunchOutcome, Library, PlayStats, RestoreSelection, SaveSource, SaveStatus,
+    SaveVersion, associate_game, configure_save_sync, cover_content_type, data_dir,
+    launch_with_choice, list_save_versions, restore_and_launch, save_status as read_save_status,
+    snapshot_game, sync_drive,
 };
-use game_launcher::{EntryDetails, LibrarySync};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -66,18 +68,16 @@ fn games(
 }
 
 #[tauri::command]
-fn add_game(
+async fn add_game(
     state: State<'_, Desktop>,
     title: String,
     installation: Installation,
     cover: Option<PathBuf>,
 ) -> Result<Game, String> {
-    state
-        .library
-        .lock()
-        .map_err(|error| error.to_string())?
-        .add(title, installation, cover.as_deref())
-        .map_err(|error| format!("{error:#}"))
+    run_operation(state.directory.clone(), move |directory| {
+        Library::open(directory)?.add(title, installation, cover.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -91,23 +91,19 @@ fn game_details(state: State<'_, Desktop>, id: i64) -> Result<EntryDetails, Stri
 }
 
 #[tauri::command]
-fn edit_game(state: State<'_, Desktop>, id: i64, edit: GameEdit) -> Result<Game, String> {
-    state
-        .library
-        .lock()
-        .map_err(|error| error.to_string())?
-        .edit(id, edit)
-        .map_err(|error| format!("{error:#}"))
+async fn edit_game(state: State<'_, Desktop>, id: i64, edit: GameEdit) -> Result<Game, String> {
+    run_operation(state.directory.clone(), move |directory| {
+        Library::open(directory)?.edit(id, edit)
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Result<(), String> {
-    state
-        .library
-        .lock()
-        .map_err(|error| error.to_string())?
-        .set_archived(id, archived)
-        .map_err(|error| format!("{error:#}"))
+async fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Result<(), String> {
+    run_operation(state.directory.clone(), move |directory| {
+        Library::open(directory)?.set_archived(id, archived)
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -115,7 +111,8 @@ fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Result<()
 enum PathKind {
     Executable,
     WorkingDirectory,
-    LibrarySyncDirectory,
+    DriveRoot,
+    LegacySaveDirectory,
     SaveDirectory,
     Cover,
 }
@@ -130,8 +127,11 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
                 .add_filter("游戏程序", &["exe"])
                 .blocking_pick_file(),
             PathKind::WorkingDirectory => dialog.set_title("选择工作目录").blocking_pick_folder(),
-            PathKind::LibrarySyncDirectory => dialog
-                .set_title("选择游戏库同步文件夹")
+            PathKind::DriveRoot => dialog
+                .set_title("选择「我的云端硬盘」")
+                .blocking_pick_folder(),
+            PathKind::LegacySaveDirectory => dialog
+                .set_title("选择旧版 Drive 存档目录")
                 .blocking_pick_folder(),
             PathKind::SaveDirectory => dialog.set_title("选择存档位置").blocking_pick_folder(),
             PathKind::Cover => dialog
@@ -148,41 +148,63 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
 }
 
 #[tauri::command]
-async fn sync_library(state: State<'_, Desktop>, folder: PathBuf) -> Result<LibrarySync, String> {
-    let directory = state.directory.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        Library::open(&directory)
-            .and_then(|mut library| library.sync_entries(&folder))
-            .map_err(|error| format!("{error:#}"))
+async fn drive_settings(state: State<'_, Desktop>) -> Result<DriveSettings, String> {
+    run_operation(state.directory.clone(), |directory| {
+        Library::open(directory)?.drive_settings()
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn launch_game(state: State<'_, Desktop>, id: i64) -> Result<(), String> {
-    let directory = state.directory.clone();
+async fn drive_configure(
+    state: State<'_, Desktop>,
+    root: Option<PathBuf>,
+) -> Result<DriveSync, String> {
+    run_operation(state.directory.clone(), move |directory| {
+        Library::open(directory)?.configure_drive(root)?;
+        sync_drive(directory)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn drive_sync(state: State<'_, Desktop>) -> Result<DriveSync, String> {
+    run_operation(state.directory.clone(), sync_drive).await
+}
+
+#[tauri::command]
+async fn link_game(
+    state: State<'_, Desktop>,
+    source: i64,
+    target: i64,
+    choice: Option<InstallationChoice>,
+) -> Result<DriveSync, String> {
+    run_operation(state.directory.clone(), move |directory| {
+        associate_game(directory, source, target, choice)?;
+        sync_drive(directory)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn launch_game(
+    state: State<'_, Desktop>,
+    id: i64,
+    choice: Option<LaunchChoice>,
+) -> Result<LaunchOutcome, String> {
     let cli = state.cli.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        launch(&cli, &directory, id)
-            .map(|_| ())
-            .map_err(|error| format!("{error:#}"))
+    run_operation(state.directory.clone(), move |directory| {
+        launch_with_choice(
+            &cli,
+            directory,
+            id,
+            &choice.unwrap_or(LaunchChoice::Automatic),
+        )
     })
     .await
-    .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
-fn drive_enable(state: State<'_, Desktop>, id: i64) -> Result<DriveSync, String> {
-    state
-        .library
-        .lock()
-        .map_err(|error| error.to_string())?
-        .enable_drive_sync(id)
-        .map_err(|error| format!("{error:#}"))
-}
-
-async fn run_drive_operation<T: Send + 'static, E: std::fmt::Display>(
+async fn run_operation<T: Send + 'static, E: std::fmt::Display>(
     directory: PathBuf,
     operation: impl FnOnce(&Path) -> Result<T, E> + Send + 'static,
 ) -> Result<T, String> {
@@ -194,31 +216,55 @@ async fn run_drive_operation<T: Send + 'static, E: std::fmt::Display>(
 }
 
 #[tauri::command]
-async fn drive_authorize(state: State<'_, Desktop>) -> Result<(), String> {
-    run_drive_operation(state.directory.clone(), authorize_drive).await
-}
-
-#[tauri::command]
-async fn drive_list(state: State<'_, Desktop>) -> Result<Vec<DriveFolder>, String> {
-    run_drive_operation(state.directory.clone(), list_save_folders).await
-}
-
-#[tauri::command]
-async fn drive_create(state: State<'_, Desktop>, id: i64) -> Result<DriveSync, String> {
-    run_drive_operation(state.directory.clone(), move |directory| {
-        create_save_folder(directory, id)
+async fn save_status(state: State<'_, Desktop>, id: i64) -> Result<SaveStatus, String> {
+    run_operation(state.directory.clone(), move |directory| {
+        read_save_status(directory, id)
     })
     .await
 }
 
 #[tauri::command]
-async fn drive_link(
+async fn save_legacy_folder(
     state: State<'_, Desktop>,
     id: i64,
-    folder_id: String,
+    folder: PathBuf,
 ) -> Result<DriveSync, String> {
-    run_drive_operation(state.directory.clone(), move |directory| {
-        link_save_folder(directory, id, &folder_id)
+    run_operation(state.directory.clone(), move |directory| {
+        configure_save_sync(directory, id, Some(folder))?;
+        sync_drive(directory)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_versions(
+    state: State<'_, Desktop>,
+    id: i64,
+    source: SaveSource,
+) -> Result<Vec<SaveVersion>, String> {
+    run_operation(state.directory.clone(), move |directory| {
+        list_save_versions(directory, id, source)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_snapshot(state: State<'_, Desktop>, id: i64) -> Result<SaveVersion, String> {
+    run_operation(state.directory.clone(), move |directory| {
+        snapshot_game(directory, id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_restore_launch(
+    state: State<'_, Desktop>,
+    id: i64,
+    selection: RestoreSelection,
+) -> Result<(), String> {
+    let cli = state.cli.clone();
+    run_operation(state.directory.clone(), move |directory| {
+        restore_and_launch(&cli, directory, id, &selection).map(|_| ())
     })
     .await
 }
@@ -320,14 +366,17 @@ fn main() {
             game_details,
             edit_game,
             set_archived,
-            sync_library,
+            drive_settings,
+            drive_configure,
+            drive_sync,
+            link_game,
             choose_path,
             launch_game,
-            drive_enable,
-            drive_authorize,
-            drive_list,
-            drive_create,
-            drive_link,
+            save_status,
+            save_legacy_folder,
+            save_versions,
+            save_snapshot,
+            save_restore_launch,
             play_stats,
             library_ready
         ])

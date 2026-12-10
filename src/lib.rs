@@ -2,17 +2,21 @@
 
 mod drive;
 mod library;
+mod save_archive;
+mod saves;
 mod session;
 
-pub use drive::{
-    DriveFolder, authorize_drive, create_save_folder, link_save_folder, list_save_folders,
-};
+pub use drive::{DriveSync, associate_game, sync_drive};
 pub use library::DirectoryEdit as WorkingDirectoryEdit;
 pub use library::{
-    CoverEdit, DirectoryEdit, DriveSync, Game, GameDetails, GameEdit, Installation, Library,
-    PlayStats, cover_content_type, data_dir,
+    CoverEdit, DirectoryEdit, DriveSettings, Game, GameDetails, GameEdit, Installation,
+    InstallationChoice, Library, PlayStats, SaveSync, cover_content_type, data_dir,
 };
 pub use library::{EntryDetails, LibrarySync};
+pub use saves::{
+    LaunchChoice, RestoreSelection, SavePrompt, SaveSource, SaveStatus, SaveVersion,
+    configure_save_sync, list_save_versions, save_status, snapshot_game,
+};
 #[doc(hidden)]
 pub use session::track;
-pub use session::{LaunchReceipt, launch};
+pub use session::{LaunchOutcome, LaunchReceipt, launch, launch_with_choice, restore_and_launch};

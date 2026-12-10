@@ -2,7 +2,7 @@
 
 这是个人游戏启动器的 Windows 11 x64 技术原型。桌面端用 Tauri 2 和 TypeScript 显示可搜索的封面网格，CLI 与桌面端共享本机 SQLite 游戏库。每次游玩由独立进程计时，游戏退出后保存游玩会话。
 
-使用两台电脑时，可通过 [跨设备同步游戏条目](docs/library-sync.md) 共享游戏库。
+使用两台电脑时，可通过 Google Drive 桌面端共享游戏库和接续存档。[跨设备同步游戏条目](docs/library-sync.md)
 
 ## 构建
 
@@ -30,7 +30,7 @@ $cli = '.\target\release\game-launcher.exe'
 .\target\release\game-launcher-desktop.exe
 ```
 
-在桌面端点击「添加游戏」，填写名称并选择游戏的 `.exe` 文件。启动参数和工作目录可留空。填写多个参数时，每行输入一个，参数内的空格会保留，空白行表示空参数。CLI 添加的条目会在打开桌面端或点击「刷新」时显示。没有封面的条目显示游戏名称。
+在桌面端点击「添加游戏」，按名称搜索已有条目。选中条目即可配置本机安装。需要新的共享条目时，点「新建游戏条目」，填写名称并选择游戏的 `.exe` 文件。启动参数和工作目录可留空。填写多个参数时，每行输入一个，参数内的空格会保留，空白行表示空参数。CLI 添加的条目会在打开桌面端或点击「刷新」时显示。没有封面的条目显示游戏名称。
 
 `launch`、`sessions` 和 `stats` 接收 `list` 显示的游戏条目 ID。`add` 接受可选的 `--cover`（JPEG 或 PNG 封面）、`--cwd`（工作目录）和可重复提供的 `--arg`（每次一个启动参数）。两个入口都能离线使用同一份本机 SQLite 游戏库，无需 Google 登录。游戏库默认存放在 `%LOCALAPPDATA%\GameLauncherPrototype`，可设定 `GAME_LAUNCHER_DATA_DIR` 使用独立游戏库。
 
@@ -67,27 +67,38 @@ $cli = '.\target\release\game-launcher.exe'
 
 游玩会话跟踪指定 `.exe` 的进程，后台进程以 Windows 排除睡眠的时钟计时，通常每 5 秒保存一次时长。CLI 返回表示 Windows 已创建指定进程且已保存会话起点。验收脚本随后确认实际游戏窗口出现。若游戏通过启动壳转交给另一个进程，会话会随指定进程退出。意外断电或重启后，打开游戏库会恢复中断会话，时长保留到最后一次保存。保存进度前发生中断时，时长记为零。
 
-## Google Drive 云端存档目录
+## Google Drive 游戏库与存档接力
 
-在 Google Cloud 项目中启用 Google Drive API，创建类型为「桌面应用」的 OAuth 客户端。如果同意屏幕处于测试状态，将要登录的 Google 账号添加为测试用户。下载客户端 JSON，在两台电脑上都将同一份文件保存为游戏库目录下的 `google-oauth-client.json`。授权时，两台电脑选择同一个 Google 账号。启动器请求 `drive.file` 权限，并通过 Windows 用户保护保存用于续期的授权。
+在两台电脑的 Google Drive 桌面端登录同一个账号。每台电脑首次打开启动器时，确认资源管理器中「我的云端硬盘」的路径，例如 `G:\我的云端硬盘`。两台电脑可以使用不同盘符。可暂时跳过，稍后从「Drive 设置」启用。启动器将共享文件放在所选路径下的 `GameLauncher` 文件夹。
 
-在桌面端打开游戏卡片的「云端存档」，点击「启用 Google Drive 同步」。离线时可先保存这一步。联网后点击「登录 Google Drive」，在浏览器完成授权，然后点击「创建云端存档目录」。在 Google Drive 的「我的云端硬盘」中，游戏文件夹位于 `GameLauncher Saves` 下。
+1. 在电脑 A 新建游戏条目，配置本机安装和存档位置。游戏退出后，后台先在本机保存完整 ZIP，再把这份 ZIP 写入 Drive 目录。游戏卡片的「存档」显示本机保存、写入结果和待重试版本。传输进度由 Drive 桌面端显示。
+2. 等 Drive 桌面端完成传输。在 B 的「添加游戏」中按名称查找并确认使用同一个条目，再配置 B 的游戏程序和存档位置。改名或更换封面后仍使用同一个共享 ID 和存档目录。
+3. 正常启动时，启动器检查当前可见的存档。可以安全接续时，先备份本机存档，再完整恢复并启动。出现多条进度或本机已有独立进度时，可以继续本机进度、手动恢复一份版本，或发布一份共享接续版本。原版本仍可单独恢复。
+4. Drive 暂不可读时，有本机存档可继续游玩。首次在换机后的安装上启动且暂时看不到存档时，可以等 Drive 同步后重新检查，也可以明确开始新进度。写入失败时可在「存档」中重试，刷新游戏库或重启启动器也会重试，重试使用当次退出已保存的 ZIP。
 
-在第二台电脑上为本机安装配置存档位置，然后在「云端存档」中登录并点击「查找已有目录」。选择第一台电脑创建的文件夹，再点击「关联目录」。列表同时显示文件夹名称和 ID，便于区分同名目录。游戏或文件夹改名后，已保存的关联仍使用同一个 ID。
+CLI 用 `list --search` 查找已有条目，用 `edit <ID> --exe <路径> --save-dir <路径>` 配置本机安装。只有新建条目时才用 `add`。启动需要选择时，CLI 提示可用选项，包括 `--local`、`--start-new`、`--share-local` 和 `--share-version <版本 ID>`。发布时可附上提示提供的 `--expect-head` 参数，确认待解决的分支仍是检查时看到的版本。
 
 ```powershell
-# 两台电脑都执行一次，可先离线启用
-& $cli drive enable 1
-& $cli drive auth
-
-# 第一台创建目录
-& $cli drive create 1
-
-# 第二台列出目录，用选中的 ID 关联
-& $cli drive list
-& $cli drive link 1 '<Drive 文件夹 ID>'
-& $cli show 1
+& $cli drive configure 'G:\我的云端硬盘'
+& $cli list --search '我的游戏'
+& $cli edit 1 --exe 'C:\Games\Example\Game.exe' --save-dir 'C:\Saved Games\Example'
+& $cli launch 1
+& $cli drive sync
+& $cli saves status 1
+& $cli saves list 1
+& $cli saves restore-launch 1 '<版本 ID>'
+& $cli saves list 1 --local
+& $cli saves list 1 --backup
+& $cli saves restore-launch 1 '<备份 ID>' --backup
 ```
+
+本机保存的 ZIP 和恢复前的备份分别保存在游戏库目录的 `save-versions` 和 `save-backups` 下。两者都可从「存档」手动恢复，CLI 用 `--local` 或 `--backup` 选择来源。
+
+### 升级已有游戏库
+
+确认 Drive 根目录后，启动器会把原逐游戏目录中的 ZIP 复制到共享 ID 对应的新目录，保留原文件。以前仅通过 Drive 文件夹 ID 关联的游戏，可在「存档」查看该 ID，在 Drive 中找到对应的文件夹，再点「选择旧版存档目录」确认资源管理器中的路径。CLI 可运行 `saves configure <ID> <旧目录的本机路径>`，随后用 `drive sync` 执行迁移。若旧版使用单独的游戏库同步文件夹，可先对该文件夹运行一次 `sync-library <旧目录>`，收齐已有共享条目。
+
+两台电脑此前独立添加同一款游戏时，在多出来的条目上点「关联条目」，按名称搜索并选中要使用的共享条目。目标已有本机安装时，选择要沿用的配置。关联后可在目标条目查看本机游玩记录并恢复两边的存档版本。CLI 对应命令为 `drive associate <原条目 ID> <目标条目 ID> --installation source`，如要沿用目标的安装则使用 `--installation target`。
 
 ## Windows 原型验收
 

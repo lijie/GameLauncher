@@ -1,8 +1,10 @@
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use game_launcher::{
-    CoverEdit, DirectoryEdit, GameEdit, Installation, Library, authorize_drive, create_save_folder,
-    data_dir, launch, link_save_folder, list_save_folders, track,
+    CoverEdit, DirectoryEdit, GameEdit, Installation, InstallationChoice, LaunchChoice, Library,
+    RestoreSelection, SaveSource, associate_game, configure_save_sync, data_dir,
+    launch_with_choice, list_save_versions, restore_and_launch, save_status, snapshot_game,
+    sync_drive, track,
 };
 use std::path::PathBuf;
 
@@ -78,17 +80,39 @@ enum Action {
     Show { id: i64 },
     /// Exchange game entries through a shared Drive desktop folder.
     SyncLibrary { directory: PathBuf },
-    /// Configure Google Drive save folders.
+    /// Configure and synchronize the My Drive root for this computer.
     Drive {
         #[command(subcommand)]
         command: DriveAction,
+    },
+    /// Manage save versions in a local sync folder.
+    Saves {
+        #[command(subcommand)]
+        command: SavesAction,
     },
     /// Archive a game entry.
     Archive { id: i64 },
     /// Restore an archived game entry.
     Restore { id: i64 },
     /// Start a game and return once the worker confirms launch.
-    Launch { id: i64 },
+    Launch {
+        id: i64,
+        /// Continue with the current local progress for this launch.
+        #[arg(long, conflicts_with_all = ["start_new", "share_local", "share_version"])]
+        local: bool,
+        /// Start new progress when there is no local save.
+        #[arg(long, conflicts_with_all = ["share_local", "share_version"])]
+        start_new: bool,
+        /// Publish current local progress as the shared continuation.
+        #[arg(long, conflicts_with = "share_version")]
+        share_local: bool,
+        /// Restore and publish a selected version as the shared continuation.
+        #[arg(long)]
+        share_version: Option<String>,
+        /// Require the Drive heads shown by the previous launch check.
+        #[arg(long, conflicts_with_all = ["local", "start_new"])]
+        expect_head: Vec<String>,
+    },
     /// List play sessions for a game.
     Sessions { id: i64 },
     /// Show first played, last played, and total time for completed and interrupted sessions.
@@ -98,17 +122,65 @@ enum Action {
 }
 
 #[derive(Subcommand)]
+enum SavesAction {
+    /// Register an older per-game sync folder for migration or manual recovery.
+    Configure { id: i64, directory: PathBuf },
+    /// Disable snapshots to the sync folder for this game.
+    Clear { id: i64 },
+    /// List Drive versions, locally saved ZIPs, or local backups.
+    List {
+        id: i64,
+        #[arg(long)]
+        backup: bool,
+        #[arg(long, conflicts_with = "backup")]
+        local: bool,
+    },
+    /// Show the status of locally saved and pending Drive versions.
+    Status { id: i64 },
+    /// Save a complete version from the current local saves.
+    Snapshot { id: i64 },
+    /// Back up local saves, restore the selected version, and launch the game.
+    RestoreLaunch {
+        id: i64,
+        version: String,
+        #[arg(long)]
+        backup: bool,
+        #[arg(long, conflicts_with = "backup")]
+        local: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum DriveAction {
-    /// Sign in to Google Drive in the system browser.
-    Auth,
-    /// List cloud save folders and their IDs.
-    List,
-    /// Enable Drive sync locally. Works offline.
-    Enable { id: i64 },
-    /// Create a cloud save folder for a game.
-    Create { id: i64 },
-    /// Link an existing cloud save folder by its Drive ID.
-    Link { id: i64, folder_id: String },
+    /// Confirm a My Drive path, or skip setup by omitting it.
+    Configure { root: Option<PathBuf> },
+    /// Show the current My Drive path and any unambiguous candidate.
+    Status,
+    /// Exchange entries, migrate older saves, and retry pending Drive writes.
+    Sync,
+    /// Move local installation and play history onto a selected shared entry.
+    Associate {
+        source: i64,
+        target: i64,
+        #[arg(long)]
+        installation: Option<InstallationOption>,
+    },
+}
+
+#[derive(Clone, ValueEnum)]
+enum InstallationOption {
+    Source,
+    Target,
+}
+
+fn save_source(backup: bool, local: bool) -> SaveSource {
+    if local {
+        SaveSource::Local
+    } else if backup {
+        SaveSource::Backup
+    } else {
+        SaveSource::Sync
+    }
 }
 
 fn main() -> Result<()> {
@@ -173,6 +245,9 @@ fn main() -> Result<()> {
             search,
             recent,
         } => {
+            for warning in sync_drive(&directory)?.warnings {
+                eprintln!("{warning}");
+            }
             let library = Library::open(&directory)?;
             let mut games = library.browse(archived, recent)?;
             if let Some(search) = search {
@@ -185,6 +260,36 @@ fn main() -> Result<()> {
             let summary = Library::open(&directory)?.sync_entries(&folder)?;
             println!("{}", serde_json::to_string(&summary)?);
         }
+        Action::Drive { command } => match command {
+            DriveAction::Configure { root } => {
+                let library = Library::open(&directory)?;
+                library.configure_drive(root)?;
+                for warning in sync_drive(&directory)?.warnings {
+                    eprintln!("{warning}");
+                }
+                println!("{}", serde_json::to_string(&library.drive_settings()?)?);
+            }
+            DriveAction::Status => println!(
+                "{}",
+                serde_json::to_string(&Library::open(&directory)?.drive_settings()?)?
+            ),
+            DriveAction::Sync => println!("{}", serde_json::to_string(&sync_drive(&directory)?)?),
+            DriveAction::Associate {
+                source,
+                target,
+                installation,
+            } => {
+                let choice = installation.map(|choice| match choice {
+                    InstallationOption::Source => InstallationChoice::Source,
+                    InstallationOption::Target => InstallationChoice::Target,
+                });
+                associate_game(&directory, source, target, choice)?;
+                for warning in sync_drive(&directory)?.warnings {
+                    eprintln!("{warning}");
+                }
+                println!("{}", serde_json::json!({ "id": target }));
+            }
+        },
         Action::Archive { id } | Action::Restore { id } => {
             let archived = matches!(command, Action::Archive { .. });
             Library::open(&directory)?.set_archived(id, archived)?;
@@ -194,30 +299,83 @@ fn main() -> Result<()> {
             let game = Library::open(&directory)?.entry_details(id)?;
             println!("{}", serde_json::to_string(&game)?);
         }
-        Action::Drive { command } => match command {
-            DriveAction::Auth => {
-                authorize_drive(&directory)?;
-                println!("{}", serde_json::json!({ "authorized": true }));
+        Action::Saves { command } => match command {
+            SavesAction::Configure {
+                id,
+                directory: folder,
+            } => {
+                configure_save_sync(&directory, id, Some(folder))?;
+                println!(
+                    "{}",
+                    serde_json::to_string(&Library::open(&directory)?.game_details(id)?.save_sync)?
+                );
             }
-            DriveAction::List => println!(
-                "{}",
-                serde_json::to_string(&list_save_folders(&directory)?)?
-            ),
-            DriveAction::Enable { id } => {
-                let sync = Library::open(&directory)?.enable_drive_sync(id)?;
-                println!("{}", serde_json::to_string(&sync)?);
+            SavesAction::Clear { id } => {
+                configure_save_sync(&directory, id, None)?;
+                println!("null");
             }
-            DriveAction::Create { id } => println!(
+            SavesAction::List { id, backup, local } => println!(
                 "{}",
-                serde_json::to_string(&create_save_folder(&directory, id)?)?
+                serde_json::to_string(&list_save_versions(
+                    &directory,
+                    id,
+                    save_source(backup, local)
+                )?)?
             ),
-            DriveAction::Link { id, folder_id } => println!(
+            SavesAction::Status { id } => {
+                println!("{}", serde_json::to_string(&save_status(&directory, id)?)?)
+            }
+            SavesAction::Snapshot { id } => println!(
                 "{}",
-                serde_json::to_string(&link_save_folder(&directory, id, &folder_id)?)?
+                serde_json::to_string(&snapshot_game(&directory, id)?)?
             ),
+            SavesAction::RestoreLaunch {
+                id,
+                version,
+                backup,
+                local,
+            } => {
+                let selection = RestoreSelection {
+                    source: save_source(backup, local),
+                    version,
+                };
+                let receipt =
+                    restore_and_launch(&std::env::current_exe()?, &directory, id, &selection)?;
+                println!("{}", serde_json::to_string(&receipt)?);
+            }
         },
-        Action::Launch { id } => {
-            let receipt = launch(&std::env::current_exe()?, &directory, id)?;
+        Action::Launch {
+            id,
+            local,
+            start_new,
+            share_local,
+            share_version,
+            expect_head,
+        } => {
+            anyhow::ensure!(
+                expect_head.is_empty() || share_local || share_version.is_some(),
+                "--expect-head 需要与 --share-local 或 --share-version 一起使用"
+            );
+            let seen_heads = (!expect_head.is_empty()).then_some(expect_head);
+            let choice = if local {
+                LaunchChoice::ContinueLocal
+            } else if start_new {
+                LaunchChoice::StartNew
+            } else if share_local {
+                LaunchChoice::ShareLocal { seen_heads }
+            } else if let Some(version) = share_version {
+                LaunchChoice::ShareVersion {
+                    version,
+                    seen_heads,
+                }
+            } else {
+                LaunchChoice::Automatic
+            };
+            let receipt = launch_with_choice(&std::env::current_exe()?, &directory, id, &choice)?
+                .into_receipt()?;
+            if let Some(notice) = &receipt.save_notice {
+                eprintln!("{notice}");
+            }
             println!("{}", serde_json::to_string(&receipt)?);
         }
         Action::Sessions { id } => {
