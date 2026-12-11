@@ -419,7 +419,7 @@ fn send_receipt(file: &Path, receipt: Result<LaunchOutcome, String>) -> Result<(
     Ok(())
 }
 
-fn unix_ms() -> Result<u64> {
+pub(crate) fn unix_ms() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
         .as_millis()

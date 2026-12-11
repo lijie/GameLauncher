@@ -88,7 +88,7 @@ function Wait-GameWindow([Diagnostics.Process] $Game) {
     } 'the real game window'
 }
 
-function Find-GameCard([Diagnostics.Process] $Process, [string] $Title) {
+function Find-LauncherButton([Diagnostics.Process] $Process, [string] $Title) {
     $element = [Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
     $name = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::NameProperty, $Title
@@ -100,7 +100,7 @@ function Find-GameCard([Diagnostics.Process] $Process, [string] $Title) {
     Wait-For 10 {
         $element.FindFirst([Windows.Automation.TreeScope]::Descendants,
             [Windows.Automation.AndCondition]::new($name, $button))
-    } 'the game card exposed to Windows UI Automation'
+    } "the launcher button '$Title' exposed to Windows UI Automation"
 }
 
 function Confirm-Session($GameId, $Active, [Diagnostics.Process] $Worker) {
@@ -130,7 +130,7 @@ try {
     for ($i = 1; $i -le 200; $i++) {
         Write-Cover $i $cover
         $coverSize += (Get-Item -LiteralPath $cover).Length
-        if ($i -eq 1) {
+        if ($i -eq 200) {
             $gameEntry = Invoke-Launcher add $GameTitle $GameExe --cover $cover
         } else {
             Invoke-Launcher add ('原型游戏 {0:000}' -f $i) (Join-Path $directory 'fixture.exe') --cover $cover | Out-Null
@@ -155,8 +155,10 @@ try {
         if ($ready.cover_requests -gt $ready.visible_covers) {
             throw "Requested $($ready.cover_requests) covers before readiness for $($ready.visible_covers) visible cards."
         }
-        $card = Find-GameCard $gui $GameTitle
+        $card = Find-LauncherButton $gui $GameTitle
         if (!$card.Current.IsEnabled) { throw 'The game card is disabled.' }
+        $play = Find-LauncherButton $gui 'PlayGame'
+        if (!$play.Current.IsEnabled) { throw 'The PlayGame button is disabled.' }
         Close-Window $gui 'The GUI'
         [pscustomobject]@{ run = $run; observed_ms = [Math]::Round($observed, 1); ready = $ready }
     })
@@ -185,8 +187,8 @@ try {
     $env:GAME_LAUNCHER_READY_FILE = Join-Path $directory 'ready-interaction.json'
     $gui = [Diagnostics.Process]::Start($desktopStart)
     $null = Wait-For 25 { Test-Path -LiteralPath $env:GAME_LAUNCHER_READY_FILE } 'the interactive GUI'
-    $card = Find-GameCard $gui $GameTitle
-    $card.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $play = Find-LauncherButton $gui 'PlayGame'
+    $play.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 
     $active = Wait-For 15 {
         $latest = @(Invoke-Launcher sessions $gameEntry.id)[0]

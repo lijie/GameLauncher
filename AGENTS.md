@@ -1,3 +1,7 @@
+## Debug acceptance build
+
+After every feature change, run `npm run build` and then `cargo build --locked --workspace` from the repository root. Verify that the Debug launcher was rebuilt and link `target/debug/game-launcher-desktop.exe` in the handoff for manual acceptance testing.
+
 ## Agent skills
 
 ### Issue tracker

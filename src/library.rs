@@ -4,7 +4,7 @@ mod sync;
 pub use drive::{DriveSettings, InstallationChoice};
 pub use sync::LibrarySync;
 
-use crate::session::{ProcessCreation, process_is_running, worker_event_exists};
+use crate::session::{ProcessCreation, process_is_running, unix_ms, worker_event_exists};
 use anyhow::{Context, Result, bail};
 use image::{ImageFormat, ImageReader};
 use rusqlite::{
@@ -45,6 +45,13 @@ impl Game {
             installed: row.get(3)?,
         })
     }
+}
+
+#[derive(Serialize)]
+pub struct GameOverview {
+    #[serde(flatten)]
+    pub game: Game,
+    pub added_unix_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -94,7 +101,28 @@ pub struct GameEdit {
 #[serde(rename_all = "snake_case")]
 pub enum CoverEdit {
     Set(PathBuf),
+    #[serde(skip)]
+    SetImage(CoverImage),
     Clear,
+}
+
+pub struct CoverImage(Vec<u8>);
+
+impl CoverImage {
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
+        validate_cover(&bytes)?;
+        Ok(Self(bytes))
+    }
+}
+
+impl CoverEdit {
+    fn into_bytes(self) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Set(path) => read_cover(&path).map(Some),
+            Self::SetImage(image) => Ok(Some(image.0)),
+            Self::Clear => Ok(None),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -175,7 +203,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 6 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 7 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -214,6 +242,12 @@ impl Library {
             if version < 6 {
                 drive::migrate(&migration)?;
             }
+            if version < 7 {
+                migration.execute_batch(
+                    "ALTER TABLE games ADD COLUMN added_unix_ms INTEGER;
+                     PRAGMA user_version = 7;",
+                )?;
+            }
             migration.commit()?;
         }
         sync::migrate(&mut connection)?;
@@ -228,6 +262,19 @@ impl Library {
         installation: Installation,
         cover_path: Option<&Path>,
     ) -> Result<Game> {
+        self.add_with_cover(
+            title,
+            installation,
+            cover_path.map(|path| CoverEdit::Set(path.into())),
+        )
+    }
+
+    pub fn add_with_cover(
+        &mut self,
+        title: String,
+        installation: Installation,
+        cover: Option<CoverEdit>,
+    ) -> Result<Game> {
         let title = game_title(&title)?;
         let executable = executable_path(installation.executable)?;
         let working_directory = installation
@@ -238,11 +285,11 @@ impl Library {
             .save_directory
             .map(|path| directory_path(path, "Save directory"))
             .transpose()?;
-        let cover = cover_path.map(read_cover).transpose()?;
+        let cover = cover.map(CoverEdit::into_bytes).transpose()?.flatten();
         let transaction = self.0.transaction()?;
         transaction.execute(
-            "INSERT INTO games (title, cover) VALUES (?1, ?2)",
-            params![title, cover],
+            "INSERT INTO games (title, cover, added_unix_ms) VALUES (?1, ?2, ?3)",
+            params![title, cover, unix_ms()?],
         )?;
         let id = transaction.last_insert_rowid();
         transaction.execute(
@@ -278,11 +325,7 @@ impl Library {
             .save_directory
             .map(|change| change.validated_path("Save directory"))
             .transpose()?;
-        let cover = match edit.cover {
-            Some(CoverEdit::Set(path)) => Some(Some(read_cover(&path)?)),
-            Some(CoverEdit::Clear) => Some(None),
-            None => None,
-        };
+        let cover = edit.cover.map(CoverEdit::into_bytes).transpose()?;
         let transaction = self.0.transaction()?;
         let mut game = transaction
             .query_row(
@@ -362,6 +405,28 @@ impl Library {
              ) END DESC, title COLLATE NOCASE, games.id",
         )?;
         let rows = query.query_map([archived, recent], Game::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn browse_overview(&self, archived: bool) -> Result<Vec<GameOverview>> {
+        self.recover_interrupted_sessions()?;
+        let mut query = self.0.prepare(
+            "SELECT games.id, title, cover IS NOT NULL, installations.game_id IS NOT NULL,
+                    added_unix_ms
+             FROM games LEFT JOIN installations ON installations.game_id = games.id
+             WHERE archived = ?1 AND games.id NOT IN (SELECT source_id FROM entry_links)
+             ORDER BY MAX(COALESCE(added_unix_ms, -1), COALESCE((
+                 SELECT started_unix_ms FROM play_sessions
+                 WHERE game_id = games.id AND ended_unix_ms IS NOT NULL
+                 ORDER BY id DESC LIMIT 1
+             ), -1)) DESC, title COLLATE NOCASE, games.id",
+        )?;
+        let rows = query.query_map([archived], |row| {
+            Ok(GameOverview {
+                game: Game::from_row(row)?,
+                added_unix_ms: row.get(4)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -772,5 +837,36 @@ impl PendingSession<'_> {
         let session_id = self.transaction.last_insert_rowid();
         self.transaction.commit()?;
         Ok((session_id, self.details))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Library;
+
+    #[test]
+    fn overview_orders_games_by_addition_or_latest_recorded_play() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::open(directory.path()).unwrap();
+        library
+            .0
+            .execute_batch(
+                "INSERT INTO games (id, title, added_unix_ms) VALUES
+                     (1, 'Old played game', NULL),
+                     (2, 'New game', 300),
+                     (3, 'Recently played game', 100),
+                     (4, 'Zulu legacy game', NULL),
+                     (5, 'Alpha legacy game', NULL),
+                     (6, 'Also new game', 300);
+                 INSERT INTO play_sessions
+                     (game_id, game_pid, worker_pid, started_unix_ms, ended_unix_ms, duration_ms)
+                 VALUES (1, 1, 1, 200, 250, 50), (3, 1, 1, 400, 450, 50);",
+            )
+            .unwrap();
+
+        let entries = library.browse_overview(false).unwrap();
+        let ids: Vec<_> = entries.iter().map(|entry| entry.game.id).collect();
+        assert_eq!(ids, [3, 6, 2, 1, 5, 4]);
+        assert_eq!(entries[3].added_unix_ms, None);
     }
 }

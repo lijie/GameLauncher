@@ -417,6 +417,17 @@ fn one_entry_syncs_between_different_local_libraries() {
         ],
     );
     let id_a = game_id(&original);
+    let shared_added_time = |data: &TempDir, title: &str| {
+        game_launcher::Library::open(data.path())
+            .unwrap()
+            .browse_overview(false)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.game.title == title)
+            .unwrap()
+            .added_unix_ms
+    };
+    let added = shared_added_time(&a, "Shared game").unwrap();
     cli(&b, &["add", "Other game", "other.exe"]);
 
     cli(&a, &["sync-library", folder]);
@@ -426,6 +437,7 @@ fn one_entry_syncs_between_different_local_libraries() {
     assert_eq!(imported[0]["has_cover"], true);
     assert_ne!(id_a, id_b);
     assert_eq!(cli(&b, &["show", &id_b])["installation"], Value::Null);
+    assert_eq!(shared_added_time(&b, "Shared game"), Some(added));
 
     cli(
         &a,
@@ -444,6 +456,7 @@ fn one_entry_syncs_between_different_local_libraries() {
     assert_eq!(entries.as_array().unwrap().len(), 1);
     assert_eq!(game_id(&entries[0]), id_b);
     assert_eq!(entries[0]["has_cover"], false);
+    assert_eq!(shared_added_time(&b, "New shared title"), Some(added));
 }
 
 #[test]

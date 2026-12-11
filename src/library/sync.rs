@@ -62,6 +62,8 @@ struct Entry {
     title: String,
     cover: Option<Vec<u8>>,
     archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    added_unix_ms: Option<u64>,
 }
 
 pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
@@ -148,7 +150,7 @@ impl Library {
             let entry = self
                 .0
                 .query_row(
-                    "SELECT title, cover, archived FROM games
+                    "SELECT title, cover, archived, added_unix_ms FROM games
                  JOIN entry_revisions ON game_id = games.id
                  WHERE games.id = ?1 AND revision = ?2 AND change_id = ?3",
                     params![game_id, revision.number, revision.change_id],
@@ -157,6 +159,7 @@ impl Library {
                             title: row.get(0)?,
                             cover: row.get(1)?,
                             archived: row.get(2)?,
+                            added_unix_ms: row.get(3)?,
                         })
                     },
                 )
@@ -194,6 +197,12 @@ impl Library {
         entry: Entry,
         summary: &mut LibrarySync,
     ) -> Result<()> {
+        let Entry {
+            title,
+            cover,
+            archived,
+            added_unix_ms,
+        } = entry;
         // Only lock SQLite after the Drive file has been read and validated.
         let transaction = self
             .0
@@ -218,14 +227,15 @@ impl Library {
                 return Ok(());
             }
             transaction.execute(
-                "UPDATE games SET title = ?2, cover = ?3, archived = ?4 WHERE id = ?1",
-                params![game_id, entry.title, entry.cover, entry.archived],
+                "UPDATE games SET title = ?2, cover = ?3, archived = ?4,
+                                  added_unix_ms = COALESCE(added_unix_ms, ?5) WHERE id = ?1",
+                params![game_id, title, cover, archived, added_unix_ms],
             )?;
             *game_id
         } else {
             transaction.execute(
-                "INSERT INTO games (title, cover, archived) VALUES (?1, ?2, ?3)",
-                params![entry.title, entry.cover, entry.archived],
+                "INSERT INTO games (title, cover, archived, added_unix_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![title, cover, archived, added_unix_ms],
             )?;
             let game_id = transaction.last_insert_rowid();
             transaction.execute(
@@ -274,6 +284,12 @@ fn read_entry(path: &Path) -> Result<Entry> {
     let read = || -> Result<Entry> {
         let entry: Entry = serde_json::from_reader(BufReader::new(File::open(path)?))?;
         ensure!(game_title(&entry.title)? == entry.title, "无效的游戏名称");
+        ensure!(
+            entry
+                .added_unix_ms
+                .is_none_or(|time| time <= 8_640_000_000_000_000),
+            "无效的添加时间"
+        );
         if let Some(cover) = &entry.cover {
             validate_cover(cover)?;
         }

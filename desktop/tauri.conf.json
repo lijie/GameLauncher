@@ -13,11 +13,24 @@
         "width": 1100,
         "height": 780,
         "minWidth": 420,
-        "minHeight": 420
+        "minHeight": 420,
+        "decorations": false,
+        "shadow": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' http://cover.localhost"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' http://cover.localhost https://*.steamgriddb.com https://s3.amazonaws.com/steamgriddb/; style-src 'self' 'sha256-WP7qEDPMIxTkvrE6rPwrTgl5mDVytHOdUGrtSUVS6iA='",
+      "capabilities": [
+        {
+          "identifier": "launcher-window",
+          "windows": ["main"],
+          "permissions": [
+            "core:window:allow-close",
+            "core:window:allow-start-dragging",
+            "core:window:allow-internal-toggle-maximize"
+          ]
+        }
+      ]
     }
   },
   "bundle": {

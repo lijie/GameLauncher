@@ -1,12 +1,15 @@
 #![windows_subsystem = "windows"]
 
+mod online_covers;
+
 use game_launcher::{
-    DriveSettings, DriveSync, EntryDetails, Game, GameEdit, Installation, InstallationChoice,
-    LaunchChoice, LaunchOutcome, Library, PlayStats, RestoreSelection, SaveSource, SaveStatus,
-    SaveVersion, associate_game, configure_save_sync, cover_content_type, data_dir,
-    launch_with_choice, list_save_versions, restore_and_launch, save_status as read_save_status,
-    snapshot_game, sync_drive,
+    CoverEdit, DriveSettings, DriveSync, EntryDetails, Game, GameEdit, GameOverview, Installation,
+    InstallationChoice, LaunchChoice, LaunchOutcome, Library, PlayStats, RestoreSelection,
+    SaveSource, SaveStatus, SaveVersion, associate_game, configure_save_sync, cover_content_type,
+    data_dir, launch_with_choice, list_save_versions, restore_and_launch,
+    save_status as read_save_status, snapshot_game, sync_drive,
 };
+use online_covers::{GameSave, OnlineCover, resolve_selection};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,8 +49,8 @@ struct FrontendStartup {
 }
 
 #[derive(Serialize)]
-struct GameLibrary {
-    entries: Vec<Game>,
+struct GameLibrary<T> {
+    entries: Vec<T>,
     measure_startup: bool,
 }
 
@@ -56,11 +59,26 @@ fn games(
     state: State<'_, Desktop>,
     archived: Option<bool>,
     recent: Option<bool>,
-) -> Result<GameLibrary, String> {
+) -> Result<GameLibrary<Game>, String> {
     let library = state.library.lock().map_err(|error| error.to_string())?;
     let entries = library
         .browse(archived.unwrap_or_default(), recent.unwrap_or_default())
         .map_err(|error| error.to_string())?;
+    Ok(GameLibrary {
+        entries,
+        measure_startup: state.startup.is_some(),
+    })
+}
+
+#[tauri::command]
+fn library_overview(
+    state: State<'_, Desktop>,
+    archived: bool,
+) -> Result<GameLibrary<GameOverview>, String> {
+    let library = state.library.lock().map_err(|error| error.to_string())?;
+    let entries = library
+        .browse_overview(archived)
+        .map_err(|error| format!("{error:#}"))?;
     Ok(GameLibrary {
         entries,
         measure_startup: state.startup.is_some(),
@@ -73,11 +91,21 @@ async fn add_game(
     title: String,
     installation: Installation,
     cover: Option<PathBuf>,
-) -> Result<Game, String> {
-    run_operation(state.directory.clone(), move |directory| {
-        Library::open(directory)?.add(title, installation, cover.as_deref())
+    online_cover: Option<OnlineCover>,
+) -> Result<GameSave, String> {
+    let (cover, cover_warning) =
+        match resolve_selection(online_cover, cover.map(CoverEdit::Set)).await {
+            Ok(selection) => selection,
+            Err(result) => return Ok(result),
+        };
+    let game = run_operation(state.directory.clone(), move |directory| {
+        Library::open(directory)?.add_with_cover(title, installation, cover)
     })
-    .await
+    .await?;
+    Ok(GameSave::Saved {
+        game,
+        cover_warning,
+    })
 }
 
 #[tauri::command]
@@ -91,11 +119,25 @@ fn game_details(state: State<'_, Desktop>, id: i64) -> Result<EntryDetails, Stri
 }
 
 #[tauri::command]
-async fn edit_game(state: State<'_, Desktop>, id: i64, edit: GameEdit) -> Result<Game, String> {
-    run_operation(state.directory.clone(), move |directory| {
+async fn edit_game(
+    state: State<'_, Desktop>,
+    id: i64,
+    mut edit: GameEdit,
+    online_cover: Option<OnlineCover>,
+) -> Result<GameSave, String> {
+    let (cover, cover_warning) = match resolve_selection(online_cover, edit.cover.take()).await {
+        Ok(selection) => selection,
+        Err(result) => return Ok(result),
+    };
+    edit.cover = cover;
+    let game = run_operation(state.directory.clone(), move |directory| {
         Library::open(directory)?.edit(id, edit)
     })
-    .await
+    .await?;
+    Ok(GameSave::Saved {
+        game,
+        cover_warning,
+    })
 }
 
 #[tauri::command]
@@ -305,6 +347,28 @@ fn library_ready(
     Ok(())
 }
 
+#[cfg(windows)]
+fn set_window_corner_preference(window: &WebviewWindow) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
+
+    if let Ok(hwnd) = window.hwnd() {
+        // Windows 11 owns the clipping and keeps maximized and snapped windows square.
+        // Older versions do not support this attribute.
+        let preference = DWMWCP_ROUND;
+        // SAFETY: The live HWND and pointer to the preference are valid for this call.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                std::ptr::from_ref(&preference).cast(),
+                std::mem::size_of_val(&preference) as u32,
+            )
+        };
+    }
+}
+
 fn main() {
     let started = Instant::now();
     let directory = data_dir().expect("Find the game library directory");
@@ -329,6 +393,11 @@ fn main() {
             startup,
         })
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                set_window_corner_preference(&window);
+            }
+
             if let Some(startup) = &app.state::<Desktop>().startup {
                 let _ = startup.window_ms.set(startup.elapsed_ms());
             }
@@ -362,9 +431,15 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             games,
+            library_overview,
             add_game,
             game_details,
             edit_game,
+            online_covers::cover_configured,
+            online_covers::configure_cover_key,
+            online_covers::open_cover_key_page,
+            online_covers::search_cover_games,
+            online_covers::cover_grids,
             set_archived,
             drive_settings,
             drive_configure,

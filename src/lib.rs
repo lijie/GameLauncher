@@ -9,8 +9,8 @@ mod session;
 pub use drive::{DriveSync, associate_game, sync_drive};
 pub use library::DirectoryEdit as WorkingDirectoryEdit;
 pub use library::{
-    CoverEdit, DirectoryEdit, DriveSettings, Game, GameDetails, GameEdit, Installation,
-    InstallationChoice, Library, PlayStats, SaveSync, cover_content_type, data_dir,
+    CoverEdit, CoverImage, DirectoryEdit, DriveSettings, Game, GameDetails, GameEdit, GameOverview,
+    Installation, InstallationChoice, Library, PlayStats, SaveSync, cover_content_type, data_dir,
 };
 pub use library::{EntryDetails, LibrarySync};
 pub use saves::{

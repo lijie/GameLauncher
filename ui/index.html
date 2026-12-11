@@ -5,26 +5,64 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>游戏启动器</title>
     <link rel="stylesheet" href="./style.css">
-    <script type="module" src="./main.js"></script>
+    <script type="module" src="./main.ts"></script>
   </head>
-  <body>
-    <header class="toolbar">
+  <body data-tauri-drag-region>
+    <div class="library-ambient" aria-hidden="true">
+      <div class="cover-light" data-glass-skip>
+        <canvas class="cover-tint" width="18" height="14"></canvas>
+        <canvas class="cover-detail" width="1" height="1"></canvas>
+      </div>
+      <div class="cover-light" data-glass-skip>
+        <canvas class="cover-tint" width="18" height="14"></canvas>
+        <canvas class="cover-detail" width="1" height="1"></canvas>
+      </div>
+    </div>
+    <header class="toolbar" data-tauri-drag-region="deep">
+      <div class="toolbar-material" aria-hidden="true"></div>
       <h1>游戏库</h1>
-      <label for="search">搜索游戏</label>
-      <input id="search" type="search" placeholder="输入游戏名" disabled>
-      <label for="sort">排序</label>
-      <select id="sort" disabled>
-        <option value="title">名称</option>
-        <option value="recent">最近游玩</option>
-      </select>
-      <button id="show-archive" class="action" type="button" aria-pressed="false">已归档</button>
-      <button id="sync-library" class="action" type="button">Drive 设置</button>
-      <button id="refresh-library" class="action" type="button">刷新</button>
-      <button id="add-game" class="action primary" type="button">添加游戏</button>
+      <div class="toolbar-actions">
+        <button id="toolbar-more" class="action game-more" type="button" aria-label="游戏库的更多操作" aria-expanded="false" aria-controls="toolbar-options">...</button>
+        <div id="toolbar-options" role="group" aria-label="游戏库的更多操作" data-tauri-drag-region="false" hidden>
+          <input id="search" type="search" aria-label="搜索游戏" placeholder="搜索游戏" disabled>
+          <button id="show-archive" class="action" type="button" aria-pressed="false">已归档</button>
+          <button id="sync-library" class="action" type="button">Drive 设置</button>
+          <button id="online-cover-settings" class="action" type="button">在线封面设置</button>
+          <button id="refresh-library" class="action" type="button">刷新</button>
+          <div id="appearance-options" role="group" aria-labelledby="appearance-label">
+            <span id="appearance-label">外观</span>
+            <button class="action" type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
+            <button class="action" type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
+            <div class="cover-blend-setting">
+              <label for="cover-blend">封面混色强度</label>
+              <span id="cover-blend-value" aria-hidden="true">40%</span>
+              <input id="cover-blend" type="range" min="0" max="100" value="40" aria-valuetext="40%">
+            </div>
+          </div>
+        </div>
+        <span id="add-game-host"></span>
+        <button id="exit-launcher" class="action" type="button" aria-label="退出游戏启动器">退出</button>
+      </div>
     </header>
-    <main>
+    <main data-tauri-drag-region>
       <p id="status" role="status">正在读取游戏库…</p>
-      <div id="library" class="library" aria-label="游戏库"></div>
+      <div id="library" class="library" role="group" aria-label="游戏列表" data-tauri-drag-region></div>
+      <section id="selected-game" aria-labelledby="selected-title" hidden>
+        <h2 id="selected-title"></h2>
+        <div id="selected-actions" class="selected-actions">
+          <button id="play-game" class="action primary" type="button" aria-describedby="play-reason">PlayGame</button>
+          <div class="game-more-control">
+            <button id="game-more" class="action game-more" type="button" aria-label="当前游戏的更多操作" aria-controls="game-actions" aria-expanded="false">...</button>
+            <div id="game-actions" class="game-actions" role="group" aria-label="当前游戏的操作" hidden></div>
+          </div>
+        </div>
+        <p id="play-reason" hidden></p>
+        <dl class="selected-stats">
+          <div><dt>添加时间</dt><dd id="game-added"></dd></div>
+          <div><dt>最近游玩</dt><dd id="game-last-played"></dd></div>
+          <div><dt>累计游玩时长</dt><dd id="game-total-played"></dd></div>
+        </dl>
+      </section>
     </main>
     <dialog id="sync-library-dialog" aria-labelledby="sync-library-heading">
       <h2 id="sync-library-heading">Google Drive 设置</h2>
@@ -39,7 +77,7 @@
           <p id="sync-library-error" role="alert" hidden></p>
           <div class="form-actions">
             <button id="sync-library-cancel" class="action" type="button">取消</button>
-            <button id="drive-skip" class="action" type="button">暂时跳过</button>
+            <button id="drive-skip" class="action" type="button"><span id="drive-skip-label">暂时跳过</span></button>
             <button class="action primary" type="submit">确认路径</button>
           </div>
         </fieldset>
@@ -147,14 +185,53 @@
             <input id="game-cover" placeholder="未设置封面" readonly>
             <button id="browse-cover" class="action" type="button">选择图片</button>
           </div>
-          <div>
+          <div class="cover-form-actions">
+            <button id="find-online-cover" class="action" type="button"><span id="find-online-cover-label">在线找封面</span></button>
             <button id="remove-cover" class="action" type="button" hidden>移除封面</button>
           </div>
+          <img id="game-cover-preview" class="cover-preview" alt="" hidden>
+          <p id="online-cover-status" class="cover-status" role="status" hidden></p>
 
           <p id="game-form-error" role="alert" hidden></p>
           <div class="form-actions">
             <button id="cancel-game" class="action" type="button">取消</button>
-            <button id="save-game" class="action primary" type="submit">添加到游戏库</button>
+            <button id="keep-original-cover" class="action" type="button" hidden><span id="keep-original-cover-label"></span></button>
+            <button id="save-game" class="action primary" type="submit"><span id="save-game-label">添加到游戏库</span></button>
+          </div>
+        </fieldset>
+      </form>
+    </dialog>
+    <dialog id="cover-picker" aria-labelledby="cover-picker-heading">
+      <h2 id="cover-picker-heading">在线找封面</h2>
+      <form id="cover-search-form">
+        <label for="cover-query">游戏搜索词</label>
+        <div class="path-field">
+          <input id="cover-query" type="search" placeholder="试试游戏原名或发行年份" autofocus required>
+          <button class="action" type="submit">搜索</button>
+        </div>
+      </form>
+      <p id="cover-picker-status" class="cover-status" role="status" hidden></p>
+      <div id="cover-matches" aria-label="匹配的游戏" hidden></div>
+      <div id="cover-gallery" aria-label="候选封面" hidden></div>
+      <div class="form-actions">
+        <button id="cover-picker-configure" class="action" type="button" hidden>配置 API Key</button>
+        <button id="cover-change-game" class="action" type="button" hidden>切换匹配的游戏</button>
+        <form method="dialog"><button class="action" type="submit">关闭</button></form>
+      </div>
+    </dialog>
+    <dialog id="cover-settings" aria-labelledby="cover-settings-heading">
+      <h2 id="cover-settings-heading">在线封面设置</h2>
+      <form id="cover-key-form">
+        <fieldset id="cover-key-fields">
+          <label for="cover-key">SteamGridDB API Key</label>
+          <input id="cover-key" type="password" autocomplete="off" spellcheck="false" required aria-describedby="cover-key-help">
+          <p id="cover-key-help" class="cover-status">配置后，添加游戏时会向 SteamGridDB 搜索游戏名。API Key 保存在本机。</p>
+          <button id="cover-key-page" class="action cover-key-page" type="button">获取 API Key</button>
+          <p id="cover-key-error" role="alert" hidden></p>
+          <div class="form-actions">
+            <button id="cover-settings-cancel" class="action" type="button">取消</button>
+            <button id="cover-key-clear" class="action" type="button" hidden>清除 API Key</button>
+            <button class="action primary" type="submit">保存</button>
           </div>
         </fieldset>
       </form>
