@@ -3,6 +3,27 @@ $repository = 'lijie/GameLauncher'
 $keyPath = Join-Path $env:LOCALAPPDATA 'GameLauncher/publish-key.dpapi'
 $versionPattern = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$'
 
+function Get-BumpedVersion($Version, [ValidateSet('patch','minor','major')]$Bump) {
+    if ($Version -cnotmatch $versionPattern -or $Version.Contains('-')) {
+        throw 'Automatic bumps require a stable version. Set RC versions manually.'
+    }
+    $v = [version]$Version
+    switch ($Bump) {
+        patch { return [version]::new($v.Major, $v.Minor, ($v.Build + 1)).ToString() }
+        minor { return [version]::new($v.Major, ($v.Minor + 1), 0).ToString() }
+        major { return [version]::new(($v.Major + 1), 0, 0).ToString() }
+    }
+}
+
+function Assert-BumpSource($Branch, $Base) {
+    $current = git symbolic-ref --quiet HEAD
+    if ($LASTEXITCODE -or !$Branch -or $current -cne $Branch) { throw 'Expected the original checked-out branch' }
+    $head = git rev-parse HEAD
+    if ($LASTEXITCODE -or $head -ne $Base) { throw 'HEAD changed during version bump' }
+    $changes = git status --porcelain --untracked-files=normal
+    if ($LASTEXITCODE -or $changes) { throw 'Commit or stash changes before using -Bump' }
+}
+
 function Initialize-Toolchain($Root) {
     if (!(Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
         $env:CARGO_HOME = "$Root/.local/cargo"

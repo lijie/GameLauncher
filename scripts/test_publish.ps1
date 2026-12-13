@@ -86,6 +86,11 @@ try {
     $private = New-SigningKey
     ConvertTo-SecureString $private -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -NoNewline $keyPath
     if ((Get-PublicKey (Read-SigningKey)) -cne (Get-PublicKey $private)) { throw 'DPAPI round trip failed' }
+    foreach ($case in @{Part='patch';Next='1.9.10'}, @{Part='minor';Next='1.10.0'}, @{Part='major';Next='2.0.0'}) {
+        if ((Get-BumpedVersion '1.9.9' $case.Part) -cne $case.Next) { throw "Wrong bump: $($case.Part)" }
+    }
+    Assert-Fails { Get-BumpedVersion '1.0.0-rc.1' patch } 'stable version'
+    Assert-Fails { & "$PSScriptRoot/publish.ps1" abcd -Bump patch -DryRun } 'only supports HEAD'
     Assert-NewVersion v0.10.0 v0.9.0
     Assert-Fails { Assert-NewVersion v0.9.0 v0.10.0 } 'must be newer'
     Assert-Fails { Assert-NewVersion v1.0.0 v1.0.0 } 'must be newer'

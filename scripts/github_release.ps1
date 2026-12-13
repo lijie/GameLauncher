@@ -7,14 +7,25 @@ function Invoke-GitHub {
     $result
 }
 
-function Assert-RemoteCommit($Sha) {
+function Update-ReleaseOrigin([switch]$CheckPush) {
     $url = git remote get-url origin
-    if ($LASTEXITCODE -or $url -notmatch '^(https://github\.com/|git@github\.com:)lijie/GameLauncher(\.git)?$') {
+    $expected = '^(https://github\.com/|git@github\.com:)lijie/GameLauncher(\.git)?$'
+    if ($LASTEXITCODE -or $url -notmatch $expected) {
         throw 'Expected origin to point to github.com/lijie/GameLauncher'
+    }
+    if ($CheckPush) {
+        $urls = @(git remote get-url --push --all origin)
+        if ($LASTEXITCODE -or $urls.Count -ne 1 -or $urls[0] -notmatch $expected) {
+            throw 'Expected a single push URL for github.com/lijie/GameLauncher'
+        }
     }
     Invoke-GitHub auth status --active --hostname github.com | Out-Null
     git fetch --no-tags --prune origin '+refs/heads/*:refs/remotes/origin/*'
     if ($LASTEXITCODE) { throw 'Cannot refresh origin' }
+}
+
+function Assert-RemoteCommit($Sha) {
+    Update-ReleaseOrigin
     $branches = git for-each-ref "--contains=$Sha" '--format=%(refname)' refs/remotes/origin/
     if ($LASTEXITCODE -or !$branches) { throw "Push $Sha to an origin branch before publishing" }
 }

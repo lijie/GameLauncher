@@ -1,9 +1,11 @@
 #Requires -Version 7.0
 param(
     [Parameter(Position=0)][ValidatePattern('^(HEAD|[a-f0-9]{4,40})$')][string]$Commit = 'HEAD',
+    [ValidateSet('patch','minor','major')][string]$Bump,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+if ($Bump -and $Commit -ne 'HEAD') { throw '-Bump only supports HEAD' }
 . "$PSScriptRoot/publish_common.ps1"
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -23,6 +25,14 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot read Cargo.toml' }
     $version = ($manifest | Select-String '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
     if ($version -cnotmatch $versionPattern) { throw "Invalid version $version" }
+    if ($Bump) {
+        $baseSha = $sha
+        $version = Get-BumpedVersion $version $Bump
+        if (!$DryRun) {
+            $branch = git symbolic-ref --quiet HEAD
+            Assert-BumpSource $branch $baseSha
+        }
+    }
     $tag = "v$version"
     $base = if ($DryRun) { 'target/releases/dry-run' } else { 'target/releases' }
     $out = Join-Path $root "$base/$tag"
@@ -45,8 +55,14 @@ try {
         }
         Initialize-GitHubCli
         . "$PSScriptRoot/github_release.ps1"
-        Assert-RemoteCommit $sha
-        Get-ReleaseState $tag $sha | Out-Null
+        if ($Bump) {
+            Update-ReleaseOrigin -CheckPush
+            # A new commit cannot own an existing tag or draft.
+            Get-ReleaseState $tag 'uncommitted' | Out-Null
+        } else {
+            Assert-RemoteCommit $sha
+            Get-ReleaseState $tag $sha | Out-Null
+        }
     }
     git worktree add --detach $work $sha
     if ($LASTEXITCODE) { throw 'Cannot create worktree' }
@@ -54,7 +70,19 @@ try {
     $env:CARGO_TARGET_DIR = "$work/target"
     Push-Location $work
     try {
+        if ($Bump) {
+            $path = Join-Path $work 'Cargo.toml'
+            $line = [regex]'(?m)^version\s*=\s*"[^"]+"'
+            [IO.File]::WriteAllText($path, $line.Replace([IO.File]::ReadAllText($path), ('version = "' + $version + '"'), 1))
+        }
         ./scripts/sync_version.ps1 -Tag $tag
+        if ($Bump -and !$DryRun) {
+            git commit --only -m "chore: bump version to $version" -- Cargo.toml Cargo.lock desktop/Cargo.toml desktop/tauri.conf.json
+            if ($LASTEXITCODE) { throw 'Cannot commit version files' }
+            $sha = git rev-parse HEAD
+            if ($LASTEXITCODE) { throw 'Cannot resolve version commit' }
+            Write-Host "Building $tag @ $sha"
+        }
         ./scripts/build_release.ps1 -OutputDirectory $out
         cargo test --locked --workspace
         if ($LASTEXITCODE) { throw 'Workspace tests failed' }
@@ -62,6 +90,15 @@ try {
     $env:LAUNCHER_UPDATE_PRIVATE_KEY = $private
     try { & "$PSScriptRoot/sign_release.ps1" -Version $version -Directory $out }
     finally { $env:LAUNCHER_UPDATE_PRIVATE_KEY = $null }
+    if ($Bump -and !$DryRun) {
+        Assert-BumpSource $branch $baseSha
+        git merge --ff-only $sha
+        if ($LASTEXITCODE) { throw 'Cannot fast-forward to version commit' }
+        Write-Host "Retry after push with ./scripts/publish.ps1 $sha (without -Bump)"
+        git push --no-follow-tags origin "${sha}:$branch"
+        if ($LASTEXITCODE) { throw "Version committed locally. Retry git push origin ${sha}:$branch before publishing." }
+        Assert-RemoteCommit $sha
+    }
     if (!$DryRun) { Publish-Release $tag $sha $out }
     Write-Host "$tag @ $sha completed in $($timer.Elapsed). Files: $out"
 } catch {
