@@ -1,4 +1,5 @@
 mod drive;
+pub mod import;
 mod sync;
 
 pub use drive::{DriveSettings, InstallationChoice};

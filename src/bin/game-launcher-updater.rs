@@ -82,7 +82,8 @@ fn replace(root: &Path, stage: &Path, data: &Path) -> Result<()> {
     fs::write(stage.join("replacing"), [])?;
     let mut installed = Vec::new();
     let result = (|| -> Result<()> {
-        for name in [FILES[3], FILES[2], FILES[1], FILES[0]] {
+        // Replace the desktop executable last, after all supporting files.
+        for name in FILES.into_iter().rev() {
             replace_file(&stage.join(name), &root.join(name))?;
             installed.push(name);
         }

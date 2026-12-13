@@ -14,6 +14,7 @@ pub use library::{
     Installation, InstallationChoice, Library, PlayStats, SaveSync, cover_content_type, data_dir,
 };
 pub use library::{EntryDetails, LibrarySync};
+pub use library::import;
 pub use saves::{
     LaunchChoice, RestoreSelection, SavePrompt, SaveSource, SaveStatus, SaveVersion,
     configure_save_sync, list_save_versions, save_status, snapshot_game,

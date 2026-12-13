@@ -33,7 +33,10 @@ foreach ($version in '0.1.0','0.2.0') {
     $folder = if ($version -eq '0.1.0') {'old'} else {'new'}
     foreach ($file in $files) { Copy-Item "$bin/$file" $folder }
     Copy-Item "$root/docs/portable-release.txt" "$folder/README.txt"
+    Copy-Item "$root/docs/prompts/import-local-games.md" "$folder/import-local-games.md"
+    if ($folder -eq 'old') { Add-Content "$folder/import-local-games.md" 'Old prompt fixture' }
 }
+$files += @('README.txt', 'import-local-games.md')
 foreach ($case in 'tamper','rollback') {
     $env:GAME_LAUNCHER_DATA_DIR = "$work/$case-data"
     $env:GAME_LAUNCHER_READY_FILE = "$work/$case-ready.json"

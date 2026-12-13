@@ -8,3 +8,5 @@
 游戏库和配置默认存放在 %LOCALAPPDATA%\GameLauncherPrototype。每台电脑使用自己的配置。
 
 4. GitHub 发布版启动时后台检查正式版。可在「更多 → 关于与更新」手动检查、关闭自动更新或查看日志。请放在可写目录，更新时等待自动重启。
+
+5. 批量导入本地游戏时，将同目录的 import-local-games.md 交给 AI Agent，指定游戏目录，并告诉它使用同目录的 game-launcher.exe。例如「按 import-local-games.md 扫描 D:\Games，使用当前目录的 .\game-launcher.exe，预检后让我确认」。自动更新会替换提示词，请另存自定义副本。

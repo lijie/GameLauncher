@@ -4,6 +4,8 @@
 
 使用两台电脑时，可通过 Google Drive 桌面端共享游戏库和接续存档。[跨设备同步游戏条目](docs/library-sync.md)
 
+[批量导入本地游戏](docs/local-game-import.md) · [AI Agent 扫描提示词](docs/prompts/import-local-games.md)
+
 ## 构建
 
 准备好 Node.js、Rust MSVC 工具链、Visual Studio C++ 生成工具和 WebView2 Runtime。在仓库根目录运行以下命令。
@@ -27,6 +29,8 @@ cargo test --locked --workspace
 ```
 
 ZIP 默认输出到 `target/packages/`。可用 `-OutputDirectory` 指定其他目录。把 ZIP 复制到另一台 Windows 11 x64 电脑，完整解压后双击 `game-launcher-desktop.exe`。包内的 `README.txt` 包含运行时和存档接力的设置步骤。
+
+ZIP 根目录的 `import-local-games.md` 可直接交给 Agent。旧版四文件更新器无法安装五文件包，首次升级请先退出启动器和游戏，手动完整解压覆盖安装目录。后续自动更新会一起替换提示词，自定义内容请另存副本。
 
 ## 从本机发布到 GitHub
 

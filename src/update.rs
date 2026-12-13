@@ -9,11 +9,12 @@ use std::{
 };
 use windows_sys::Win32::Security::Cryptography::*;
 
-pub const FILES: [&str; 4] = [
+pub const FILES: [&str; 5] = [
     "game-launcher-desktop.exe",
     "game-launcher.exe",
     "game-launcher-updater.exe",
     "README.txt",
+    "import-local-games.md",
 ];
 pub const LIMIT: u64 = 128 * 1024 * 1024;
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");

@@ -17,6 +17,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Import UTF-8 JSON Lines from a file or stdin.
+    Import {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Replace populated fields with nonempty values.
+        #[arg(long)]
+        overwrite: bool,
+        /// Simulate the whole batch on a temporary database.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit a machine-readable report.
+        #[arg(long)]
+        json: bool,
+    },
     /// Add a game and its local installation.
     Add {
         title: String,
@@ -66,6 +80,9 @@ enum Action {
     },
     /// List entries in the game library.
     List {
+        /// Include shared IDs and local installation fields.
+        #[arg(long)]
+        json: bool,
         /// Show archived entries.
         #[arg(long)]
         archived: bool,
@@ -241,7 +258,44 @@ fn main() -> Result<()> {
             let game = Library::open(&directory)?.edit(id, edit)?;
             println!("{}", serde_json::to_string(&game)?);
         }
+        Action::Import {
+            file,
+            overwrite,
+            dry_run,
+            json,
+        } => {
+            use std::io::{self, BufReader};
+            let base = std::env::current_dir()?;
+            let report = if let Some(path) = file {
+                let path = base.join(path);
+                let input = BufReader::new(std::fs::File::open(&path)?);
+                game_launcher::import::run(
+                    &directory,
+                    input,
+                    path.parent().unwrap_or(&base),
+                    overwrite,
+                    dry_run,
+                )?
+            } else {
+                game_launcher::import::run(
+                    &directory,
+                    io::stdin().lock(),
+                    &base,
+                    overwrite,
+                    dry_run,
+                )?
+            };
+            if json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                report.print();
+            }
+            if report.has_failures() {
+                anyhow::bail!("Some import rows failed");
+            }
+        }
         Action::List {
+            json,
             archived,
             search,
             recent,
@@ -255,7 +309,14 @@ fn main() -> Result<()> {
                 let search = search.trim().to_lowercase();
                 games.retain(|game| game.title.to_lowercase().contains(&search));
             }
-            println!("{}", serde_json::to_string(&games)?);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&library.import_inventory(&games)?)?
+                );
+            } else {
+                println!("{}", serde_json::to_string(&games)?);
+            }
         }
         Action::SyncLibrary { directory: folder } => {
             let summary = Library::open(&directory)?.sync_entries(&folder)?;
