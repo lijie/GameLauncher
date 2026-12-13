@@ -24,7 +24,7 @@ export function mountLiquidControls() {
     contents.append(...dialog.childNodes);
     dialog.append(contents);
   }
-  for (const field of document.querySelectorAll("input:not([type=hidden], [type=range]), select, textarea")) {
+  for (const field of document.querySelectorAll("input:not([type=hidden], [type=range], [type=checkbox]), select, textarea")) {
     const host = document.createElement("span");
     host.className = "liquid-field";
     field.before(host);

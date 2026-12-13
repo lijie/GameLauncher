@@ -1,5 +1,6 @@
 #![cfg(windows)]
 
+pub mod update;
 mod drive;
 mod library;
 mod save_archive;

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod online_covers;
+mod updates;
 
 use game_launcher::{
     CoverEdit, DriveSettings, DriveSync, EntryDetails, Game, GameEdit, GameOverview, Installation,
@@ -372,6 +373,7 @@ fn set_window_corner_preference(window: &WebviewWindow) {
 fn main() {
     let started = Instant::now();
     let directory = data_dir().expect("Find the game library directory");
+    let updates = updates::Updates::open(&directory).expect("Acquire launcher lock");
     let library = Library::open(&directory).expect("Open the game library");
     let database_ms = started.elapsed().as_secs_f64() * 1000.0;
     let cli = std::env::current_exe()
@@ -386,6 +388,7 @@ fn main() {
     });
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(updates)
         .manage(Desktop {
             library: Mutex::new(library),
             directory,
@@ -453,6 +456,11 @@ fn main() {
             save_snapshot,
             save_restore_launch,
             play_stats,
+            updates::update_start,
+            updates::check_update,
+            updates::update_progress,
+            updates::install_update,
+            updates::release_page,
             library_ready
         ])
         .run(tauri::generate_context!())

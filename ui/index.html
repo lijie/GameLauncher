@@ -28,6 +28,7 @@
           <button id="show-archive" class="action" type="button" aria-pressed="false">已归档</button>
           <button id="sync-library" class="action" type="button">Drive 设置</button>
           <button id="online-cover-settings" class="action" type="button">在线封面设置</button>
+          <button id="about-updates" class="action" type="button">关于与更新</button>
           <button id="refresh-library" class="action" type="button">刷新</button>
           <div id="appearance-options" role="group" aria-labelledby="appearance-label">
             <span id="appearance-label">外观</span>
@@ -64,6 +65,19 @@
         </dl>
       </section>
     </main>
+    <button id="update-notice" type="button" aria-live="polite" hidden></button>
+    <dialog id="updates" aria-labelledby="update-heading">
+      <form method="dialog">
+        <h2 id="update-heading">游戏启动器</h2>
+        <label><input type="checkbox"> 自动检查并安装更新</label>
+        <output aria-live="polite"></output>
+        <div>
+          <button type="button" class="action" id="release-page">更新日志与下载</button>
+          <button type="button" class="action" id="check-update">检查更新</button>
+          <button class="action">关闭</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="sync-library-dialog" aria-labelledby="sync-library-heading">
       <h2 id="sync-library-heading">Google Drive 设置</h2>
       <form id="sync-library-form">

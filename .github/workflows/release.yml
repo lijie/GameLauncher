@@ -1,0 +1,46 @@
+name: Windows portable release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      LAUNCHER_UPDATE_PUBLIC_KEY: ${{ vars.LAUNCHER_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Validate release
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+(-rc\.\d+)?$') { throw 'Invalid tag' }
+          if (!$env:LAUNCHER_UPDATE_PUBLIC_KEY) { throw 'Missing verification key' }
+          ./scripts/sync_version.ps1 -Tag $env:GITHUB_REF_NAME
+      - name: Build and test
+        shell: pwsh
+        run: |
+          ./scripts/build_release.ps1
+          cargo test --locked --workspace
+      - name: Sign
+        shell: pwsh
+        env:
+          LAUNCHER_UPDATE_PRIVATE_KEY: ${{ secrets.LAUNCHER_UPDATE_PRIVATE_KEY }}
+        run: ./scripts/sign_release.ps1 -Version $env:GITHUB_REF_NAME.Substring(1)
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $flags = if ($tag.Contains('-rc.')) { @('--prerelease','--latest=false') } else { @('--latest') }
+          $zip = "target/packages/GameLauncher-$($tag.Substring(1))-windows-x64.zip"
+          gh release create $tag $zip "$zip.sig" target/packages/latest.json --verify-tag --generate-notes @flags

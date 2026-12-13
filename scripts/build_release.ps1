@@ -68,6 +68,7 @@ $binaries = Join-Path $targetDirectory "$target/release"
 $files = [ordered]@{
     'game-launcher.exe' = Join-Path $binaries 'game-launcher.exe'
     'game-launcher-desktop.exe' = Join-Path $binaries 'game-launcher-desktop.exe'
+    'game-launcher-updater.exe' = Join-Path $binaries 'game-launcher-updater.exe'
     'README.txt' = Join-Path $root 'docs/portable-release.txt'
 }
 

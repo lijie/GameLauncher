@@ -123,3 +123,7 @@ CLI 用 `list --search` 查找已有条目，用 `edit <ID> --exe <路径> --sav
 仅复测启动时，在命令末尾加 `-StartupOnly`。每轮验证首屏封面已解码，仅请求了首屏封面，并在 JSON 中记录数据库打开、窗口创建、游戏库读取、封面解码和绘制耗时。
 
 验收结果和选型见 [01 跑通 Windows 技术原型](.scratch/game-launcher/issues/01-validate-windows-prototype.md)。
+
+## 自动更新
+
+GitHub 发布版通过签名 ZIP 更新。首次配置、版本同步、发布流程、隔离测试和故障处理见[便携版自动更新](docs/portable-updates.md)。

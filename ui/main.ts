@@ -1,3 +1,4 @@
+import { startUpdates } from "./updates";
 import { mountAddGameButton } from "./add-game-button";
 import { mountAppearance } from "./appearance";
 import { mountLiquidControls } from "./liquid-controls";
@@ -1255,13 +1256,20 @@ form.addEventListener("submit", async event => {
 });
 
 async function start(): Promise<void> {
+  document.body.inert = true;
   await loadLibrary();
+  if (search.disabled) { document.body.inert = false; return; }
+  let initializing = true;
+  await startUpdates(() => initializing || launchFields.disabled || library.inert || !toolbarOptions.hidden);
+  document.body.inert = false;
   try {
     const settings = await invoke<DriveSettings>("drive_settings");
     if (!settings.confirmed) openDriveSettings(settings);
     else if (settings.root) await loadLibrary(await checkDrive());
   } catch (error) {
     console.warn("无法读取 Drive 设置", error);
+  } finally {
+    initializing = false;
   }
 }
 

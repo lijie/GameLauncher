@@ -185,6 +185,7 @@ fn save_source(backup: bool, local: bool) -> SaveSource {
 
 fn main() -> Result<()> {
     let directory = data_dir()?;
+    let _usage = game_launcher::update::usage(&directory)?;
     let command = Cli::parse().command;
     match command {
         Action::Add {

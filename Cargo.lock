@@ -1063,10 +1063,12 @@ name = "game-launcher"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.21.7",
  "clap",
  "getrandom 0.4.4",
  "image",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -1079,6 +1081,7 @@ dependencies = [
 name = "game-launcher-desktop"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "game-launcher",
  "reqwest",
  "serde",
@@ -1086,6 +1089,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
  "windows-sys 0.61.2",
 ]
 

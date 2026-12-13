@@ -568,3 +568,14 @@ main { padding-bottom: clamp(24px, 5vw, 64px); }
   dialog[open] { animation: none; }
   .cover-light, .action, .game-action, .liquid-primary, .game { transition: none; }
 }
+
+#updates form { display: grid; gap: 18px; }
+#updates form > div { display: flex; flex-wrap: wrap; gap: 8px; justify-content: end; }
+#updates input { width: auto; height: auto; }
+#updates output { min-height: 1.6em; font-size: 14px; }
+#update-notice {
+  position: fixed; right: 24px; bottom: 24px; z-index: 100;
+  max-width: calc(100% - 48px); padding: 12px 18px;
+  background: var(--panel); color: inherit; border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: 0 6px 24px var(--shadow); cursor: pointer;
+}
