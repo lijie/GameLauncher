@@ -4,18 +4,63 @@
 
 ## 首次配置
 
-在受信任的 Windows 机器上使用 PowerShell 7 生成一次 P-256 密钥。以下命令只将密钥保留在变量中。
+在受信任的 Windows x64 机器上准备 Git、Node.js、Rust MSVC、Visual Studio C++ 生成工具和 PowerShell 7。在仓库根目录执行以下命令。
 
 ```powershell
-$key = [Security.Cryptography.ECDsaCng]::new(256)
-$public = [Convert]::ToBase64String($key.Key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob))
-$private = [Convert]::ToBase64String($key.Key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob))
-$key.Dispose()
+.\scripts\setup_publish.ps1 -Import
 ```
 
-将私钥加密离线备份。用已登录且有仓库管理权限的 GitHub CLI 从仓库根目录配置公钥变量和私钥 Secret。
+脚本检查工具链，缺少 GitHub CLI 时通过 winget 安装，引导登录 github.com 并检查对 lijie/GameLauncher 的写权限。配置和发布脚本都会查找已安装的 gh.exe，无需重启 PowerShell。粘贴原来备份的 Base64 ECDSA P-256 CNG 私钥，输入不会回显。密钥通过 Windows DPAPI 加密保存在 `%LOCALAPPDATA%\GameLauncher\publish-key.dpapi`，仅供本机当前用户使用。核对输出公钥和上次使用的公钥。可预设环境变量 `LAUNCHER_UPDATE_PUBLIC_KEY` 强制匹配。
+
+直接运行 `.\scripts\setup_publish.ps1` 可复查配置。仅首次建立信任或明确接受旧客户端无法自动更新时才选 `-Generate`，需要输入 GENERATE。替换本机密钥还需输入 REPLACE。GitHub Secret 无法用于取回原私钥。请单独保留加密离线备份。
+
+## 跨机器备份和恢复
+
+在 Windows PowerShell 7.2 或更高版本的 pwsh 中，从仓库根目录运行。以下示例将文件写入当前用户主目录，也可指定移动硬盘路径。请使用密码管理器生成并单独保存至少 16 个字符的随机密码。密码和私钥都无需写入命令行。
 
 ```powershell
+.\scripts\backup_publish_key.ps1 -Output "$HOME\publish-key.backup"
+.\scripts\restore_publish_key.ps1 -InputFile "$HOME\publish-key.backup" -VerifyOnly
+```
+
+备份脚本要求输入两次密码，自动解密并比较原始私钥后才保存，拒绝覆盖已有文件。请把加密备份复制到另一台设备，另存一份可信的公钥用于核对。仅保存在本机无法防止磁盘损坏。遗失密码后，若原机器仍能读取密钥，可用新密码另做备份。
+
+在新机器上将备份放入用户主目录。先用 `-VerifyOnly` 核对完整公钥与原机一致，再执行以下命令。也可以事先设置 `$env:LAUNCHER_UPDATE_PUBLIC_KEY` 强制核对。
+
+```powershell
+.\scripts\restore_publish_key.ps1 -InputFile "$HOME\publish-key.backup"
+.\scripts\setup_publish.ps1
+```
+
+恢复时使用新机器当前用户的 DPAPI 重新加密。已有本地密钥时必须输入 REPLACE 才会覆盖。之后运行配置脚本登录 GitHub，沿用恢复的密钥。不要再次使用 `-Generate`。
+
+备份格式 GLK1 采用 PBKDF2-HMAC-SHA256（600,000 次迭代、16 字节随机盐）派生 AES-256-GCM 密钥，每份备份使用独立的 12 字节随机 nonce 和 16 字节认证标签。运行 `.\scripts\test_publish_key.ps1` 可用临时密钥测试恢复和错误处理。
+
+## 每次发布
+
+1. 修改根 Cargo.toml 的版本，例如 0.2.0-rc.1 或 0.2.0。运行 `./scripts/sync_version.ps1`，检查并一起提交两个 Cargo 清单、Cargo.lock 和 Tauri 配置。将提交推到 origin 分支，首次使用请确保默认分支已包含手动触发的工作流。
+2. 在仓库根目录选择一条命令运行。正式发布无需二次确认，脚本不会推送本地分支。只从审核过的提交和可信的本地发布脚本构建。
+
+```powershell
+.\scripts\publish.ps1 HEAD -DryRun
+.\scripts\publish.ps1 HEAD
+.\scripts\publish.ps1 a1b2c3d
+```
+
+脚本固定提交哈希，在临时 worktree 内同步版本、构建 Windows x64 ZIP 并运行工作区测试，测试通过后签名。当前工作区可以有未提交的修改。目标提交须包含构建和版本同步脚本。DryRun 跳过 GitHub 检查与发布，缺少本地密钥时用一次性测试密钥，输出到 `target/releases/dry-run/v<版本>/`，请勿分发。依赖安装仍可能联网。
+
+正式产物和 publish.log 保存在 `target/releases/v<版本>/`。正式版须高于 Latest，RC 标为预发布且不更新 Latest。脚本生成发布说明，先创建草稿，核对 ZIP、同名 .sig 和 latest.json 上传完毕后公开。中断后可重跑同一提交，重新构建并替换同一草稿的三份附件。不要让多台机器同时发布同一版本。已公开版本、指向其他提交的标签或不匹配的草稿会被拒绝。
+
+签名覆盖 UTF-8 编码的 `GameLauncher/windows-x64/<版本号>`、一个 LF 及完整 ZIP 字节。客户端按固定仓库和版本推导下载地址。发布后用已安装上个正式版的隔离账户检查启动、升级、重启和游戏库。
+
+## 手动 Actions 备用流程
+
+推送标签不再触发发布。在 Actions 中手动运行 Windows portable release，选择包含本工作流和脚本的可信分支，按所选提交的版本发布。仓库管理员可在可信机器上用同一密钥配置 Actions。以下命令不会打印私钥。
+
+```powershell
+. ./scripts/publish_common.ps1
+$private = Read-SigningKey
+$public = Get-PublicKey $private
 gh variable set LAUNCHER_UPDATE_PUBLIC_KEY --body $public --repo lijie/GameLauncher
 $private | gh secret set LAUNCHER_UPDATE_PRIVATE_KEY --repo lijie/GameLauncher
 Remove-Variable private
@@ -23,14 +68,9 @@ Remove-Variable private
 
 禁止将私钥写入仓库、构建产物或日志。限制 v* 标签的创建权限，仅从审核过的提交发布。已有客户端只信任原公钥，直接换密钥会导致它们无法更新。更新包签名不提供 Windows Authenticode 发布者身份。
 
-## 每次发布
-
-1. 修改根 Cargo.toml 的版本，例如 0.2.0-rc.1 或 0.2.0。运行 `./scripts/sync_version.ps1`，检查并一起提交两个 Cargo 清单、Cargo.lock 和 Tauri 配置。
-2. 完成本地测试。推送相同版本的 v 前缀标签会触发公开发布。仅在版本高于当前 Latest 时发布正式版。
-3. Actions 在 Windows 构建并测试，校验公私钥，生成带版本号的 ZIP、同名 .sig 和 latest.json。签名覆盖 UTF-8 编码的 `GameLauncher/windows-x64/<版本号>`、一个 LF 及完整 ZIP 字节。客户端按固定仓库和版本推导下载地址。RC 标记为预发布。
-4. 用已安装上个正式版的隔离账户检查启动、升级、重启和游戏库。首次正式发布前 Latest 可能返回 404。
-
 ## 本地复验
+
+运行 `.\scripts\test_publish.ps1` 测试 DPAPI、版本检查和模拟 GitHub 发布，测试不会连接 GitHub。
 
 在 Windows 上先运行 `npm run build`，再在独立 PowerShell 进程中运行 `pwsh -File scripts/test_update.ps1`。脚本使用一次性密钥和 target 下的独立游戏库，依次构建两个 Release，直接向更新器提供测试包。它不访问线上发布接口。不要分发测试产物。
 

@@ -28,6 +28,17 @@ cargo test --locked --workspace
 
 ZIP 默认输出到 `target/packages/`。可用 `-OutputDirectory` 指定其他目录。把 ZIP 复制到另一台 Windows 11 x64 电脑，完整解压后双击 `game-launcher-desktop.exe`。包内的 `README.txt` 包含运行时和存档接力的设置步骤。
 
+## 从本机发布到 GitHub
+
+使用 PowerShell 7。首次运行 `.\scripts\setup_publish.ps1`，导入原签名私钥并核对公钥。先将版本变更提交并推送，再执行发布命令。
+
+```powershell
+.\scripts\publish.ps1 HEAD -DryRun  # 本地构建、测试和签名
+.\scripts\publish.ps1 HEAD          # 直接公开发布，也可以把 HEAD 换成提交哈希
+```
+
+首次生成密钥后，请按[跨机器备份和恢复](docs/portable-updates.md#跨机器备份和恢复)保存加密副本。详见[密钥配置、重试和手动 Actions 备用流程](docs/portable-updates.md)。
+
 ## 使用
 
 ```powershell

@@ -3,3 +3,5 @@
 /node_modules/
 /ui/dist/
 /desktop/gen/
+*.dpapi
+*.backup

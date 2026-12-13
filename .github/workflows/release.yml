@@ -1,7 +1,6 @@
 name: Windows portable release
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -22,9 +21,12 @@ jobs:
       - name: Validate release
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_NAME -cnotmatch '^v\d+\.\d+\.\d+(-rc\.\d+)?$') { throw 'Invalid tag' }
           if (!$env:LAUNCHER_UPDATE_PUBLIC_KEY) { throw 'Missing verification key' }
-          ./scripts/sync_version.ps1 -Tag $env:GITHUB_REF_NAME
+          . ./scripts/publish_common.ps1
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if ($version -cnotmatch $versionPattern) { throw 'Invalid version' }
+          ./scripts/sync_version.ps1 -Tag "v$version"
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
       - name: Build and test
         shell: pwsh
         run: |
@@ -34,13 +36,12 @@ jobs:
         shell: pwsh
         env:
           LAUNCHER_UPDATE_PRIVATE_KEY: ${{ secrets.LAUNCHER_UPDATE_PRIVATE_KEY }}
-        run: ./scripts/sign_release.ps1 -Version $env:GITHUB_REF_NAME.Substring(1)
+        run: ./scripts/sign_release.ps1 -Version $env:RELEASE_VERSION
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          $flags = if ($tag.Contains('-rc.')) { @('--prerelease','--latest=false') } else { @('--latest') }
-          $zip = "target/packages/GameLauncher-$($tag.Substring(1))-windows-x64.zip"
-          gh release create $tag $zip "$zip.sig" target/packages/latest.json --verify-tag --generate-notes @flags
+          . ./scripts/publish_common.ps1
+          . ./scripts/github_release.ps1
+          Publish-Release "v$env:RELEASE_VERSION" $env:GITHUB_SHA (Resolve-Path target/packages).Path

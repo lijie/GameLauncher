@@ -1,0 +1,82 @@
+#Requires -Version 7.0
+$repository = 'lijie/GameLauncher'
+$keyPath = Join-Path $env:LOCALAPPDATA 'GameLauncher/publish-key.dpapi'
+$versionPattern = '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$'
+
+function Initialize-Toolchain($Root) {
+    if (!(Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
+        $env:CARGO_HOME = "$Root/.local/cargo"
+        $env:RUSTUP_HOME = "$Root/.local/rustup"
+        $env:Path = "$env:CARGO_HOME/bin;$env:Path"
+    }
+    foreach ($tool in 'git.exe','npm.cmd','node.exe','cargo.exe','rustc.exe') {
+        Get-Command $tool -ErrorAction Stop | Out-Null
+    }
+}
+
+function Find-GitHubCli {
+    if (Get-Command gh.exe -CommandType Application -ErrorAction SilentlyContinue) { return $true }
+    # An existing terminal does not inherit PATH changes made by the MSI.
+    $directories = @(
+        "$env:ProgramFiles\GitHub CLI"
+        "$env:LOCALAPPDATA\Microsoft\WinGet\Links"
+        [Environment]::GetEnvironmentVariable('Path','Machine') -split ';'
+        [Environment]::GetEnvironmentVariable('Path','User') -split ';'
+    )
+    foreach ($directory in $directories) {
+        if ($directory -and [IO.Path]::IsPathFullyQualified($directory) -and [IO.File]::Exists("$directory\gh.exe")) {
+            $env:Path += ";$directory"
+            return $true
+        }
+    }
+    return $false
+}
+
+function Initialize-GitHubCli([switch]$Install) {
+    if (!(Find-GitHubCli)) {
+        if (!$Install) { throw 'GitHub CLI not found. Run scripts/setup_publish.ps1 first.' }
+        winget.exe install --id GitHub.cli --exact --source winget
+        $code = $LASTEXITCODE
+        if (!(Find-GitHubCli)) { throw "Cannot locate gh.exe after winget (exit $code). Check the GitHub CLI installation." }
+    }
+    gh.exe --version | Out-Null
+    if ($LASTEXITCODE) { throw 'Found gh.exe but gh --version failed.' }
+}
+
+function Get-PublicKey($Private) {
+    $key = [Security.Cryptography.CngKey]::Import([Convert]::FromBase64String($Private), [Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob)
+    try {
+        if ($key.Algorithm.Algorithm -ne 'ECDSA_P256') { throw 'Expected ECDSA P-256' }
+        [Convert]::ToBase64String($key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob))
+    } finally { $key.Dispose() }
+}
+
+function New-SigningKey {
+    $key = [Security.Cryptography.ECDsaCng]::new(256)
+    try { [Convert]::ToBase64String($key.Key.Export([Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob)) }
+    finally { $key.Dispose() }
+}
+
+function Read-SigningKey($Path = $keyPath) {
+    $secure = Get-Content -Raw -LiteralPath $Path | ConvertTo-SecureString -ErrorAction Stop
+    [Net.NetworkCredential]::new('', $secure).Password
+}
+
+function Save-SigningKey($Private) {
+    $public = Get-PublicKey $Private
+    if ($env:LAUNCHER_UPDATE_PUBLIC_KEY -and $public -cne $env:LAUNCHER_UPDATE_PUBLIC_KEY) {
+        throw 'Key differs from LAUNCHER_UPDATE_PUBLIC_KEY'
+    }
+    $replace = Test-Path -LiteralPath $keyPath
+    if ($replace) {
+        if ((Read-Host 'Replacing the saved key may break client updates. Type REPLACE') -cne 'REPLACE') { throw 'Cancelled' }
+    }
+    $encrypted = ConvertTo-SecureString $Private -AsPlainText -Force | ConvertFrom-SecureString
+    [IO.Directory]::CreateDirectory((Split-Path $keyPath)) | Out-Null
+    $tmp = "$keyPath.$([guid]::NewGuid())"
+    try {
+        [IO.File]::WriteAllText($tmp, $encrypted)
+        if ((Read-SigningKey $tmp) -cne $Private) { throw 'Key storage verification failed' }
+        [IO.File]::Move($tmp,$keyPath,$replace)
+    } finally { [IO.File]::Delete($tmp) }
+}
