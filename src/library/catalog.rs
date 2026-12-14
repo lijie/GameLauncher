@@ -40,7 +40,7 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Ct,
@@ -50,7 +50,7 @@ pub enum Kind {
     Link,
 }
 
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
     pub name: String,
     pub kind: Kind,
@@ -75,6 +75,7 @@ pub struct FileRef {
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Feature {
     pub original: String,
     pub zh: String,
@@ -84,6 +85,7 @@ pub struct Feature {
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TextEntry {
     pub category: String,
     pub name: String,
@@ -93,6 +95,12 @@ pub struct TextEntry {
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VersionData {
+    #[serde(default)]
+    pub imported_metadata: Option<Metadata>,
+    #[serde(default)]
+    pub game_name: String,
+    #[serde(default)]
+    pub readme: Option<String>,
     pub release: String,
     pub game_version: String,
     pub channel: String,
@@ -132,7 +140,7 @@ impl Defaults {
 }
 
 impl Library {
-    fn cheat_entry(db: &Connection, game: Option<i64>) -> Result<Option<String>> {
+    pub(super) fn cheat_entry(db: &Connection, game: Option<i64>) -> Result<Option<String>> {
         let Some(game) = game else { return Ok(None) };
         Ok(Some(db.query_row(
             "SELECT entry_id FROM entry_revisions WHERE game_id = ?1
@@ -248,6 +256,17 @@ impl Library {
             "个人修改需要父版本"
         );
         let tx = self.0.transaction()?;
+        let version = Self::insert_version(&tx, resource, kind, data)?;
+        tx.commit()?;
+        Ok(version)
+    }
+
+    pub(super) fn insert_version(
+        tx: &Connection,
+        resource: &str,
+        kind: Kind,
+        data: &VersionData,
+    ) -> Result<String> {
         let raw: String = tx.query_row(
             "SELECT metadata FROM cheat_resources WHERE id = ?1",
             [resource],
@@ -267,7 +286,6 @@ impl Library {
             params![resource, serde_json::to_string(data)?],
             |row| row.get(0),
         )?;
-        tx.commit()?;
         Ok(version)
     }
 
