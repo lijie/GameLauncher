@@ -30,6 +30,12 @@ fn table_round_trip_is_offline_and_idempotent() -> Result<()> {
     Ok(())
 }
 
+fn assert_manifest_fields(expected: &serde_json::Value, exported: &serde_json::Value) {
+    for (k, value) in expected.as_object().unwrap() {
+        assert_eq!(&exported[k], value, "{k}");
+    }
+}
+
 #[test]
 fn manifest_preserves_distinct_metadata_for_shared_content() -> Result<()> {
     let dir = tempdir()?;
@@ -58,9 +64,7 @@ fn manifest_preserves_distinct_metadata_for_shared_content() -> Result<()> {
         assert_eq!(fs::read_to_string(out.join("README.md"))?, "说明正文");
         let exported: serde_json::Value =
             serde_json::from_slice(&fs::read(out.join("manifest.json"))?)?;
-        for (k, value) in m.as_object().unwrap() {
-            assert_eq!(&exported[k], value);
-        }
+        assert_manifest_fields(&m, &exported);
     }
     assert_eq!(keys[0], keys[1]);
     assert_eq!(db.cheat_resources()?.len(), 2);
@@ -108,7 +112,17 @@ fn raw_inputs_support_entry_selection_text_and_link_completion() -> Result<()> {
     fs::write(tree.join("a.exe"), "inert")?;
     fs::write(tree.join("b.exe"), "inert")?;
     fs::write(tree.join("deps/配置.ini"), "中文")?;
-    fs::write(tree.join("run.log"), "private")?;
+    for private in [
+        "run.log",
+        "run.log.1",
+        ".env.local",
+        "credentials.ini",
+        "cache/data",
+        "machine.json",
+    ] {
+        fs::create_dir_all(tree.join(private).parent().unwrap())?;
+        fs::write(tree.join(private), "private")?;
+    }
     assert!(validate_package(&tree, None).is_err());
     let id = db.import_package(&validate_package(&tree, Some("b.exe"))?)?;
     let v = db.cheat_versions(&id)?.remove(0);
@@ -135,6 +149,11 @@ fn raw_inputs_support_entry_selection_text_and_link_completion() -> Result<()> {
         assert_eq!(db.import_package(&p)?, id);
     }
     assert_eq!(db.cheat_versions(&id)?.len(), 1);
+    let completed = dir.path().join("completed");
+    db.export_package(&id, Some(&db.cheat_versions(&id)?[0].id), &completed)?;
+    let restored = validate_package(&completed, None)?;
+    assert_eq!(restored.metadata().source_url, "https://example.org");
+    assert_eq!(db.import_package(&restored)?, id);
     assert_eq!(
         db.cheat_resources()?.last().unwrap().metadata.source_url,
         "https://example.org"
@@ -237,9 +256,7 @@ fn link_and_structured_text_are_portable_without_local_ids() -> Result<()> {
         db.export_package(&id, version, &out)?;
         let exported: serde_json::Value =
             serde_json::from_slice(&fs::read(out.join("manifest.json"))?)?;
-        for (k, value) in m.as_object().unwrap() {
-            assert_eq!(&exported[k], value);
-        }
+        assert_manifest_fields(&m, &exported);
         assert!(exported.get("resourceId").is_none() && exported.get("gameId").is_none());
         assert_eq!(db.import_package(&validate_package(&out, None)?)?, id);
         assert!(db.export_package(&id, version, &out).is_err());
@@ -262,5 +279,61 @@ fn oversized_zip_is_rejected_even_with_consistent_size_headers() -> Result<()> {
     }
     fs::write(&path, bytes)?;
     assert!(validate_package(&path, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn text_that_cannot_fit_a_portable_manifest_is_rejected_before_publication() -> Result<()> {
+    let root = tempdir()?;
+    let path = root.path().join("large.txt");
+    fs::write(&path, vec![b'a'; 4 * 1024 * 1024])?;
+    assert!(validate_package(&path, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn explicit_game_and_resource_ids_append_without_retargeting_or_changing_defaults() -> Result<()> {
+    use game_launcher::{Installation, catalog::Scope};
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut db = Library::open(root)?;
+    let mut add = || {
+        db.add(
+            "同名".into(),
+            Installation {
+                executable: std::env::current_exe()?,
+                args: vec![],
+                working_directory: None,
+                save_directory: None,
+            },
+            None,
+        )
+    };
+    let first = add()?.id;
+    let other = add()?.id;
+    let path = root.join("manifest.json");
+    let mut m = serde_json::json!({"schemaVersion":1,"gameId":first,"name":"示例","type":"ct","entry":"a.ct","files":["a.ct"]});
+    fs::write(root.join("a.ct"), b"original")?;
+    fs::write(&path, m.to_string())?;
+    let id = db.import_package(&validate_package(&path, None)?)?;
+    let original = db.cheat_versions(&id)?.remove(0).id;
+    db.set_cheat_default(first, Scope::Shared, Some(&original))?;
+    m["resourceId"] = id.clone().into();
+    fs::write(root.join("a.ct"), b"second")?;
+    for game in [first, first, other] {
+        m["gameId"] = game.into();
+        fs::write(&path, m.to_string())?;
+        let result = db.import_package(&validate_package(&path, None)?);
+        assert_eq!(result.is_ok(), game == first);
+    }
+    let versions = db.cheat_versions(&id)?;
+    assert_eq!(versions.len(), 2);
+    assert_eq!(db.cheat_defaults(first)?.shared, Some(original));
+    let out = root.join("transfer");
+    db.export_package(&id, Some(&versions[1].id), &out)?;
+    let mut fresh = Library::open(&root.join("offline"))?;
+    let imported = fresh.import_package(&validate_package(&out, None)?)?;
+    assert!(fresh.cheat_resources()?[0].entry_id.is_none());
+    assert_eq!(fresh.cheat_versions(&imported)?[0].data, versions[1].data);
     Ok(())
 }

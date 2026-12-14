@@ -82,7 +82,23 @@ struct Manifest {
     compatibility: Option<String>,
 }
 
+const MANIFEST_LIMIT: usize = 4 * 1024 * 1024;
+
+fn entry_kind(path: &str) -> Option<Kind> {
+    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "exe" => Some(Kind::Trainer),
+        "ct" => Some(Kind::Ct),
+        _ => None,
+    }
+}
+
 impl Manifest {
+    fn portable_bytes(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        ensure!(bytes.len() <= MANIFEST_LIMIT, "清单超限");
+        Ok(bytes)
+    }
+
     fn validate(&self) -> Result<()> {
         check_files(self.files.iter().map(String::as_str))?;
         ensure!(
@@ -92,10 +108,10 @@ impl Manifest {
         match self.kind {
             Kind::Ct | Kind::Trainer => {
                 let entry = self.entry.as_ref().context("缺少入口")?;
-                let ext = if self.kind == Kind::Ct { ".ct" } else { ".exe" };
+
                 ensure!(
                     self.files.contains(entry)
-                        && entry.to_lowercase().ends_with(ext)
+                        && entry_kind(entry) == Some(self.kind)
                         && self.entries.is_empty(),
                     "入口与类型或文件清单不符"
                 );
@@ -123,9 +139,7 @@ impl Manifest {
 
 fn infer(name: &str, mut files: Vec<String>, entry: Option<&str>) -> Result<Manifest> {
     files.sort();
-    let mut candidates = files
-        .iter()
-        .filter(|p| p.to_lowercase().ends_with(".exe") || p.to_lowercase().ends_with(".ct"));
+    let mut candidates = files.iter().filter(|p| entry_kind(p).is_some());
     let chosen = if let Some(entry) = entry {
         Some(entry.to_owned())
     } else {
@@ -134,8 +148,7 @@ fn infer(name: &str, mut files: Vec<String>, entry: Option<&str>) -> Result<Mani
         first
     };
     let kind = match chosen.as_deref() {
-        Some(p) if p.to_lowercase().ends_with(".exe") => Kind::Trainer,
-        Some(_) => Kind::Ct,
+        Some(p) => entry_kind(p).context("不支持的入口")?,
         None if files.len() == 1 && files[0].to_lowercase().ends_with(".txt") => Kind::Text,
         _ => anyhow::bail!("缺少入口"),
     };
@@ -178,7 +191,7 @@ pub fn validate_package(path: &Path, entry: Option<&str>) -> Result<Package> {
             .map(String::from_utf8)
             .transpose()?;
         if let Some(raw) = contents.remove("manifest.json") {
-            ensure!(raw.len() <= 4 * 1024 * 1024, "清单超限");
+            ensure!(raw.len() <= MANIFEST_LIMIT, "清单超限");
             let m: Manifest = serde_json::from_slice(&raw)?;
             ensure!(m.files.len() == contents.len(), "压缩包与清单不符");
             return build(m, readme, contents);
@@ -199,7 +212,7 @@ pub fn validate_package(path: &Path, entry: Option<&str>) -> Result<Package> {
         name.eq_ignore_ascii_case("manifest.json")
     };
     let m = if explicit {
-        serde_json::from_slice::<Manifest>(&read_disk(&manifest, &mut (4 * 1024 * 1024))?)?
+        serde_json::from_slice::<Manifest>(&read_disk(&manifest, &mut (MANIFEST_LIMIT as u64))?)?
     } else if directory {
         infer(name, input::list(root)?, entry)?
     } else {
@@ -230,6 +243,7 @@ fn inferred_text(
     contents: BTreeMap<String, Vec<u8>>,
 ) -> Result<Package> {
     if m.kind == Kind::Text {
+        ensure!(contents[&m.files[0]].len() < MANIFEST_LIMIT, "文本超限");
         m.entries.push(TextEntry {
             category: String::new(),
             name: m.name.clone(),
@@ -257,6 +271,8 @@ fn build(
     if m.original_name.is_empty() {
         m.original_name = m.entry.clone().unwrap_or_default();
     }
+    m.compatibility = Some("unverified".into());
+    m.portable_bytes()?;
     let mut objects = BTreeMap::new();
     let mut files = vec![];
     for file in m.files {
@@ -298,12 +314,30 @@ fn build(
         resource_id: m.resource_id,
     };
     // Appending must not replace the resource's author or rename earlier releases.
-    if package.resource_id.is_some()
-        || (package.metadata.kind == Kind::Link && package.data != VersionData::default())
-    {
+    if package.metadata.kind != Kind::Link || package.data != VersionData::default() {
         package.data.imported_metadata = Some(package.metadata.clone());
     }
     Ok(package)
+}
+
+impl Metadata {
+    fn fill_missing(&mut self, fallback: &Self) {
+        for (field, value) in [
+            (&mut self.source_url, &fallback.source_url),
+            (&mut self.author, &fallback.author),
+            (&mut self.author_url, &fallback.author_url),
+            (&mut self.notes, &fallback.notes),
+        ] {
+            if field.is_empty() {
+                field.clone_from(value);
+            }
+        }
+        for tag in &fallback.tags {
+            if !self.tags.contains(tag) {
+                self.tags.push(tag.clone());
+            }
+        }
+    }
 }
 
 impl Library {
@@ -313,7 +347,7 @@ impl Library {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let entry = Self::cheat_entry(&tx, package.game_id)?;
         let metadata = serde_json::to_string(&package.metadata)?;
-        let data = serde_json::to_string(&package.data)?;
+        let mut version = std::borrow::Cow::Borrowed(&package.data);
         let source_only =
             package.metadata.kind == Kind::Link && package.data == VersionData::default();
         let id = if let Some(id) = &package.resource_id {
@@ -328,26 +362,19 @@ impl Library {
                 old.kind == package.metadata.kind || old.kind == Kind::Link,
                 "资源类型不符"
             );
+            if version.imported_metadata.is_some() {
+                version
+                    .to_mut()
+                    .imported_metadata
+                    .as_mut()
+                    .unwrap()
+                    .fill_missing(&old);
+            }
             if old.kind == Kind::Link && package.metadata.kind != Kind::Link {
-                let mut merged: Metadata = serde_json::from_str(&metadata)?;
-                merged.name = old.name;
-                if !old.source_url.is_empty() {
-                    merged.source_url = old.source_url;
-                }
-                if !old.author.is_empty() {
-                    merged.author = old.author;
-                }
-                if !old.author_url.is_empty() {
-                    merged.author_url = old.author_url;
-                }
-                if !old.notes.is_empty() {
-                    merged.notes = old.notes;
-                }
-                for tag in old.tags {
-                    if !merged.tags.contains(&tag) {
-                        merged.tags.push(tag)
-                    }
-                }
+                let mut merged = old;
+                merged.kind = package.metadata.kind;
+                merged.original_name = package.metadata.original_name.clone();
+                merged.fill_missing(&package.metadata);
                 tx.execute(
                     "UPDATE cheat_resources SET metadata=?2 WHERE id=?1",
                     params![id, serde_json::to_string(&merged)?],
@@ -355,9 +382,11 @@ impl Library {
             }
             id.clone()
         } else {
+            // Version snapshots include the original metadata, even for explicit appends.
+            let data = serde_json::to_string(version.as_ref())?;
             let existing: Option<String> = tx.query_row(
                 "SELECT r.id FROM cheat_resources r LEFT JOIN cheat_versions v ON r.id=v.resource_id
-                 WHERE r.entry_id IS ?1 AND r.metadata=?2 AND (v.data=?3 OR (v.id IS NULL AND ?4))",
+                 WHERE r.entry_id IS ?1 AND (v.data=?3 OR (v.id IS NULL AND ?4 AND r.metadata=?2))",
                 params![entry,metadata,data,source_only], |r| r.get(0)).optional()?;
             if let Some(id) = existing {
                 return Ok(id);
@@ -374,12 +403,13 @@ impl Library {
                 params![key, bytes],
             )?;
         }
+        let data = serde_json::to_string(version.as_ref())?;
         if !source_only
             && !tx
                 .prepare("SELECT 1 FROM cheat_versions WHERE resource_id=?1 AND data=?2")?
                 .exists(params![id, data])?
         {
-            Self::insert_version(&tx, &id, package.metadata.kind, &package.data)?;
+            Self::insert_version(&tx, &id, package.metadata.kind, &version)?;
         }
         tx.commit()?;
         Ok(id)
@@ -455,7 +485,7 @@ impl Library {
         }
         m.validate()?;
         fs::File::create_new(stage.path().join("manifest.json"))?
-            .write_all(&serde_json::to_vec_pretty(&m)?)?;
+            .write_all(&m.portable_bytes()?)?;
         fs::rename(stage.path(), out)?;
         Ok(())
     }

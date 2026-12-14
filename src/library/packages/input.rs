@@ -126,16 +126,23 @@ pub(super) fn list(root: &Path) -> Result<Vec<String>> {
 
 pub(super) fn private_path(path: &str) -> bool {
     path.to_lowercase().split('/').any(|p| {
+        let stem = p.split('.').next().unwrap_or_default();
         matches!(
-            p,
+            stem,
             "logs"
+                | "log"
                 | "cache"
+                | "caches"
+                | "credential"
                 | "credentials"
-                | "credentials.json"
-                | ".env"
-                | "machine.ini"
-                | "localsettings.json"
-        ) || p.ends_with(".log")
+                | "secrets"
+                | "machine"
+                | "localsettings"
+                | "machinesettings"
+        ) || matches!(p, ".env" | ".cache" | ".git" | ".ssh")
+            || p.starts_with(".env.")
+            || p.ends_with(".log")
+            || p.contains(".log.")
     })
 }
 
