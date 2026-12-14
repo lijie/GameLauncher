@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { libraryView } from "../ui/cheat-library.ts";
+import { latestEdit, libraryView } from "../ui/cheat-library.ts";
 
 const games = ["甲", "乙"].map((title, id) => ({ title, id, entry_id: title, defaults: {} }));
 const item = (id, entry_id, author) => ({
@@ -44,4 +44,12 @@ test("local override determines the displayed download and verification filters"
   assert.equal(libraryView(fixture, "待验证").groups.length, 0);
   game.defaults.local = null;
   assert.equal(libraryView(fixture, "待验证").groups.length, 1);
+});
+
+test("a saved edit stays visible when the default is its parent", () => {
+  const v = (id, parent_id = null) => ({ id, data: { parent_id } });
+  const resource = { versions: [v("a"), v("b"), v("a1", "a"), v("a2", "a1"), v("b1", "b")] };
+  assert.equal(latestEdit(resource, resource.versions[0]).id, "a2");
+  assert.equal(latestEdit(resource, resource.versions[1]).id, "b1");
+  assert.equal(latestEdit({ versions: [v("x")] }, v("x")).id, "x");
 });

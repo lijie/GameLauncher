@@ -166,17 +166,18 @@ pub(super) fn private_path(path: &str) -> bool {
 pub(super) fn archive(path: &Path) -> Result<std::collections::BTreeMap<String, Vec<u8>>> {
     let file = open_original(path)?;
     ensure!(file.metadata()?.len() <= LIMIT, "压缩包超限");
-    let mut zip = zip::ZipArchive::new(file)?;
+    const CORRUPT: &str = "ZIP 压缩包已损坏或不是有效的 ZIP 文件";
+    let mut zip = zip::ZipArchive::new(file).context(CORRUPT)?;
     ensure!(
         zip.len() <= MAX_FILES && !zip.has_duplicate_names() && !zip.has_overlapping_entries()?,
         "压缩包条目异常"
     );
-    zip.validate_header_consistency()?;
+    zip.validate_header_consistency().context(CORRUPT)?;
     let mut remaining = LIMIT;
     let mut contents = std::collections::BTreeMap::new();
     let mut names = BTreeSet::new();
     for i in 0..zip.len() {
-        let item = zip.by_index(i)?;
+        let item = zip.by_index(i).context(CORRUPT)?;
         ensure!(
             !item.is_symlink() && item.external_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
             "不接受链接"
@@ -193,7 +194,9 @@ pub(super) fn archive(path: &Path) -> Result<std::collections::BTreeMap<String, 
         ensure!(size <= remaining, "解压超限");
         remaining -= size;
         let mut bytes = Vec::new();
-        item.take(size + 1).read_to_end(&mut bytes)?;
+        item.take(size + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("ZIP 压缩包已损坏：无法解压 {name}"))?;
         ensure!(bytes.len() as u64 == size, "解压长度异常");
         contents.insert(name, bytes);
     }

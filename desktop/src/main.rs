@@ -161,6 +161,8 @@ enum PathKind {
     LegacySaveDirectory,
     SaveDirectory,
     Cover,
+    CheatFile,
+    CheatFolder,
 }
 
 #[tauri::command]
@@ -185,6 +187,14 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
                 .set_title("选择游戏封面")
                 .add_filter("JPEG 或 PNG 封面", &["jpg", "jpeg", "png"])
                 .blocking_pick_file(),
+            PathKind::CheatFile => dialog
+                .set_title("选择金手指文件")
+                .add_filter(
+                    "CT、Trainer、ZIP、文本、清单或网址",
+                    &["ct", "exe", "zip", "txt", "json", "url"],
+                )
+                .blocking_pick_file(),
+            PathKind::CheatFolder => dialog.set_title("选择金手指目录").blocking_pick_folder(),
         };
         selected
             .map(|path| path.into_path().map_err(|error| error.to_string()))
@@ -464,6 +474,8 @@ fn main() {
             cheats::cheat_catalog,
             cheats::change_cheat,
             cheats::inspect_cheat,
+            cheats::preview_cheat,
+            cheats::import_cheat,
             add_game,
             game_details,
             edit_game,

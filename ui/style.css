@@ -634,6 +634,41 @@ main { padding-bottom: clamp(24px, 5vw, 64px); }
 .cheat-resource summary { cursor: pointer; color: var(--highlight); }
 .cheat-resource strong, .cheat-group b { color: var(--highlight); }
 .cheat-resource p { white-space: pre-wrap; }
+.cheat-import, .cheat-editor, .cheat-fields { display: grid; gap: 10px; min-width: 0; }
+.cheat-fields { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.cheat-fields > .cheat-editor, .cheat-fields > .cheat-field:has(textarea) { grid-column: 1 / -1; }
+.cheat-field { display: grid; gap: 4px; min-width: 0; }
+.cheat-drop {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 2px dashed var(--border);
+  border-radius: 16px;
+}
+.cheat-drop.hover { border-color: var(--highlight); background: var(--control); }
+.cheat-entry {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.cheat-tree { margin: 4px 0; padding-left: 18px; font-size: .85rem; max-height: 220px; overflow: auto; }
+.cheat-duplicates { display: grid; gap: 6px; padding: 10px; border-radius: 12px; background: var(--control); }
+#cheats-content pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-family: ui-monospace, Consolas, monospace; }
+#cheats-content textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  background: var(--field);
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px;
+  font-family: ui-monospace, Consolas, monospace;
+}
 @media (max-width: 620px) {
   #selected-game { grid-template-columns: minmax(0, 1fr); }
   .selected-actions { flex-wrap: wrap; }

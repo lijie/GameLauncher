@@ -1,10 +1,11 @@
 use super::Desktop;
 use game_launcher::{
     Library,
-    catalog::{Defaults, Metadata, Scope, Version},
-    packages,
+    catalog::{Defaults, Kind, Metadata, Scope, TextEntry, Version},
+    packages::{self, Duplicate, EntryRequired, Package, Revision},
 };
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use tauri::State;
 
 #[derive(Serialize)]
@@ -51,6 +52,121 @@ pub(super) enum Change {
         name: String,
         url: String,
     },
+    NewText {
+        game: Option<i64>,
+        name: String,
+        entries: Vec<TextEntry>,
+    },
+    /// Saved as a personal version of `parent`.
+    EditText {
+        resource: String,
+        parent: String,
+        entries: Vec<TextEntry>,
+    },
+}
+
+/// One dropped or pasted input. Files are only read, never opened or run.
+#[derive(Deserialize)]
+pub(super) struct Source {
+    path: Option<PathBuf>,
+    url: Option<String>,
+    entry: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum Preview {
+    ChooseEntry {
+        candidates: Vec<String>,
+        files: Vec<String>,
+    },
+    Ready {
+        fingerprint: String,
+        kind: Kind,
+        entry: Option<String>,
+        files: Vec<(String, usize)>,
+        readme: Option<String>,
+        features: usize,
+        revision: Revision,
+        game: Option<i64>,
+        resource: Option<String>,
+        duplicates: Vec<Duplicate>,
+    },
+}
+
+#[derive(Deserialize)]
+pub(super) struct Import {
+    source: Source,
+    fingerprint: String,
+    revision: Revision,
+    game: Option<i64>,
+    resource: Option<String>,
+}
+
+enum Loaded {
+    Package(Box<Package>),
+    ChooseEntry(EntryRequired),
+}
+
+fn load(source: &Source) -> anyhow::Result<Loaded> {
+    let result = match (&source.path, &source.url) {
+        (Some(path), None) => packages::validate_package(path, source.entry.as_deref()),
+        (None, Some(url)) => packages::validate_link(source_url(url)?),
+        _ => anyhow::bail!("请选择一个文件、目录或链接"),
+    };
+    match result {
+        Ok(package) => Ok(Loaded::Package(Box::new(package))),
+        Err(error) => match error.downcast::<EntryRequired>() {
+            Ok(required) => Ok(Loaded::ChooseEntry(required)),
+            Err(error) => Err(error),
+        },
+    }
+}
+
+fn preview(library: &Library, loaded: Loaded) -> anyhow::Result<Preview> {
+    let package = match loaded {
+        Loaded::Package(package) => package,
+        Loaded::ChooseEntry(EntryRequired { candidates, files }) => {
+            return Ok(Preview::ChooseEntry { candidates, files });
+        }
+    };
+    let (game, resource) = package.target();
+    let version = package.version();
+    Ok(Preview::Ready {
+        fingerprint: package.fingerprint(),
+        kind: package.metadata().kind,
+        entry: version.entry_path.clone(),
+        files: package
+            .file_sizes()
+            .into_iter()
+            .map(|(path, size)| (path.to_owned(), size))
+            .collect(),
+        readme: version.readme.clone(),
+        features: version.features.len(),
+        revision: Revision::from(package.as_ref()),
+        game,
+        resource: resource.map(Into::into),
+        duplicates: library.package_duplicates(&package)?,
+    })
+}
+
+#[cfg(test)]
+fn import(library: &mut Library, request: Import) -> anyhow::Result<String> {
+    let loaded = load(&request.source)?;
+    import_loaded(library, loaded, request)
+}
+
+fn import_loaded(library: &mut Library, loaded: Loaded, request: Import) -> anyhow::Result<String> {
+    let Loaded::Package(mut package) = loaded else {
+        anyhow::bail!("请选择入口");
+    };
+    anyhow::ensure!(
+        package.fingerprint() == request.fingerprint,
+        "内容在预览后发生变化，请重新预览"
+    );
+    package.revise(request.revision)?;
+    package.retarget(request.game, request.resource);
+    library.import_package(&package)
 }
 
 fn catalog(library: &Library) -> anyhow::Result<Catalog> {
@@ -107,6 +223,22 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
             library.create_cheat(&metadata, game)?;
             Ok(())
         }
+        Change::EditText {
+            resource,
+            parent,
+            entries,
+        } => library
+            .edit_text_version(&resource, &parent, &entries)
+            .map(drop),
+        Change::NewText {
+            game,
+            name,
+            entries,
+        } => {
+            let mut package = packages::validate_text(&name, entries)?;
+            package.retarget(game, None);
+            library.import_package(&package).map(drop)
+        }
     }
 }
 
@@ -136,6 +268,36 @@ pub(super) async fn inspect_cheat(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn preview_cheat(
+    state: State<'_, Desktop>,
+    source: Source,
+) -> Result<Preview, String> {
+    let loaded = tauri::async_runtime::spawn_blocking(move || load(&source))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))?;
+    let library = state.library.lock().map_err(|e| e.to_string())?;
+    preview(&library, loaded).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub(super) async fn import_cheat(
+    state: State<'_, Desktop>,
+    request: Import,
+) -> Result<String, String> {
+    // Read and hash outside the lock; import re-reads and checks the fingerprint.
+    let request = tauri::async_runtime::spawn_blocking(move || {
+        load(&request.source).map(|loaded| (loaded, request))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
+    let (loaded, request) = request;
+    let mut library = state.library.lock().map_err(|e| e.to_string())?;
+    import_loaded(&mut library, loaded, request).map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(test)]
@@ -264,6 +426,100 @@ mod tests {
         version.data.files[0].object_id = "missing".into();
         let broken = db.append_cheat_version(&resource, Kind::Ct, &version.data)?;
         assert!(db.inspect_originals(&resource, &broken).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_or_stale_previews_leave_the_library_unchanged() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let tree = dir.path().join("工具");
+        std::fs::create_dir(&tree)?;
+        std::fs::write(tree.join("a.exe"), "inert")?;
+        std::fs::write(tree.join("b.CT"), "inert")?;
+        let mut source = Source {
+            path: Some(tree.clone()),
+            url: None,
+            entry: None,
+        };
+        let Preview::ChooseEntry { candidates, .. } = preview(&db, load(&source)?)? else {
+            panic!("expected entry choice");
+        };
+        assert_eq!(candidates, ["a.exe", "b.CT"]);
+        source.entry = Some("b.CT".into());
+        let Preview::Ready {
+            fingerprint,
+            revision,
+            duplicates,
+            ..
+        } = preview(&db, load(&source)?)?
+        else {
+            panic!("expected preview");
+        };
+        assert!(duplicates.is_empty());
+        assert!(catalog(&db)?.resources.is_empty());
+        std::fs::write(tree.join("b.CT"), "changed")?;
+        let request = |fingerprint: &str| Import {
+            source: Source {
+                path: Some(tree.clone()),
+                url: None,
+                entry: Some("b.CT".into()),
+            },
+            fingerprint: fingerprint.into(),
+            revision: Revision {
+                name: "修订".into(),
+                ..revision.clone()
+            },
+            game: None,
+            resource: None,
+        };
+        let stale = import(&mut db, request(&fingerprint)).unwrap_err();
+        assert!(format!("{stale:#}").contains("重新预览"));
+        assert!(catalog(&db)?.resources.is_empty());
+        let Preview::Ready { fingerprint, .. } = preview(&db, load(&source)?)? else {
+            panic!("expected preview");
+        };
+        let id = import(&mut db, request(&fingerprint))?;
+        let resource = catalog(&db)?.resources.remove(0);
+        assert_eq!((resource.id, resource.metadata.name), (id, "修订".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn text_cheats_are_created_and_edited_without_touching_the_parent() -> anyhow::Result<()> {
+        use game_launcher::catalog::TextEntry;
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let entries = vec![TextEntry {
+            category: "金钱".into(),
+            name: "加钱".into(),
+            content: "give gold 1000\n二行".into(),
+            usage: "按 ~ 打开控制台".into(),
+        }];
+        apply(
+            &mut db,
+            Change::NewText {
+                game: None,
+                name: "秘籍".into(),
+                entries: entries.clone(),
+            },
+        )?;
+        let item = catalog(&db)?.resources.remove(0);
+        let parent = item.versions[0].id.clone();
+        let mut edited = entries.clone();
+        edited[0].content.push_str("\n三行");
+        apply(
+            &mut db,
+            Change::EditText {
+                resource: item.id.clone(),
+                parent: parent.clone(),
+                entries: edited.clone(),
+            },
+        )?;
+        let versions = catalog(&db)?.resources.remove(0).versions;
+        assert_eq!(versions[0].data.text_entries, entries);
+        assert_eq!(versions[1].data.text_entries, edited);
+        assert_eq!(versions[1].data.parent_id, Some(parent));
         Ok(())
     }
 }

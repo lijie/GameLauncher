@@ -36,6 +36,20 @@ export interface Item {
   versions: Version[];
 }
 export interface Catalog { games: Entry[]; resources: Item[] }
+export const kinds = { ct: "CT", text: "文本秘籍", trainer: "Trainer", link: "仅链接" };
+export const label = (game: Entry) => game.title + " #" + game.id + (game.archived ? " · 已归档" : "");
+
+/** The newest personal edit derived from `base`, so a saved edit stays visible under a default. */
+export function latestEdit(item: Item, base: Version) {
+  let latest = base;
+  for (const version of item.versions) {
+    let parent = version.data.parent_id;
+    while (parent && parent !== base.id) parent = item.versions.find(v => v.id === parent)?.data.parent_id ?? null;
+    if (parent === base.id) latest = version;
+  }
+  return latest;
+}
+
 export const filters = ["全部", "未收录", "待验证", "可能失效", "待下载", "未关联", "待整理"];
 
 export function downloaded({ data }: Version) {

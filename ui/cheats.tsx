@@ -1,16 +1,18 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { defaultVersion, downloaded, filters, libraryView, type Catalog, type Entry, type Item, type Version } from "./cheat-library";
+import { defaultVersion, downloaded, filters, kinds, label, latestEdit, libraryView, type Catalog, type Entry, type Item, type Version } from "./cheat-library";
+import type { TextEntry } from "./cheat-import";
+import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
 
-const kinds = { ct: "CT", text: "文本秘籍", trainer: "Trainer", link: "仅链接" };
-const label = (game: Entry) => game.title + " #" + game.id + (game.archived ? " · 已归档" : "");
 const release = (version: Version) => version.data.release || "未标版本 " + version.id.slice(0, 8);
 
 type Change =
   | { kind: "default"; game: number; scope: "local" | "shared"; version: string | null }
   | { kind: "associate"; resource: string; game: number | null }
   | { kind: "source"; resource: string; url: string }
-  | { kind: "add"; game: number | null; name: string; url: string };
+  | { kind: "add"; game: number | null; name: string; url: string }
+  | { kind: "new_text"; game: number | null; name: string; entries: TextEntry[] }
+  | { kind: "edit_text"; resource: string; parent: string; entries: TextEntry[] };
 type Save = (change: Change) => Promise<boolean>;
 
 function LinkForm({ item, game, save }: { item?: Item; game?: Entry; save: Save }) {
@@ -42,7 +44,7 @@ function History({ item, game, save }: { item: Item; game?: Entry; save: Save })
         <p>{[d.game_name, d.channel, d.game_version, d.imported_metadata?.author,
           d.imported_metadata?.source_url, d.instructions].filter(Boolean).join(" · ")}</p>
         {d.features.map((feature, i) => <p key={i}>{Object.values(feature).filter(Boolean).join(" · ")}</p>)}
-        {d.entries.map((entry, i) => <p key={i}>{Object.values(entry).filter(Boolean).join(" · ")}</p>)}
+        {d.entries.length > 0 && <TextEntries entries={d.entries} />}
         {game && <div className="cheat-row">
           {(["shared", "local"] as const).map(scope => {
             const selected = game.defaults[scope] === v.id;
@@ -89,6 +91,9 @@ function Resource({ item, game, games, save }: { item: Item; game?: Entry; games
   const current = chosen ?? versions.at(-1);
   const [target, setTarget] = useState("");
   const [editing, setEditing] = useState(false);
+  const [editingText, setEditingText] = useState(false);
+  const shown = m.kind === "text" && current ? latestEdit(item, current) : undefined;
+  const text = shown && shown.data.entries.length > 0 ? shown : undefined;
   return <article className="cheat-resource">
     <div className="cheat-row">
       <h3>{chosen && <strong>★ 默认 · </strong>}{m.name}</h3>
@@ -98,6 +103,18 @@ function Resource({ item, game, games, save }: { item: Item; game?: Entry; games
     </div>
     <Availability key={current?.id} item={item} version={current} />
     {m.notes && <p>{m.notes}</p>}
+    {text && !editingText && <details>
+      <summary>查看或复制秘籍（{text.data.entries.length} 条 · {release(text)}{text !== current && " · 基于默认版本的个人修改"}）</summary>
+      <TextEntries entries={text.data.entries} />
+      <button className="action" onClick={() => setEditingText(true)}>编辑秘籍</button>
+    </details>}
+    {text && editingText && <TextCheatForm title={"编辑秘籍 · " + m.name} renameable={false}
+      initial={{ name: m.name, entries: text.data.entries }} cancel={() => setEditingText(false)}
+      save={async (_, entries) => {
+        const saved = await save({ kind: "edit_text", resource: item.id, parent: text.id, entries });
+        if (saved) setEditingText(false);
+        return saved;
+      }} />}
     {versions.length > 0 && <History item={item} game={game} save={save} />}
     <details onToggle={event => setEditing(event.currentTarget.open)}>
       <summary>编辑来源与关联</summary>
@@ -125,6 +142,7 @@ function Page({ catalog, initial, close, refresh }: {
   const [filter, setFilter] = useState("全部");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [panel, setPanel] = useState<"import" | "text" | null>(null);
   const game = catalog.games.find(g => g.id === focus);
   const { counts, groups } = libraryView(catalog, filter, query);
   const visible = game ? groups.filter(g => g.game === game) : groups;
@@ -134,6 +152,7 @@ function Page({ catalog, initial, close, refresh }: {
     setQuery("");
     setFilter("全部");
     setError("");
+    setPanel(null);
   }
   const save: Save = async change => {
     setBusy(true);
@@ -141,7 +160,7 @@ function Page({ catalog, initial, close, refresh }: {
     try {
       await window.__TAURI__.core.invoke("change_cheat", { change });
       await refresh();
-      if (change.kind === "add") select(focus);
+      if (change.kind === "add" || change.kind === "new_text") select(focus);
       return true;
     } catch (reason) {
       setError(String(reason));
@@ -168,6 +187,15 @@ function Page({ catalog, initial, close, refresh }: {
       </select>}
     </div>
     {error && <p role="alert">{error}</p>}
+    <div className="cheat-row">
+      <button className="action" aria-pressed={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>导入</button>
+      <button className="action" aria-pressed={panel === "text"} onClick={() => setPanel(panel === "text" ? null : "text")}>
+        新建文本秘籍</button>
+    </div>
+    {panel === "import" && <Importer key={focus ?? "all"} catalog={catalog} game={game} refresh={refresh} close={() => setPanel(null)} />}
+    {panel === "text" && <TextCheatForm key={focus ?? "all"} title={"新建文本秘籍" + (game ? " · " + label(game) : "（未关联）")}
+      initial={{ name: game ? game.title + " 秘籍" : "", entries: [] }} cancel={() => setPanel(null)}
+      save={(name, entries) => save({ kind: "new_text", game: game?.id ?? null, name, entries })} />}
     <fieldset disabled={busy}>
       <LinkForm key={focus ?? "all"} game={game} save={save} />
       {game && orphans.length > 0 && <details>
@@ -189,11 +217,11 @@ function Page({ catalog, initial, close, refresh }: {
       </div>
     </fieldset>
     <div className="cheat-row">
-      {(game ? ["导入", "编辑秘籍", "使用金手指启动", "打开工具", "速查", "查找"]
-        : ["导入", "收藏作者", "回收站", "批量提示词", "检查更新"]).map(name =>
+      {(game ? ["使用金手指启动", "打开工具", "速查", "查找"]
+        : ["收藏作者", "回收站", "批量提示词", "检查更新"]).map(name =>
           <button key={name} className="action" disabled>{name}</button>)}
     </div>
-    <p>导入、编辑和辅助工具尚未开放。启动需先完成存档保护与本机许可检查。{!game && "作者、回收站、提示词和更新检测将在后续版本提供。"}</p>
+    <p>辅助工具尚未开放。启动需先完成存档保护与本机许可检查。文本秘籍只显示和复制，不会执行。{!game && "作者、回收站、提示词和更新检测将在后续版本提供。"}</p>
   </>;
 }
 

@@ -128,10 +128,7 @@ impl Manifest {
                 self.entry.is_none()
                     && self.files.is_empty()
                     && self.entries.is_empty()
-                    && ["https://", "http://"].iter().any(|s| self
-                        .source_url
-                        .strip_prefix(s)
-                        .is_some_and(|u| !u.is_empty() && !u.contains(char::is_whitespace))),
+                    && web_url(&self.source_url),
                 "仅链接需要来源且不能包含文件"
             ),
         }
@@ -139,15 +136,45 @@ impl Manifest {
     }
 }
 
+/// Raised when a raw input has several possible entries. Nothing was imported.
+#[derive(Debug)]
+pub struct EntryRequired {
+    pub candidates: Vec<String>,
+    pub files: Vec<String>,
+}
+
+impl std::fmt::Display for EntryRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "请选择入口（{} 个候选）", self.candidates.len())
+    }
+}
+
+impl std::error::Error for EntryRequired {}
+
+fn web_url(url: &str) -> bool {
+    ["https://", "http://"].iter().any(|s| {
+        url.strip_prefix(s)
+            .is_some_and(|u| !u.is_empty() && !u.contains(char::is_whitespace))
+    })
+}
+
 fn infer(name: &str, mut files: Vec<String>, entry: Option<&str>) -> Result<Manifest> {
     files.sort();
-    let mut candidates = files.iter().filter(|p| entry_kind(p).is_some());
+    let candidates: Vec<String> = files
+        .iter()
+        .filter(|p| entry_kind(p).is_some())
+        .cloned()
+        .collect();
     let chosen = if let Some(entry) = entry {
+        ensure!(
+            candidates.iter().any(|c| c == entry),
+            "所选入口不在候选列表中"
+        );
         Some(entry.to_owned())
+    } else if candidates.len() > 1 {
+        return Err(EntryRequired { candidates, files }.into());
     } else {
-        let first = candidates.next().cloned();
-        ensure!(candidates.next().is_none(), "请选择入口");
-        first
+        candidates.into_iter().next()
     };
     let kind = match chosen.as_deref() {
         Some(p) => entry_kind(p).context("不支持的入口")?,
@@ -186,6 +213,9 @@ pub fn validate_package(path: &Path, entry: Option<&str>) -> Result<Package> {
         .and_then(|n| n.to_str())
         .context("无效文件名")?;
     let directory = path.is_dir();
+    if !directory && name.to_lowercase().ends_with(".url") {
+        return internet_shortcut(&path, name);
+    }
     if !directory && name.to_lowercase().ends_with(".zip") {
         let mut contents = input::archive(&path)?;
         let readme = contents
@@ -239,6 +269,184 @@ pub fn validate_package(path: &Path, entry: Option<&str>) -> Result<Package> {
     }
 }
 
+/// Reads only the URL line of a Windows Internet Shortcut; never opens it.
+fn internet_shortcut(path: &Path, name: &str) -> Result<Package> {
+    let raw = read_disk(path, &mut (64 * 1024))?;
+    let text = String::from_utf8_lossy(&raw);
+    let url = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("URL="))
+        .context("快捷方式缺少 URL")?
+        .trim();
+    ensure!(web_url(url), "快捷方式仅支持 HTTP 或 HTTPS 链接");
+    let mut package = validate_link(url)?;
+    package.metadata.name = name[..name.len() - 4].into();
+    package.metadata.original_name = name.into();
+    Ok(package)
+}
+
+/// A new text resource typed or pasted in the editor.
+pub fn validate_text(name: &str, entries: Vec<TextEntry>) -> Result<Package> {
+    build(
+        Manifest {
+            schema_version: 1,
+            name: name.trim().into(),
+            kind: Kind::Text,
+            entries,
+            ..Default::default()
+        },
+        None,
+        BTreeMap::new(),
+    )
+}
+
+/// Editable preview fields. Content and entry stay fixed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Revision {
+    pub name: String,
+    pub author: String,
+    pub author_url: String,
+    pub source_url: String,
+    pub notes: String,
+    pub tags: Vec<String>,
+    pub release: String,
+    pub game_name: String,
+    pub game_version: String,
+    pub channel: String,
+    pub instructions: String,
+    pub entries: Vec<TextEntry>,
+}
+
+impl From<&Package> for Revision {
+    fn from(p: &Package) -> Self {
+        let (m, d) = (&p.metadata, &p.data);
+        Self {
+            name: m.name.clone(),
+            author: m.author.clone(),
+            author_url: m.author_url.clone(),
+            source_url: m.source_url.clone(),
+            notes: m.notes.clone(),
+            tags: m.tags.clone(),
+            release: d.release.clone(),
+            game_name: d.game_name.clone(),
+            game_version: d.game_version.clone(),
+            channel: d.channel.clone(),
+            instructions: d.instructions.clone(),
+            entries: d.text_entries.clone(),
+        }
+    }
+}
+
+impl Package {
+    /// Identifies the reviewed content: kind, entry, file tree and text.
+    pub fn fingerprint(&self) -> String {
+        let files: Vec<_> = self
+            .data
+            .files
+            .iter()
+            .map(|f| (&f.path, &f.object_id))
+            .collect();
+        let framed = serde_json::to_vec(&(
+            self.metadata.kind,
+            &self.data.entry_path,
+            files,
+            &self.data.text_entries,
+            &self.data.readme,
+            &self.data.features,
+            &self.data.evidence,
+        ))
+        .expect("serialize fingerprint");
+        format!("preview-v1:{}", digest(&framed))
+    }
+
+    pub fn file_sizes(&self) -> Vec<(&str, usize)> {
+        self.data
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), self.objects[&f.object_id].len()))
+            .collect()
+    }
+
+    pub fn target(&self) -> (Option<i64>, Option<&str>) {
+        (self.game_id, self.resource_id.as_deref())
+    }
+
+    /// Choose the game and, optionally, an existing resource to append to.
+    pub fn retarget(&mut self, game: Option<i64>, resource: Option<String>) {
+        self.game_id = game;
+        self.resource_id = resource;
+    }
+
+    /// Applies edits atomically: on error the package is unchanged.
+    pub fn revise(&mut self, r: Revision) -> Result<()> {
+        let mut m = manifest(self.metadata.clone(), self.data.clone());
+        m.name = r.name.trim().into();
+        m.author = r.author.trim().into();
+        m.author_url = r.author_url.trim().into();
+        m.source_url = r.source_url.trim().into();
+        m.notes = r.notes;
+        m.tags = r.tags;
+        m.resource_version = r.release.trim().into();
+        m.game = GameHint {
+            name: r.game_name.trim().into(),
+            version: r.game_version.trim().into(),
+            channel: r.channel.trim().into(),
+        };
+        m.instructions = r.instructions;
+        if self.metadata.kind == Kind::Text {
+            m.entries = r.entries;
+        }
+        let contents = self
+            .data
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), self.objects[&f.object_id].clone()))
+            .collect();
+        // Only edits are held to web links; stored and Agent manifests keep the v1 contract.
+        for url in [&m.source_url, &m.author_url] {
+            ensure!(
+                url.is_empty() || web_url(url),
+                "链接须以 http:// 或 https:// 开头"
+            );
+        }
+        let mut revised = build(m, self.data.readme.clone(), contents)?;
+        revised.game_id = self.game_id;
+        revised.resource_id = self.resource_id.take();
+        *self = revised;
+        Ok(())
+    }
+}
+
+fn manifest(metadata: Metadata, data: VersionData) -> Manifest {
+    Manifest {
+        schema_version: 1,
+        name: metadata.name,
+        kind: metadata.kind,
+        original_name: metadata.original_name,
+        files: data.files.into_iter().map(|file| file.path).collect(),
+        entry: data.entry_path,
+        author: metadata.author,
+        author_url: metadata.author_url,
+        source_url: metadata.source_url,
+        notes: metadata.notes,
+        tags: metadata.tags,
+        game: GameHint {
+            name: data.game_name,
+            version: data.game_version,
+            channel: data.channel,
+        },
+        resource_version: data.release,
+        instructions: data.instructions,
+        evidence: data.evidence,
+        features: data.features,
+        entries: data.text_entries,
+        compatibility: Some("unverified".into()),
+        game_id: None,
+        resource_id: None,
+    }
+}
+
 fn inferred_text(
     mut m: Manifest,
     readme: Option<String>,
@@ -249,7 +457,9 @@ fn inferred_text(
         m.entries.push(TextEntry {
             category: String::new(),
             name: m.name.clone(),
-            content: std::str::from_utf8(&contents[&m.files[0]])?.into(),
+            content: std::str::from_utf8(&contents[&m.files[0]])
+                .context("文本不是 UTF-8 编码，请另存为 UTF-8 后重试")?
+                .into(),
             usage: String::new(),
         });
     }
@@ -342,6 +552,18 @@ impl Metadata {
     }
 }
 
+/// An existing resource the player should see before importing again.
+#[derive(Debug, Serialize)]
+pub struct Duplicate {
+    pub resource_id: String,
+    pub entry_id: Option<String>,
+    pub name: String,
+    pub version_id: Option<String>,
+    pub identical: bool,
+    pub shared_files: usize,
+    pub same_source: bool,
+}
+
 fn store_objects(
     tx: &rusqlite::Transaction<'_>,
     files: &[FileRef],
@@ -359,6 +581,84 @@ fn store_objects(
 }
 
 impl Library {
+    /// Existing resources sharing content or source with an unimported package.
+    pub fn package_duplicates(&self, package: &Package) -> Result<Vec<Duplicate>> {
+        let objects: std::collections::BTreeSet<_> =
+            package.data.files.iter().map(|f| &f.object_id).collect();
+        let mut found = vec![];
+        for resource in self.cheat_resources()? {
+            let same_source = !package.metadata.source_url.is_empty()
+                && resource.metadata.source_url == package.metadata.source_url;
+            let duplicate = |version_id, identical, shared_files| Duplicate {
+                resource_id: resource.id.clone(),
+                entry_id: resource.entry_id.clone(),
+                name: resource.metadata.name.clone(),
+                version_id,
+                identical,
+                shared_files,
+                same_source,
+            };
+            let mut best: Option<Duplicate> = None;
+            for version in self.cheat_versions(&resource.id)? {
+                let d = &version.data;
+                let shared_files = d
+                    .files
+                    .iter()
+                    .filter(|f| objects.contains(&f.object_id))
+                    .count();
+                let identical = (!d.files.is_empty() || !d.text_entries.is_empty())
+                    && d.files == package.data.files
+                    && d.entry_path == package.data.entry_path
+                    && d.text_entries == package.data.text_entries;
+                if (shared_files > 0 || identical)
+                    && best
+                        .as_ref()
+                        .is_none_or(|b| (identical, shared_files) > (b.identical, b.shared_files))
+                {
+                    best = Some(duplicate(Some(version.id), identical, shared_files));
+                }
+            }
+            if let Some(found_here) =
+                best.or_else(|| same_source.then(|| duplicate(None, false, 0)))
+            {
+                found.push(found_here);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Saves edited text as a personal version and keeps the parent unchanged.
+    pub fn edit_text_version(
+        &mut self,
+        resource: &str,
+        parent: &str,
+        entries: &[TextEntry],
+    ) -> Result<String> {
+        let base = self
+            .cheat_versions(resource)?
+            .into_iter()
+            .find(|v| v.id == parent)
+            .context("找不到版本")?;
+        if base.data.text_entries == entries {
+            return Ok(base.id);
+        }
+        let metadata = self
+            .cheat_resources()?
+            .into_iter()
+            .find(|r| r.id == resource)
+            .context("找不到资源")?
+            .metadata;
+        ensure!(metadata.kind == Kind::Text, "仅文本秘籍可直接编辑");
+        let mut data = base.data;
+        data.text_entries = entries.to_vec();
+        data.personal = true;
+        data.parent_id = Some(base.id);
+        let m = manifest(metadata, data.clone());
+        m.validate()?;
+        m.portable_bytes()?;
+        self.append_cheat_version(resource, Kind::Text, &data)
+    }
+
     pub fn import_package(&mut self, package: &Package) -> Result<String> {
         let tx = self
             .0
@@ -474,38 +774,13 @@ impl Library {
                 .unwrap_or_default(),
             None => anyhow::bail!("请选择资源版本"),
         };
-        let metadata = data.imported_metadata.unwrap_or(metadata);
+        let metadata = data.imported_metadata.clone().unwrap_or(metadata);
         ensure!(!out.try_exists()?, "导出目标已存在");
         let stage = tempfile::tempdir_in(out.parent().context("缺少目标目录")?)?;
         self.write_originals(&data.files, stage.path())?;
-        let files = data.files.into_iter().map(|file| file.path).collect();
-        let m = Manifest {
-            schema_version: 1,
-            name: metadata.name,
-            kind: metadata.kind,
-            original_name: metadata.original_name,
-            files,
-            entry: data.entry_path,
-            author: metadata.author,
-            author_url: metadata.author_url,
-            source_url: metadata.source_url,
-            notes: metadata.notes,
-            tags: metadata.tags,
-            game: GameHint {
-                name: data.game_name,
-                version: data.game_version,
-                channel: data.channel,
-            },
-            resource_version: data.release,
-            instructions: data.instructions,
-            evidence: data.evidence,
-            features: data.features,
-            entries: data.text_entries,
-            compatibility: Some("unverified".into()),
-            game_id: None,
-            resource_id: None,
-        };
-        if let Some(readme) = data.readme {
+        let readme = data.readme.clone();
+        let m = manifest(metadata, data);
+        if let Some(readme) = readme {
             fs::File::create_new(stage.path().join("README.md"))?.write_all(readme.as_bytes())?;
         }
         m.validate()?;
