@@ -6,6 +6,7 @@ mod library;
 mod save_archive;
 mod saves;
 mod session;
+pub mod screenshots;
 
 pub use drive::{DriveSync, associate_game, sync_drive};
 pub use library::DirectoryEdit as WorkingDirectoryEdit;

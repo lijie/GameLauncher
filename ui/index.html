@@ -28,6 +28,7 @@
           <button id="show-archive" class="action" type="button" aria-pressed="false">已归档</button>
           <button id="sync-library" class="action" type="button">Drive 设置</button>
           <button id="online-cover-settings" class="action" type="button">在线封面设置</button>
+          <button id="open-screenshot-settings" class="action" type="button">截图设置</button>
           <button id="about-updates" class="action" type="button">关于与更新</button>
           <button id="refresh-library" class="action" type="button">刷新</button>
           <div id="appearance-options" role="group" aria-labelledby="appearance-label">
@@ -232,6 +233,37 @@
         <button id="cover-change-game" class="action" type="button" hidden>切换匹配的游戏</button>
         <form method="dialog"><button class="action" type="submit">关闭</button></form>
       </div>
+    </dialog>
+    <dialog id="screenshot-settings" aria-labelledby="screenshot-heading">
+      <h2 id="screenshot-heading">截图设置</h2>
+      <form>
+        <fieldset>
+          <label><input type="checkbox" name="enabled"> 启用游戏截图</label>
+          <label for="screenshot-key">截图快捷键</label>
+          <div class="path-field">
+            <select id="screenshot-key" aria-describedby="shortcut-help"></select>
+            <button id="screenshot-reset" class="action" type="button">恢复默认</button>
+          </div>
+          <div class="shortcut-modifiers">
+            <label><input type="checkbox" name="ctrl"> Ctrl</label>
+            <label><input type="checkbox" name="alt"> Alt</label>
+            <label><input type="checkbox" name="shift"> Shift</label>
+          </div>
+          <p id="shortcut-help" class="cover-status">勾选 Ctrl 或 Alt 后，也可以选择字母或数字键。</p>
+          <label for="screenshot-root">截图保存位置</label>
+          <div class="path-field">
+            <input id="screenshot-root" name="root" required spellcheck="false">
+            <button id="screenshot-browse" class="action" type="button">浏览</button>
+          </div>
+          <label><input type="checkbox" name="sound"> 播放截图提示音</label>
+          <p class="cover-status">设置仅限本机，下次启动游戏时生效。更改保存位置不会移动已有截图。</p>
+          <p role="alert" hidden></p>
+          <div class="form-actions">
+            <button id="screenshot-cancel" class="action" type="button">取消</button>
+            <button class="action primary" type="submit">保存</button>
+          </div>
+        </fieldset>
+      </form>
     </dialog>
     <dialog id="cover-settings" aria-labelledby="cover-settings-heading">
       <h2 id="cover-settings-heading">在线封面设置</h2>

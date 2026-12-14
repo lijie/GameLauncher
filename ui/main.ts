@@ -3,6 +3,7 @@ import { mountAddGameButton } from "./add-game-button";
 import { mountAppearance } from "./appearance";
 import { mountLiquidControls } from "./liquid-controls";
 import { mountOnlineCovers } from "./online-covers";
+import { mountScreenshots } from "./screenshots";
 
 interface Game {
   id: number;
@@ -97,6 +98,7 @@ declare global {
 }
 
 const { invoke } = window.__TAURI__.core;
+mountScreenshots();
 const library = document.querySelector<HTMLDivElement>("#library")!;
 const search = document.querySelector<HTMLInputElement>("#search")!;
 const status = document.querySelector<HTMLParagraphElement>("#status")!;
@@ -624,6 +626,11 @@ function positionGameActions(): void {
 
 function renderGameActions(game: Game): void {
   const actions = [gameAction(game, "游玩记录", () => { void showPlayHistory(game); })];
+  actions.push(gameAction(game, "打开截图文件夹", () => {
+    void invoke("open_screenshots", { id: game.id }).catch(error => {
+      status.textContent = "无法打开截图文件夹 · " + String(error);
+    });
+  }));
   if (!showingArchive) {
     actions.push(gameAction(game, game.installed ? "编辑" : "配置本机安装", () => {
       void openGameForm(game);

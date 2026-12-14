@@ -4,6 +4,7 @@ mod online_covers;
 mod updates;
 
 use game_launcher::{
+    screenshots,
     CoverEdit, DriveSettings, DriveSync, EntryDetails, Game, GameEdit, GameOverview, Installation,
     InstallationChoice, LaunchChoice, LaunchOutcome, Library, PlayStats, RestoreSelection,
     SaveSource, SaveStatus, SaveVersion, associate_game, configure_save_sync, cover_content_type,
@@ -152,6 +153,7 @@ async fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Res
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum PathKind {
+    Screenshots,
     Executable,
     WorkingDirectory,
     DriveRoot,
@@ -165,6 +167,7 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
     tauri::async_runtime::spawn_blocking(move || {
         let dialog = window.dialog().file().set_parent(&window);
         let selected = match kind {
+            PathKind::Screenshots => dialog.set_title("选择截图保存位置").blocking_pick_folder(),
             PathKind::Executable => dialog
                 .set_title("选择游戏程序")
                 .add_filter("游戏程序", &["exe"])
@@ -188,6 +191,28 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn screenshot_settings(state: State<'_, Desktop>) -> Result<screenshots::Settings, String> {
+    run_operation(state.directory.clone(), screenshots::Settings::load).await
+}
+
+#[tauri::command]
+async fn save_screenshot_settings(
+    state: State<'_, Desktop>,
+    settings: screenshots::Settings,
+) -> Result<(), String> {
+    run_operation(state.directory.clone(), move |data| settings.save(data)).await
+}
+
+#[tauri::command]
+async fn open_screenshots(state: State<'_, Desktop>, id: i64) -> Result<(), String> {
+    run_operation(state.directory.clone(), move |data| -> anyhow::Result<()> {
+        let folder = screenshots::folder(data, id)?;
+        std::process::Command::new("explorer.exe").arg(folder).spawn()?;
+        Ok(())
+    }).await
 }
 
 #[tauri::command]
@@ -445,6 +470,9 @@ fn main() {
             online_covers::cover_grids,
             set_archived,
             drive_settings,
+            screenshot_settings,
+            save_screenshot_settings,
+            open_screenshots,
             drive_configure,
             drive_sync,
             link_game,

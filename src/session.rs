@@ -219,6 +219,7 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
     } = session;
 
     let session_id = receipt.session_id;
+    let game_pid = receipt.game_pid;
     // Once the session is saved, even an exited caller must not prevent recording.
     let _ = send_receipt(receipt_file, Ok(LaunchOutcome::Launched(receipt)));
     // Sample the exit independently of any SQLite checkpoint or disk flush.
@@ -232,9 +233,14 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
         })();
         let _ = finished.send(result);
     })?;
+    let screenshots = crate::screenshots::listen(directory, id, game_pid);
     loop {
         match exit.recv_timeout(CHECKPOINT_INTERVAL) {
             Ok(result) => {
+                // Stop accepting input now. Pending PNG writes can finish alongside save sync.
+                if let Some(listener) = &screenshots {
+                    listener.stop();
+                }
                 let (ended_unix_ms, duration_ms, exit_code) = result?;
                 library.finish_session(session_id, ended_unix_ms, duration_ms, exit_code)?;
                 if details.installation.save_directory.is_some()

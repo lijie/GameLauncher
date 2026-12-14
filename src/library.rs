@@ -170,6 +170,28 @@ pub struct PlayStats {
 }
 
 impl Library {
+    pub(crate) fn screenshot_directory_name(&self, id: i64) -> Result<String> {
+        let entry = self.shared_entry_id(id)?;
+        let title: String = self.0.query_row("SELECT title FROM games WHERE id = ?1", [id], |r| r.get(0))?;
+        let clean: String = title.chars().take(64).map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }
+        }).collect();
+        // Local only. Keep the first name even if a later sync changes the title.
+        self.0.execute_batch("CREATE TABLE IF NOT EXISTS screenshot_folders (
+            entry_id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE)")?;
+        for length in [8, 32] {
+            let suffix = entry.get(..length).context("无效游戏条目 ID")?;
+            anyhow::ensure!(suffix.bytes().all(|b| b.is_ascii_hexdigit()), "无效游戏条目 ID");
+            let name = format!("{}_{}", clean.trim_matches([' ', '.']), suffix);
+            self.0.execute("INSERT OR IGNORE INTO screenshot_folders VALUES (?1, ?2)", [&entry, &name])?;
+            if let Some(saved) = self.0.query_row("SELECT name FROM screenshot_folders WHERE entry_id = ?1",
+                [&entry], |r| r.get(0)).optional()? {
+                return Ok(saved);
+            }
+        }
+        anyhow::bail!("截图目录名称冲突")
+    }
+
     pub fn open(directory: &Path) -> Result<Self> {
         fs::create_dir_all(directory)?;
         let mut connection = Connection::open(directory.join("library.sqlite3"))?;
