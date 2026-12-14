@@ -20,6 +20,8 @@ Blocked by: none
 
 2026-12-14 · [验证记录与复测步骤](../ce-probe.md)。npm run typecheck、npm run build、cargo build --locked --workspace 通过。Debug 产物 `target/debug/game-launcher-desktop.exe` 从 11:02:23 重建至 16:49:44（本机时间，22,388,224 字节）。单测 launch_returns 通过，cargo test --locked --workspace 共 33 项通过。桌面助手无法启动（系统错误 3），未确认窗口加载、跨权限、脚本提示、关闭对话框或手动回退。保留待验收状态。
 
+2026-12-14 · 用户补充验收，E.ct 可以正常打开，点击 Yes 后直接进入 CE 主界面。指定表打开和提示确认路径已验证。拒绝提示、跨权限、未保存关闭提示及手动回退仍待验证。
+
 ## Answer
 
-本机 CE 7.7 的关联入口会先退，直接启动 x64 时观察到两个并存进程。仅能确认路径已传递。两种工具退出顺序均不影响现有游戏计时，短时父进程会提前结束会话。详见[证据和自动化清单](../ce-probe.md)，后续依赖见[任务地图](../map.md#decisions-so-far)。
+本机 CE 7.7 的关联入口会先退，直接启动 x64 时观察到两个并存窗口。用户确认 E.ct 打开后选择 Yes 可进入主界面。进程状态本身无法证明加载成功。两种工具退出顺序均不影响现有游戏计时，短时父进程会提前结束会话。详见[证据和自动化清单](../ce-probe.md)，后续依赖见[任务地图](../map.md#decisions-so-far)。
