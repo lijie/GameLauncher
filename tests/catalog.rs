@@ -62,7 +62,7 @@ fn release(channel: &str) -> VersionData {
             path: "示例.ct".into(),
             object_id: "fixture".into(),
         }],
-        entry: Some("示例.ct".into()),
+        entry_path: Some("示例.ct".into()),
         ..Default::default()
     }
 }
@@ -73,16 +73,20 @@ fn completing_an_unlinked_source_keeps_its_identity_and_version_history() -> Res
     let mut library = Library::open(data.path())?;
     let id = library.create_cheat(&source(), None)?;
     assert!(library.cheat_versions(&id)?.is_empty());
-    let first = library.append_cheat_version(&id, &release("Steam"))?;
+    let first = library.append_cheat_version(&id, Kind::Ct, &release("Steam"))?;
     let mut edit = release("Steam");
     edit.personal = true;
     edit.parent_id = Some(first.clone());
     edit.instructions = "个人说明".into();
-    let second = library.append_cheat_version(&id, &edit)?;
+    let second = library.append_cheat_version(&id, Kind::Ct, &edit)?;
     assert_ne!(first, second);
     let other = library.create_cheat(&source(), None)?;
     assert_ne!(id, other);
-    assert!(library.append_cheat_version(&other, &edit).is_err());
+    assert!(
+        library
+            .append_cheat_version(&other, Kind::Ct, &edit)
+            .is_err()
+    );
     drop(library);
 
     let library = Library::open(data.path())?;
@@ -123,11 +127,11 @@ fn same_title_games_keep_separate_defaults_across_uninstall_and_reassociation() 
     let gog = add_game(&mut library)?;
     let a = library.create_cheat(&source(), Some(steam))?;
     let b = library.create_cheat(&source(), Some(gog))?;
-    let first = library.append_cheat_version(&a, &release("Steam"))?;
-    let other = library.append_cheat_version(&b, &release("GOG"))?;
+    let first = library.append_cheat_version(&a, Kind::Ct, &release("Steam"))?;
+    let other = library.append_cheat_version(&b, Kind::Ct, &release("GOG"))?;
     library.set_cheat_default(steam, Scope::Shared, Some(&first))?;
     library.set_cheat_default(gog, Scope::Shared, Some(&other))?;
-    let next = library.append_cheat_version(&a, &release("Steam"))?;
+    let next = library.append_cheat_version(&a, Kind::Ct, &release("Steam"))?;
     assert_eq!(
         library.cheat_defaults(steam)?.effective(),
         Some(first.as_str())
@@ -178,8 +182,8 @@ fn merging_entries_releases_the_hidden_entry_collection_without_changing_target_
     let target = add_game(&mut library)?;
     let a = library.create_cheat(&source(), Some(old))?;
     let b = library.create_cheat(&source(), Some(target))?;
-    let first = library.append_cheat_version(&a, &release("Steam"))?;
-    let second = library.append_cheat_version(&b, &release("GOG"))?;
+    let first = library.append_cheat_version(&a, Kind::Ct, &release("Steam"))?;
+    let second = library.append_cheat_version(&b, Kind::Ct, &release("GOG"))?;
     library.set_cheat_default(old, Scope::Local, Some(&first))?;
     library.set_cheat_default(target, Scope::Shared, Some(&second))?;
     library.set_archived(old, true)?;
@@ -214,8 +218,8 @@ fn moving_one_resource_only_clears_defaults_that_point_to_its_versions() -> Resu
     let target = add_game(&mut library)?;
     let a = library.create_cheat(&source(), Some(game))?;
     let b = library.create_cheat(&source(), Some(game))?;
-    let first = library.append_cheat_version(&a, &release("Steam"))?;
-    let second = library.append_cheat_version(&b, &release("Steam"))?;
+    let first = library.append_cheat_version(&a, Kind::Ct, &release("Steam"))?;
+    let second = library.append_cheat_version(&b, Kind::Ct, &release("Steam"))?;
     library.set_cheat_default(game, Scope::Shared, Some(&first))?;
     library.set_cheat_default(game, Scope::Local, Some(&second))?;
     assert!(library.associate_cheat(&b, Some(-1)).is_err());
@@ -233,5 +237,35 @@ fn moving_one_resource_only_clears_defaults_that_point_to_its_versions() -> Resu
         Some(first.as_str())
     );
     assert_eq!(library.cheat_defaults(target)?, Defaults::default());
+    Ok(())
+}
+
+#[test]
+fn completing_a_generic_link_changes_type_only_when_the_version_is_saved() -> Result<()> {
+    let data = tempdir()?;
+    let mut library = Library::open(data.path())?;
+    let mut link = source();
+    link.kind = Kind::Link;
+    let id = library.create_cheat(&link, None)?;
+    let mut invalid = release("Steam");
+    invalid.parent_id = Some("missing".into());
+    assert!(
+        library
+            .append_cheat_version(&id, Kind::Ct, &invalid)
+            .is_err()
+    );
+    assert_eq!(library.cheat_resources()?[0].metadata, link);
+    let version = library.append_cheat_version(&id, Kind::Ct, &release("Steam"))?;
+    assert!(
+        library
+            .append_cheat_version(&id, Kind::Trainer, &release("Steam"))
+            .is_err()
+    );
+    let resources = library.cheat_resources()?;
+    assert_eq!(resources[0].id, id);
+    assert_eq!(resources[0].metadata, source());
+    let versions = library.cheat_versions(&id)?;
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].id, version);
     Ok(())
 }

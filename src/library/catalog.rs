@@ -98,10 +98,12 @@ pub struct VersionData {
     pub channel: String,
     pub evidence: String,
     pub files: Vec<FileRef>,
-    pub entry: Option<String>,
+    #[serde(rename = "entry")]
+    pub entry_path: Option<String>,
     pub instructions: String,
     pub features: Vec<Feature>,
-    pub entries: Vec<TextEntry>,
+    #[serde(rename = "entries")]
+    pub text_entries: Vec<TextEntry>,
     pub parent_id: Option<String>,
     pub personal: bool,
 }
@@ -235,16 +237,38 @@ impl Library {
         Ok(resources)
     }
 
-    pub fn append_cheat_version(&mut self, resource: &str, data: &VersionData) -> Result<String> {
+    pub fn append_cheat_version(
+        &mut self,
+        resource: &str,
+        kind: Kind,
+        data: &VersionData,
+    ) -> Result<String> {
         ensure!(
             !data.personal || data.parent_id.is_some(),
             "个人修改需要父版本"
         );
-        Ok(self.0.query_row(
+        let tx = self.0.transaction()?;
+        let raw: String = tx.query_row(
+            "SELECT metadata FROM cheat_resources WHERE id = ?1",
+            [resource],
+            |row| row.get(0),
+        )?;
+        let mut metadata: Metadata = serde_json::from_str(&raw)?;
+        if metadata.kind != kind {
+            ensure!(metadata.kind == Kind::Link, "版本类型与资源不符");
+            metadata.kind = kind;
+            tx.execute(
+                "UPDATE cheat_resources SET metadata = ?2 WHERE id = ?1",
+                params![resource, serde_json::to_string(&metadata)?],
+            )?;
+        }
+        let version = tx.query_row(
             "INSERT INTO cheat_versions(resource_id, data) VALUES (?1, ?2) RETURNING id",
             params![resource, serde_json::to_string(data)?],
             |row| row.get(0),
-        )?)
+        )?;
+        tx.commit()?;
+        Ok(version)
     }
 
     pub fn cheat_versions(&self, resource: &str) -> Result<Vec<Version>> {
