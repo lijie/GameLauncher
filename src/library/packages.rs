@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
+mod copies;
 mod input;
+pub use copies::{CopyReview, RuntimeCopy};
 use input::{LIMIT, check_files, read_disk};
 
 pub struct Package {
@@ -340,6 +342,22 @@ impl Metadata {
     }
 }
 
+fn store_objects(
+    tx: &rusqlite::Transaction<'_>,
+    files: &[FileRef],
+    objects: &BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    let mut insert =
+        tx.prepare("INSERT INTO cheat_objects(id,bytes) VALUES(?1,?2) ON CONFLICT(id) DO NOTHING")?;
+    let mut seen = std::collections::BTreeSet::new();
+    for file in files {
+        if seen.insert(&file.object_id) {
+            insert.execute(params![file.object_id, objects[&file.object_id]])?;
+        }
+    }
+    Ok(())
+}
+
 impl Library {
     pub fn import_package(&mut self, package: &Package) -> Result<String> {
         let tx = self
@@ -397,12 +415,7 @@ impl Library {
                 |r| r.get(0),
             )?
         };
-        for (key, bytes) in &package.objects {
-            tx.execute(
-                "INSERT INTO cheat_objects(id,bytes) VALUES(?1,?2) ON CONFLICT(id) DO NOTHING",
-                params![key, bytes],
-            )?;
-        }
+        store_objects(&tx, &version.files, &package.objects)?;
         let data = serde_json::to_string(version.as_ref())?;
         if !source_only
             && !tx
@@ -413,6 +426,22 @@ impl Library {
         }
         tx.commit()?;
         Ok(id)
+    }
+
+    fn write_originals(&self, files: &[FileRef], root: &Path) -> Result<()> {
+        check_files(files.iter().map(|f| f.path.as_str()))?;
+        for file in files {
+            let bytes: Vec<u8> = self.0.query_row(
+                "SELECT bytes FROM cheat_objects WHERE id=?1",
+                [&file.object_id],
+                |r| r.get(0),
+            )?;
+            ensure!(digest(&bytes) == file.object_id, "原件损坏");
+            let path = root.join(&file.path);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::File::create_new(path)?.write_all(&bytes)?;
+        }
+        Ok(())
     }
 
     pub fn export_package(&self, resource: &str, version: Option<&str>, out: &Path) -> Result<()> {
@@ -438,22 +467,10 @@ impl Library {
             None => anyhow::bail!("请选择资源版本"),
         };
         let metadata = data.imported_metadata.unwrap_or(metadata);
-        check_files(data.files.iter().map(|f| f.path.as_str()))?;
         ensure!(!out.try_exists()?, "导出目标已存在");
         let stage = tempfile::tempdir_in(out.parent().context("缺少目标目录")?)?;
-        let mut files = vec![];
-        for file in data.files {
-            let bytes: Vec<u8> = self.0.query_row(
-                "SELECT bytes FROM cheat_objects WHERE id=?1",
-                [&file.object_id],
-                |r| r.get(0),
-            )?;
-            ensure!(digest(&bytes) == file.object_id, "原件损坏");
-            let path = stage.path().join(&file.path);
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::File::create_new(path)?.write_all(&bytes)?;
-            files.push(file.path);
-        }
+        self.write_originals(&data.files, stage.path())?;
+        let files = data.files.into_iter().map(|file| file.path).collect();
         let m = Manifest {
             schema_version: 1,
             name: metadata.name,

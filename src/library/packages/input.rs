@@ -39,11 +39,21 @@ pub(super) fn check_path(path: &str) -> Result<()> {
 }
 
 pub(super) fn check_files<'a>(files: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    let mut seen = BTreeSet::from(["MANIFEST.JSON".to_owned(), "README.MD".to_owned()]);
+    check_tree(
+        files,
+        BTreeSet::from(["MANIFEST.JSON".to_owned(), "README.MD".to_owned()]),
+    )
+}
+
+pub(super) fn check_tree<'a>(
+    files: impl IntoIterator<Item = &'a str>,
+    mut seen: BTreeSet<String>,
+) -> Result<()> {
+    let limit = MAX_FILES + seen.len();
     for file in files {
         check_path(file)?;
         ensure!(seen.insert(file.to_uppercase()), "重复路径 {file}");
-        ensure!(seen.len() <= MAX_FILES + 2, "文件过多");
+        ensure!(seen.len() <= limit, "文件过多");
     }
     for path in &seen {
         for (i, _) in path.match_indices('/') {
@@ -96,6 +106,13 @@ pub(super) fn read_disk(path: &Path, remaining: &mut u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 pub(super) fn list(root: &Path) -> Result<Vec<String>> {
+    list_filtered(root, |path| {
+        !path.eq_ignore_ascii_case("README.md") && !private_path(path)
+    })
+}
+
+pub(super) fn list_filtered(root: &Path, include: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+    check_disk(root)?;
     let mut dirs = vec![root.to_owned()];
     let mut files = Vec::new();
     let mut count = 0;
@@ -111,7 +128,7 @@ pub(super) fn list(root: &Path) -> Result<Vec<String>> {
                 .context("无效文件名")?
                 .replace('\\', "/");
             check_path(&relative)?;
-            if relative.eq_ignore_ascii_case("README.md") || private_path(&relative) {
+            if !include(&relative) {
                 continue;
             }
             if path.is_dir() {
