@@ -115,7 +115,7 @@ impl Library {
             .map(Some)
     }
 
-    pub(crate) fn shared_entry_id(&self, game: i64) -> Result<String> {
+    pub fn shared_entry_id(&self, game: i64) -> Result<String> {
         self.0
             .query_row(
                 "SELECT entry_id FROM entry_revisions WHERE game_id = ?1",

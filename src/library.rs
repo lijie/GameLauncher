@@ -1,3 +1,4 @@
+pub mod catalog;
 mod drive;
 pub mod import;
 mod sync;
@@ -226,7 +227,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 7 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 8 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -270,6 +271,9 @@ impl Library {
                     "ALTER TABLE games ADD COLUMN added_unix_ms INTEGER;
                      PRAGMA user_version = 7;",
                 )?;
+            }
+            if version < 8 {
+                catalog::migrate(&migration)?;
             }
             migration.commit()?;
         }
