@@ -1,6 +1,6 @@
 # 01 验证 CE 集成边界
 
-Status: ready-for-agent
+Status: needs-info
 Type: spike
 Blocked by: none
 
@@ -17,3 +17,9 @@ Blocked by: none
 - [ ] 满足公共验收要求，在下方记录证据与限制。
 
 ## Comments
+
+2026-12-14 · [验证记录与复测步骤](../ce-probe.md)。npm run typecheck、npm run build、cargo build --locked --workspace 通过。Debug 产物 `target/debug/game-launcher-desktop.exe` 从 11:02:23 重建至 16:49:44（本机时间，22,388,224 字节）。单测 launch_returns 通过，cargo test --locked --workspace 共 33 项通过。桌面助手无法启动（系统错误 3），未确认窗口加载、跨权限、脚本提示、关闭对话框或手动回退。保留待验收状态。
+
+## Answer
+
+本机 CE 7.7 的关联入口会先退，直接启动 x64 时观察到两个并存进程。仅能确认路径已传递。两种工具退出顺序均不影响现有游戏计时，短时父进程会提前结束会话。详见[证据和自动化清单](../ce-probe.md)，后续依赖见[任务地图](../map.md#decisions-so-far)。
