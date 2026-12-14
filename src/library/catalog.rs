@@ -122,6 +122,8 @@ pub struct Version {
     pub data: VersionData,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Scope {
     Shared,
     Local,

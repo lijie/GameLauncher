@@ -842,6 +842,7 @@ async function checkLibraryActivity(): Promise<void> {
     const previousId = selectedGame?.id;
     if (!unchanged) {
       games = entries;
+      void cheats.refresh();
       renderLibrary();
     }
     if (previousId === selectedGame?.id) await refreshSelectedStats();

@@ -32,3 +32,16 @@ test("search includes older features and text, combines filters, and never turns
   assert.deepEqual(ids("可能失效", ""), []);
   assert.equal(libraryView(catalog, "未收录", "甲").groups.length, 0);
 });
+
+test("local override determines the displayed download and verification filters", () => {
+  const game = { ...games[0], defaults: { shared: "full", local: "empty" } };
+  const resource = { ...item("A", "甲", "Rose"), versions: [
+    { id: "empty", data: { entries: [], files: [] } },
+    { id: "full", data: { entries: [{ content: "example" }], files: [] } },
+  ] };
+  const fixture = { games: [game], resources: [resource] };
+  assert.equal(libraryView(fixture, "待下载").groups.length, 1);
+  assert.equal(libraryView(fixture, "待验证").groups.length, 0);
+  game.defaults.local = null;
+  assert.equal(libraryView(fixture, "待验证").groups.length, 1);
+});

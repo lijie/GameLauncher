@@ -463,6 +463,7 @@ fn main() {
             library_overview,
             cheats::cheat_catalog,
             cheats::change_cheat,
+            cheats::inspect_cheat,
             add_game,
             game_details,
             edit_game,

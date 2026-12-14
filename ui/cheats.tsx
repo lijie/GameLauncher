@@ -1,13 +1,13 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { downloaded, filters, libraryView, type Catalog, type Entry, type Item, type Version } from "./cheat-library";
+import { defaultVersion, downloaded, filters, libraryView, type Catalog, type Entry, type Item, type Version } from "./cheat-library";
 
 const kinds = { ct: "CT", text: "文本秘籍", trainer: "Trainer", link: "仅链接" };
 const label = (game: Entry) => game.title + " #" + game.id + (game.archived ? " · 已归档" : "");
-const release = (version: Version) => version.data.release || version.id.slice(0, 8);
-const effective = (game?: Entry) => game?.defaults.local ?? game?.defaults.shared;
+const release = (version: Version) => version.data.release || "未标版本 " + version.id.slice(0, 8);
+
 type Change =
-  | { kind: "default"; game: number; local: boolean; version: string | null }
+  | { kind: "default"; game: number; scope: "local" | "shared"; version: string | null }
   | { kind: "associate"; resource: string; game: number | null }
   | { kind: "source"; resource: string; url: string }
   | { kind: "add"; game: number | null; name: string; url: string };
@@ -38,7 +38,7 @@ function History({ item, game, save }: { item: Item; game?: Entry; save: Save })
       const d = v.data;
       const parent = item.versions.find(p => p.id === d.parent_id);
       return <section key={v.id} className="cheat-version">
-        <b>{release(v)} · {v.id.slice(0, 8)} {d.personal && "个人修改"} {parent && "源自 " + release(parent)}</b>
+        <b>{release(v)} {d.release && "· " + v.id.slice(0, 8)} {d.personal && "个人修改"} {parent && "源自 " + release(parent)}</b>
         <p>{[d.game_name, d.channel, d.game_version, d.imported_metadata?.author,
           d.imported_metadata?.source_url, d.instructions].filter(Boolean).join(" · ")}</p>
         {d.features.map((feature, i) => <p key={i}>{Object.values(feature).filter(Boolean).join(" · ")}</p>)}
@@ -47,22 +47,48 @@ function History({ item, game, save }: { item: Item; game?: Entry; save: Save })
           {(["shared", "local"] as const).map(scope => {
             const selected = game.defaults[scope] === v.id;
             return <button key={scope} className="action" aria-pressed={selected}
-              onClick={() => save({ kind: "default", game: game.id, local: scope === "local", version: selected ? null : v.id })}>
+              onClick={() => save({ kind: "default", game: game.id, scope, version: selected ? null : v.id })}>
               {selected ? "取消" : "设为"}{scope === "local" ? "本机覆盖" : "共享默认"}
             </button>;
           })}
-          {effective(game) === v.id && <strong>★ 当前默认</strong>}
+          {defaultVersion(item, game) === v && <strong>★ 当前默认</strong>}
         </div>}
       </section>;
     })}
   </details>;
 }
 
+function Availability({ item, version }: { item: Item; version?: Version }) {
+  const [status, setStatus] = useState("原件未校验 · 本机信任未知");
+  const [checking, setChecking] = useState(false);
+  const source = item.metadata.source_url ? "来源未核验" : "来源缺失";
+  if (!version || !downloaded(version)) return <p>待下载 · 兼容性未知 · {source} · 本机信任不适用</p>;
+  if (item.metadata.kind === "text") return <p>文本完整 · 兼容性待验证 · {source} · 本机信任不适用</p>;
+  async function inspect() {
+    setChecking(true);
+    try {
+      const trusted = await window.__TAURI__.core.invoke<boolean>("inspect_cheat", {
+        resource: item.id, version: version!.id,
+      });
+      setStatus("原件完整 · 本机" + (trusted ? "已信任" : "未信任"));
+    } catch (error) {
+      setStatus("校验失败 · " + String(error) + " · 本机信任未知");
+    } finally {
+      setChecking(false);
+    }
+  }
+  return <div className="cheat-row">
+    <p role="status">{status} · 兼容性待验证 · {source}</p>
+    <button className="action" disabled={checking} onClick={inspect}>{checking ? "校验中…" : "校验原件与本机信任"}</button>
+  </div>;
+}
+
 function Resource({ item, game, games, save }: { item: Item; game?: Entry; games: Entry[]; save: Save }) {
   const { metadata: m, versions } = item;
-  const chosen = versions.find(v => v.id === effective(game));
+  const chosen = defaultVersion(item, game);
   const current = chosen ?? versions.at(-1);
   const [target, setTarget] = useState("");
+  const [editing, setEditing] = useState(false);
   return <article className="cheat-resource">
     <div className="cheat-row">
       <h3>{chosen && <strong>★ 默认 · </strong>}{m.name}</h3>
@@ -70,12 +96,12 @@ function Resource({ item, game, games, save }: { item: Item; game?: Entry; games
         ? release(current) + " · " + (current.data.features.length + current.data.entries.length) + " 项功能"
         : "暂无版本"}</small>
     </div>
-    <p>{current && downloaded(current) ? "已收录内容 · 兼容性待验证" : "待下载 · 兼容性未知"}
-      {" · 来源"}{m.source_url ? "未核验" : "缺失"} · 本机信任{["ct", "trainer"].includes(m.kind) ? "待运行副本复核" : "不适用"}</p>
+    <Availability key={current?.id} item={item} version={current} />
     {m.notes && <p>{m.notes}</p>}
     {versions.length > 0 && <History item={item} game={game} save={save} />}
-    <details>
+    <details onToggle={event => setEditing(event.currentTarget.open)}>
       <summary>编辑来源与关联</summary>
+      {editing && <>
       <LinkForm item={item} save={save} />
       <div className="cheat-row">
         <select aria-label="关联游戏" value={target} onChange={e => setTarget(e.target.value)}>
@@ -86,6 +112,7 @@ function Resource({ item, game, games, save }: { item: Item; game?: Entry; games
         {game && <button className="action" onClick={() => save({ kind: "associate", game: null, resource: item.id })}>解除关联</button>}
       </div>
       {game && <small>更换或解除关联会清除此资源在原游戏中的默认选择。</small>}
+      </>}
     </details>
   </article>;
 }
@@ -137,7 +164,7 @@ function Page({ catalog, initial, close, refresh }: {
     <div className="cheat-row">
       <input type="search" aria-label="搜索金手指" placeholder="搜索游戏、作者、功能、秘籍…" value={query} onChange={e => setQuery(e.target.value)} />
       {!game && <select aria-label="筛选资源" value={filter} onChange={e => setFilter(e.target.value)}>
-        {filters.map(f => <option key={f}>{f}</option>)}
+        {filters.map(f => <option key={f} disabled={f === "可能失效"}>{f === "可能失效" ? "可能失效（等待版本检测）" : f}</option>)}
       </select>}
     </div>
     {error && <p role="alert">{error}</p>}
@@ -151,7 +178,7 @@ function Page({ catalog, initial, close, refresh }: {
         </button>)}
       </details>}
       <div className="cheat-results" key={filter + ":" + focus}>
-        {!visible.length && <p role="status">{filter === "可能失效" ? "尚未开放游戏版本变化检测，暂无失效判断。" : "没有匹配的条目"}</p>}
+        {!visible.length && <p role="status">没有匹配的条目</p>}
         {visible.map(group => <section className="cheat-group" key={group.game?.entry_id ?? "orphans"}>
           <div className="cheat-row">
             <h3>{group.game ? label(group.game) : "未关联"} · {group.items.length ? group.items.length + " 份资源" : "未收录"}</h3>
@@ -173,7 +200,7 @@ function Page({ catalog, initial, close, refresh }: {
 export function mountCheats(changed: () => void) {
   const dialog = document.querySelector<HTMLDialogElement>("#cheats")!;
   const root = createRoot(document.querySelector("#cheats-content")!);
-  let catalog: Catalog | undefined;
+  const summaries = new Map<number, string>();
   let initial: number | undefined;
   let request = 0;
   const close = () => dialog.close();
@@ -184,11 +211,19 @@ export function mountCheats(changed: () => void) {
     try {
       const result = await window.__TAURI__.core.invoke<Catalog>("cheat_catalog");
       if (token !== request) return;
-      catalog = result;
+      summaries.clear();
+      for (const { game, items } of libraryView(result).groups) {
+        if (!game || !items.length) continue;
+        const lines = items.map(item => {
+          const choice = defaultVersion(item, game);
+          return (choice ? "★ " + release(choice) + " " : "") + kinds[item.metadata.kind] + " · " + item.metadata.name;
+        });
+        summaries.set(game.id, items.length + " 份金手指资源\n" + lines.join("\n"));
+      }
       if (dialog.open) root.render(<Page catalog={result} initial={initial} close={close} refresh={refresh} />);
     } catch (error) {
       if (token !== request) return;
-      catalog = undefined;
+      summaries.clear();
       if (dialog.open) root.render(<>
         <h2 id="cheats-heading">无法读取金手指</h2><p role="alert">{String(error)}</p>
         <button className="action" onClick={refresh}>重试</button>
@@ -206,14 +241,7 @@ export function mountCheats(changed: () => void) {
   document.querySelector<HTMLButtonElement>("#open-cheats")!.onclick = () => open();
 
   function summary(id: number) {
-    const game = catalog?.games.find(g => g.id === id);
-    if (!catalog || !game) return "";
-    const items = catalog.resources.filter(r => r.entry_id === game.entry_id);
-    if (!items.length) return "";
-    return items.length + " 份金手指资源\n" + items.map(item => {
-      const choice = item.versions.find(v => v.id === effective(game));
-      return (choice ? "★ " + release(choice) + " " : "") + kinds[item.metadata.kind] + " · " + item.metadata.name;
-    }).join("\n");
+    return summaries.get(id) ?? "";
   }
   function decorate(button: HTMLButtonElement, id: number) {
     button.querySelector(".cheat-badge")?.remove();

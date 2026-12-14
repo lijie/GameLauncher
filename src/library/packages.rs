@@ -428,15 +428,23 @@ impl Library {
         Ok(id)
     }
 
-    fn write_originals(&self, files: &[FileRef], root: &Path) -> Result<()> {
-        check_files(files.iter().map(|f| f.path.as_str()))?;
-        for file in files {
-            let bytes: Vec<u8> = self.0.query_row(
+    fn read_original(&self, file: &FileRef) -> Result<Vec<u8>> {
+        let bytes: Vec<u8> = self
+            .0
+            .query_row(
                 "SELECT bytes FROM cheat_objects WHERE id=?1",
                 [&file.object_id],
                 |r| r.get(0),
-            )?;
-            ensure!(digest(&bytes) == file.object_id, "原件损坏");
+            )
+            .context("原件缺失或无法读取")?;
+        ensure!(digest(&bytes) == file.object_id, "原件损坏");
+        Ok(bytes)
+    }
+
+    fn write_originals(&self, files: &[FileRef], root: &Path) -> Result<()> {
+        check_files(files.iter().map(|f| f.path.as_str()))?;
+        for file in files {
+            let bytes = self.read_original(file)?;
             let path = root.join(&file.path);
             fs::create_dir_all(path.parent().unwrap())?;
             fs::File::create_new(path)?.write_all(&bytes)?;

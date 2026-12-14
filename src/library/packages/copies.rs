@@ -52,21 +52,53 @@ impl RuntimeCopy {
     }
 
     fn fingerprint(&self, tree: &Tree) -> Result<String> {
-        if tree.len() == 1 && tree.contains_key(self.entry()) {
-            let hash = &tree[self.entry()];
-            return Ok(if self.metadata.kind == Kind::Ct {
-                hash.clone()
-            } else {
-                format!("trainer:{hash}")
-            });
-        }
-        // Sorted paths, unambiguous framing and a distinct namespace from raw CT hashes.
-        let bytes = serde_json::to_vec(&(self.metadata.kind, self.entry(), tree))?;
-        Ok(format!("tree-v1:{}", digest(&bytes)))
+        fingerprint(self.metadata.kind, self.entry(), tree)
     }
 }
 
+fn fingerprint(kind: Kind, entry: &str, tree: &Tree) -> Result<String> {
+    if tree.len() == 1 && tree.contains_key(entry) {
+        let hash = &tree[entry];
+        return Ok(if kind == Kind::Ct {
+            hash.clone()
+        } else {
+            format!("trainer:{hash}")
+        });
+    }
+    // Sorted paths, unambiguous framing and a distinct namespace from raw CT hashes.
+    let bytes = serde_json::to_vec(&(kind, entry, tree))?;
+    Ok(format!("tree-v1:{}", digest(&bytes)))
+}
+
 impl Library {
+    fn has_local_trust(&self, fingerprint: &str) -> Result<bool> {
+        let trusted = self
+            .0
+            .prepare("SELECT 1 FROM local_cheat_trust WHERE fingerprint=?1")?
+            .exists([fingerprint])?;
+        Ok(trusted)
+    }
+
+    /// Report trust for intact originals only. Opening still requires a fresh copy review.
+    pub fn inspect_originals(&self, resource: &str, version: &str) -> Result<bool> {
+        let data = self
+            .cheat_versions(resource)?
+            .into_iter()
+            .find(|v| v.id == version)
+            .context("找不到版本")?
+            .data;
+        let entry = data.entry_path.as_deref().context("没有运行入口")?;
+        let kind = entry_kind(entry).context("无效运行入口")?;
+        check_files(data.files.iter().map(|f| f.path.as_str()))?;
+        let mut tree = Tree::new();
+        for file in &data.files {
+            self.read_original(file)?;
+            tree.insert(file.path.clone(), file.object_id.clone());
+        }
+        ensure!(tree.contains_key(entry), "缺少入口文件");
+        self.has_local_trust(&fingerprint(kind, entry, &tree)?)
+    }
+
     pub fn create_runtime_copy(&self, resource: &str, version: &str) -> Result<RuntimeCopy> {
         let parent = self
             .cheat_versions(resource)?
@@ -111,10 +143,7 @@ impl Library {
             .map(|f| (f.path.clone(), f.object_id.clone()))
             .collect();
         let fingerprint = copy.fingerprint(&tree)?;
-        let trusted = self
-            .0
-            .prepare("SELECT 1 FROM local_cheat_trust WHERE fingerprint=?1")?
-            .exists([&fingerprint])?;
+        let trusted = self.has_local_trust(&fingerprint)?;
         Ok(CopyReview {
             metadata: copy.metadata.clone(),
             entry: copy.entry().into(),

@@ -42,13 +42,19 @@ export function downloaded({ data }: Version) {
   return data.entries.length > 0 || data.files.length > 0;
 }
 
-function matches(item: Item, filter: string) {
+export function defaultVersion(item: Item, game?: Entry) {
+  const id = game?.defaults.local ?? game?.defaults.shared;
+  return id ? item.versions.find(v => v.id === id) : undefined;
+}
+
+function matches(item: Item, filter: string, game?: Entry) {
+  const current = defaultVersion(item, game) ?? item.versions.at(-1);
   switch (filter) {
     case "未关联": return !item.entry_id;
     case "待整理": return !item.entry_id || !item.metadata.author.trim() || !item.metadata.source_url.trim();
-    case "待下载": return !item.versions.some(downloaded);
-    case "待验证": return item.versions.some(downloaded);
-    case "可能失效": return false; // Compatibility evidence arrives with ticket 16.
+    case "待下载": return !current || !downloaded(current);
+    case "待验证": return current && downloaded(current);
+
     default: return filter === "全部";
   }
 }
@@ -77,7 +83,7 @@ export function libraryView({ games, resources }: Catalog, filter = "全部", qu
     if (!items.length && game && ["全部", "未收录"].includes(filter) && includes(title)) {
       groups.push({ game, items });
     }
-    const selected = items.filter(item => matches(item, filter) && (!query.trim() ||
+    const selected = items.filter(item => matches(item, filter, game) && (!query.trim() ||
       includes(title + " " + searchable([item.metadata, ...item.versions.map(v => v.data)]).toLowerCase())));
     if (selected.length) groups.push({ game, items: selected });
   }

@@ -39,7 +39,7 @@ pub(super) enum Change {
     },
     Default {
         game: i64,
-        local: bool,
+        scope: Scope,
         version: Option<String>,
     },
     Source {
@@ -93,13 +93,9 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
         Change::Associate { resource, game } => library.associate_cheat(&resource, game),
         Change::Default {
             game,
-            local,
+            scope,
             version,
-        } => library.set_cheat_default(
-            game,
-            if local { Scope::Local } else { Scope::Shared },
-            version.as_deref(),
-        ),
+        } => library.set_cheat_default(game, scope, version.as_deref()),
         Change::Source { resource, url } => {
             library.update_cheat_source(&resource, source_url(&url)?)
         }
@@ -124,6 +120,22 @@ pub(super) fn cheat_catalog(state: State<'_, Desktop>) -> Result<Catalog, String
 pub(super) fn change_cheat(state: State<'_, Desktop>, change: Change) -> Result<(), String> {
     let mut library = state.library.lock().map_err(|e| e.to_string())?;
     apply(&mut library, change).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub(super) async fn inspect_cheat(
+    state: State<'_, Desktop>,
+    resource: String,
+    version: String,
+) -> Result<bool, String> {
+    let directory = state.directory.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Library::open(&directory)
+            .and_then(|db| db.inspect_originals(&resource, &version))
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -176,12 +188,12 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        for (local, version) in [(true, &first), (false, &second)] {
+        for (scope, version) in [(Scope::Local, &first), (Scope::Shared, &second)] {
             apply(
                 &mut db,
                 Change::Default {
                     game,
-                    local,
+                    scope,
                     version: Some(version.clone()),
                 },
             )?;
@@ -205,7 +217,7 @@ mod tests {
             &mut db,
             Change::Default {
                 game,
-                local: true,
+                scope: Scope::Local,
                 version: None,
             },
         )?;
@@ -225,7 +237,7 @@ mod tests {
                 &mut db,
                 Change::Default {
                     game,
-                    local: false,
+                    scope: Scope::Shared,
                     version: Some(second)
                 }
             )
@@ -234,6 +246,24 @@ mod tests {
         let snapshot = catalog(&db)?;
         assert!(snapshot.resources[0].entry_id.is_none());
         assert_eq!(snapshot.games[0].defaults.effective(), None);
+        Ok(())
+    }
+    #[test]
+    fn checking_a_version_distinguishes_missing_originals_from_trusted_content()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let path = dir.path().join("fixture.ct");
+        std::fs::write(&path, "fixture")?;
+        let resource = db.import_package(&packages::validate_package(&path, None)?)?;
+        let mut version = db.cheat_versions(&resource)?.remove(0);
+        assert!(!db.inspect_originals(&resource, &version.id)?);
+        let copy = db.create_runtime_copy(&resource, &version.id)?;
+        db.confirm_copy(&copy, &db.review_copy(&copy)?.fingerprint)?;
+        assert!(db.inspect_originals(&resource, &version.id)?);
+        version.data.files[0].object_id = "missing".into();
+        let broken = db.append_cheat_version(&resource, Kind::Ct, &version.data)?;
+        assert!(db.inspect_originals(&resource, &broken).is_err());
         Ok(())
     }
 }
