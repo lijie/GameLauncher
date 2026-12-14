@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod cheats;
 mod online_covers;
 mod updates;
 
@@ -460,6 +461,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             games,
             library_overview,
+            cheats::cheat_catalog,
+            cheats::change_cheat,
             add_game,
             game_details,
             edit_game,

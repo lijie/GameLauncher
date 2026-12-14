@@ -584,3 +584,57 @@ main { padding-bottom: clamp(24px, 5vw, 64px); }
   background: var(--panel); color: inherit; border: 1px solid var(--border);
   border-radius: 14px; box-shadow: 0 6px 24px var(--shadow); cursor: pointer;
 }
+.game-entry { position: relative; }
+.cheat-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 3px 8px;
+  border-radius: 12px;
+  font-size: .75rem;
+  color: var(--accent-text);
+  background: var(--accent);
+  box-shadow: 0 2px 6px var(--shadow);
+}
+#cheats { width: min(950px, calc(100% - 32px)); }
+#cheats-content { display: grid; gap: 14px; overflow-wrap: anywhere; }
+#cheats-content > * { min-width: 0; }
+#cheats-content :is(h2, h3, p) { margin: 0; }
+#cheats-content h3 { font-size: 1rem; }
+#cheats-content small, #cheats-content p { font-size: .85rem; color: var(--muted); }
+#cheats-content [role=alert] { color: var(--error); }
+.cheat-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cheat-row > :is(input, select, h2, h3) { flex: 1 1 180px; }
+#cheats-content :is(input, select) {
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+#cheats-content .action { min-height: 32px; padding: 5px 12px; font-size: .85rem; }
+.cheat-results {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  max-height: 49vh;
+  overflow: auto;
+  padding: 5px;
+  margin: -5px;
+}
+.cheat-group, .cheat-resource, .cheat-version {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--control);
+  border: 1px solid var(--border);
+}
+.cheat-resource { background: var(--panel); }
+.cheat-version { margin-top: 8px; }
+.cheat-resource summary { cursor: pointer; color: var(--highlight); }
+.cheat-resource strong, .cheat-group b { color: var(--highlight); }
+.cheat-resource p { white-space: pre-wrap; }
+@media (max-width: 620px) {
+  #selected-game { grid-template-columns: minmax(0, 1fr); }
+  .selected-actions { flex-wrap: wrap; }
+}

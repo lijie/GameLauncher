@@ -116,6 +116,7 @@ pub struct VersionData {
     pub personal: bool,
 }
 
+#[derive(Serialize)]
 pub struct Version {
     pub id: String,
     pub data: VersionData,
@@ -127,7 +128,7 @@ pub enum Scope {
 }
 
 /// Version IDs uniquely identify both the release and its owning resource.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Default, Debug, PartialEq, Serialize)]
 pub struct Defaults {
     pub shared: Option<String>,
     pub local: Option<String>,
@@ -227,6 +228,19 @@ impl Library {
         )?;
         tx.commit()?;
         Ok(id)
+    }
+
+    pub fn update_cheat_source(&mut self, resource: &str, url: &str) -> Result<()> {
+        super::packages::validate_link(url)?;
+        ensure!(
+            self.0.execute(
+                "UPDATE cheat_resources SET metadata = json_set(metadata, '$.source_url', ?2)
+                 WHERE id = ?1",
+                params![resource, url],
+            )? == 1,
+            "找不到资源"
+        );
+        Ok(())
     }
 
     pub fn cheat_resources(&self) -> Result<Vec<Resource>> {

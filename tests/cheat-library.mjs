@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { libraryView } from "../ui/cheat-library.ts";
+
+const games = ["甲", "乙"].map((title, id) => ({ title, id, entry_id: title, defaults: {} }));
+const item = (id, entry_id, author) => ({
+  id, entry_id, metadata: { name: id, author, kind: "link", source_url: "https://example.org" }, versions: [],
+});
+const catalog = { games, resources: [item("A", "甲", "Rose"), item("B", "甲", ""), item("C", null, "李")] };
+
+test("coverage counts each game once and separates missing games from unassociated resources", () => {
+  const view = libraryView(catalog);
+  assert.deepEqual(view.counts, { covered: 1, games: 2, resources: 3 });
+  assert.deepEqual(libraryView(catalog, "未收录").groups.map(g => g.game.title), ["乙"]);
+  assert.deepEqual(libraryView(catalog, "未关联").groups.flatMap(g => g.items.map(i => i.id)), ["C"]);
+  assert.deepEqual(libraryView({ games: [], resources: [] }).counts, { covered: 0, games: 0, resources: 0 });
+});
+
+test("search includes older features and text, combines filters, and never turns a nonmatch into a missing game", () => {
+  const text = item("攻略", "甲", "Rose");
+  text.metadata.kind = "text";
+  text.versions = [
+    { data: { features: [{ zh: "无限体力" }], entries: [{ usage: "按回车" }], files: [] } },
+    { data: { features: [], entries: [{ content: "示例" }], files: [] } },
+  ];
+  const ids = (filter, query) => libraryView({ games, resources: [text, ...catalog.resources] }, filter, query)
+    .groups.flatMap(g => g.items.map(i => i.id));
+  assert.deepEqual(ids("待验证", "ROSe 体力"), ["攻略"]);
+  assert.deepEqual(ids("全部", "回车"), ["攻略"]);
+  assert.deepEqual(ids("待下载", "甲"), ["A", "B"]);
+  assert.deepEqual(ids("待整理", ""), ["B", "C"]);
+  assert.deepEqual(ids("可能失效", ""), []);
+  assert.equal(libraryView(catalog, "未收录", "甲").groups.length, 0);
+});

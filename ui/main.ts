@@ -1,3 +1,4 @@
+import { mountCheats } from "./cheats";
 import { startUpdates } from "./updates";
 import { mountAddGameButton } from "./add-game-button";
 import { mountAppearance } from "./appearance";
@@ -576,6 +577,15 @@ function gameAction(game: Game, label: string, onClick: () => void): HTMLButtonE
   return button;
 }
 
+const gameCheats = document.querySelector<HTMLButtonElement>("#game-cheats")!;
+const cheats = mountCheats(() => {
+  for (const card of library.querySelectorAll<HTMLElement>(".game")) {
+    cheats.decorate(card.querySelector(".game-entry")!, Number(card.dataset.gameId));
+  }
+  if (selectedGame) gameCheats.title = cheats.summary(selectedGame.id);
+});
+gameCheats.onclick = () => { if (selectedGame) cheats.open(selectedGame.id); };
+
 function gameCard(game: GameOverview): HTMLElement {
   const card = document.createElement("article");
   card.className = "game";
@@ -604,6 +614,13 @@ function gameCard(game: GameOverview): HTMLElement {
   title.className = "game-title";
   title.textContent = game.title;
   entry.append(cover, title);
+  cheats.decorate(entry, game.id);
+  entry.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    selectGame(game);
+    setGameActionsOpen(true);
+    gameActions.querySelector("button")?.focus();
+  });
   card.append(entry);
   return card;
 }
@@ -626,6 +643,19 @@ function positionGameActions(): void {
 
 function renderGameActions(game: Game): void {
   const actions = [gameAction(game, "游玩记录", () => { void showPlayHistory(game); })];
+  actions.push(gameAction(game, "管理金手指", () => cheats.open(game.id)));
+  for (const [label, reason] of [
+    ["使用金手指启动", "等待存档保护与启动检查"],
+    ["打开金手指", "等待工具配置和本机许可复核"],
+    ["金手指速查", "速查窗口尚未开放"],
+    ["查找金手指", "搜索提示词尚未开放"],
+  ]) {
+    const button = gameAction(game, label, () => {});
+    button.disabled = true;
+    button.title = reason;
+    button.setAttribute("aria-label", label + " · " + reason);
+    actions.push(button);
+  }
   actions.push(gameAction(game, "打开截图文件夹", () => {
     void invoke("open_screenshots", { id: game.id }).catch(error => {
       status.textContent = "无法打开截图文件夹 · " + String(error);
@@ -696,6 +726,7 @@ function selectGame(game: GameOverview | undefined): void {
     return;
   }
   selectedTitle.textContent = game.title;
+  gameCheats.title = cheats.summary(game.id);
   gameAdded.textContent = game.added_unix_ms === null ? "未知" : playedDate.format(game.added_unix_ms);
   const reason = showingArchive ? "游戏已归档" : game.installed ? "" : "未配置本机安装";
   playGame.disabled = Boolean(reason);
@@ -777,6 +808,7 @@ async function loadLibrary(message?: string, archived = showingArchive, preferre
     const receivedAt = performance.now();
     games = entries;
     showingArchive = archived;
+    void cheats.refresh();
     archiveToggle.setAttribute("aria-pressed", String(archived));
     addGameHost.hidden = archived;
     const previousId = selectedGame?.id;
