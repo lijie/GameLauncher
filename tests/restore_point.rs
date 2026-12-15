@@ -159,7 +159,6 @@ impl Fixture {
 fn cli(data: &Path, args: &[&str], mode: &str) -> Output {
     Command::new(CLI)
         .env("GAME_LAUNCHER_DATA_DIR", data)
-        .env("GAME_LAUNCHER_TOOL_TEST", "1")
         .env("FAKE_TOOL_LOG", data.join("tool log"))
         .env("FAKE_TOOL_MODE", mode)
         .args(args)

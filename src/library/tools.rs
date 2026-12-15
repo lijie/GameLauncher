@@ -54,6 +54,41 @@ pub(super) fn migrate_runs(db: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
+/// Version 13: the player's explicit per-device choice to always launch with cheats,
+/// and the save versions that bracket a session (restore point before, save after).
+pub(super) fn migrate_launch(db: &rusqlite::Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE local_cheat_preference (
+             game_id INTEGER PRIMARY KEY NOT NULL REFERENCES games(id)
+         );
+         ALTER TABLE play_sessions ADD COLUMN restore_point TEXT;
+         ALTER TABLE play_sessions ADD COLUMN exit_save TEXT;
+         ALTER TABLE tool_runs ADD COLUMN release TEXT;
+         PRAGMA user_version = 13;",
+    )?;
+    Ok(())
+}
+
+/// How the play button launches a game on this device, and what a cheat launch opens.
+#[derive(Debug, Serialize)]
+pub struct CheatPlan {
+    /// Set only by the player for this device. Launches never change it.
+    pub always: bool,
+    /// The effective default version, if it is something that can be opened.
+    pub tool: Option<PlannedTool>,
+    /// Why there is nothing to open, when `tool` is None.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlannedTool {
+    pub resource: String,
+    pub version: String,
+    pub name: String,
+    pub kind: Kind,
+    pub timing: Timing,
+}
+
 /// What happened to the request. `Opened` only means Windows started a process;
 /// it never claims the table loaded or any cheat took effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +122,8 @@ pub struct ToolRun {
     pub resource_id: String,
     pub version_id: String,
     pub name: String,
+    /// The version label when the run was requested, kept as a snapshot.
+    pub release: Option<String>,
     pub timing: Timing,
     /// Opened separately while the game was already running, without a restore point.
     pub while_running: bool,
@@ -98,6 +135,24 @@ pub struct ToolRun {
 
 fn to_column<T: Serialize>(value: &T) -> Result<String> {
     Ok(serde_json::to_string(value)?)
+}
+
+/// One play session with tools, or one request whose game never started.
+/// Only what was requested is recorded; nothing claims a cheat took effect.
+#[derive(Debug, Serialize)]
+pub struct CheatSession {
+    pub session_id: Option<i64>,
+    pub started_unix_ms: u64,
+    /// None while the game is running or when it never started.
+    pub duration_ms: Option<u64>,
+    /// The game has not exited yet.
+    pub running: bool,
+    /// Save version kept before any process started. None when opened while running
+    /// or when nothing could be kept.
+    pub restore_point: Option<String>,
+    /// Save version written after the game exited.
+    pub exit_save: Option<String>,
+    pub runs: Vec<ToolRun>,
 }
 
 fn from_column<T: serde::de::DeserializeOwned>(raw: String) -> rusqlite::Result<T> {
@@ -305,6 +360,132 @@ impl Library {
         Ok(())
     }
 
+    /// The local launch preference and the effective default version for `game`.
+    pub fn cheat_plan(&self, game: i64) -> Result<CheatPlan> {
+        let always = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_cheat_preference WHERE game_id = ?1)",
+            [game],
+            |row| row.get(0),
+        )?;
+        let (tool, reason) = match self.planned_tool(game)? {
+            Ok(tool) => (Some(tool), None),
+            Err(reason) => (None, Some(reason.to_owned())),
+        };
+        Ok(CheatPlan { always, tool, reason })
+    }
+
+    fn planned_tool(&self, game: i64) -> Result<Result<PlannedTool, &'static str>> {
+        let defaults = self.cheat_defaults(game)?;
+        let Some(version) = defaults.effective() else {
+            return Ok(Err("尚未设置默认金手指，请在管理中为此游戏选择默认版本"));
+        };
+        let resource: String = self.0.query_row(
+            "SELECT resource_id FROM cheat_versions WHERE id = ?1",
+            [version],
+            |row| row.get(0),
+        )?;
+        let metadata = self.resource_metadata(&resource)?;
+        let timing = match metadata.kind {
+            Kind::Text => return Ok(Err("默认资源是文本秘籍，只能查看和复制")),
+            Kind::Link => return Ok(Err("默认资源仅有链接，没有可打开的文件")),
+            Kind::Ct => Timing::AfterGame,
+            Kind::Trainer => self.trainer_timing(&resource)?,
+        };
+        let downloaded = self
+            .cheat_versions(&resource)?
+            .iter()
+            .any(|v| v.id == version && !v.data.files.is_empty());
+        if !downloaded {
+            return Ok(Err("默认版本的文件尚未下载"));
+        }
+        Ok(Ok(PlannedTool {
+            resource,
+            version: version.to_owned(),
+            name: metadata.name,
+            kind: metadata.kind,
+            timing,
+        }))
+    }
+
+    /// Only the player sets this, for the local installation on this device.
+    pub fn set_cheat_preference(&self, game: i64, always: bool) -> Result<()> {
+        if always {
+            ensure!(
+                self.0.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM installations WHERE game_id = ?1)",
+                    [game],
+                    |row| row.get::<_, bool>(0),
+                )?,
+                "请先配置本机安装"
+            );
+            self.0.execute(
+                "INSERT OR IGNORE INTO local_cheat_preference VALUES (?1)",
+                [game],
+            )?;
+        } else {
+            self.0
+                .execute("DELETE FROM local_cheat_preference WHERE game_id = ?1", [game])?;
+        }
+        Ok(())
+    }
+
+    /// Link the save versions that bracket a session: the restore point kept before
+    /// any process started, and the save written after the game exited.
+    pub(crate) fn record_session_saves(
+        &self,
+        session: i64,
+        restore_point: Option<&str>,
+        exit_save: Option<&str>,
+    ) -> Result<()> {
+        self.0.execute(
+            "UPDATE play_sessions SET restore_point = COALESCE(?2, restore_point),
+                 exit_save = COALESCE(?3, exit_save) WHERE id = ?1",
+            params![session, restore_point, exit_save],
+        )?;
+        Ok(())
+    }
+
+    /// Cheat launches and tool requests, newest first: every session that kept a restore
+    /// point or requested a tool, with its runs and the saves around it. Requests whose
+    /// game never started stand alone.
+    pub fn cheat_history(&self, game: i64) -> Result<Vec<CheatSession>> {
+        let mut runs = self.tool_runs(game)?;
+        let mut query = self.0.prepare(
+            "SELECT id, started_unix_ms, duration_ms, ended_unix_ms IS NULL, restore_point, exit_save
+             FROM play_sessions WHERE game_id = ?1 AND (restore_point IS NOT NULL
+                 OR id IN (SELECT session_id FROM tool_runs WHERE game_id = ?1))",
+        )?;
+        let mut sessions = query
+            .query_map([game], |r| {
+                let running: bool = r.get(3)?;
+                Ok(CheatSession {
+                    session_id: Some(r.get(0)?),
+                    started_unix_ms: r.get(1)?,
+                    // Checkpoints fill the duration while the game runs; only a finished one counts.
+                    duration_ms: if running { None } else { r.get(2)? },
+                    running,
+                    restore_point: r.get(4)?,
+                    exit_save: r.get(5)?,
+                    runs: Vec::new(),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for session in &mut sessions {
+            session.runs = runs.extract_if(.., |run| run.session_id == session.session_id).collect();
+        }
+        sessions.extend(runs.into_iter().map(|run| CheatSession {
+            session_id: None,
+            started_unix_ms: run.requested_unix_ms,
+            duration_ms: None,
+            running: false,
+            restore_point: None,
+            exit_save: None,
+            runs: vec![run],
+        }));
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.started_unix_ms));
+        Ok(sessions)
+    }
+
     pub(crate) fn record_tool_run(
         &self,
         game: i64,
@@ -316,8 +497,8 @@ impl Library {
     ) -> Result<i64> {
         self.0.execute(
             "INSERT INTO tool_runs (game_id, session_id, resource_id, version_id, name, timing,
-                 while_running, requested_unix_ms, outcome, detail)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 while_running, requested_unix_ms, outcome, detail, release)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 game,
                 session,
@@ -328,7 +509,8 @@ impl Library {
                 while_running,
                 crate::session::unix_ms()?,
                 to_column(&outcome)?,
-                detail
+                detail,
+                launch.release
             ],
         )?;
         Ok(self.0.last_insert_rowid())
@@ -354,7 +536,7 @@ impl Library {
     pub fn tool_runs(&self, game: i64) -> Result<Vec<ToolRun>> {
         let mut query = self.0.prepare(
             "SELECT id, session_id, resource_id, version_id, name, timing, while_running,
-                    requested_unix_ms, outcome, detail, ended
+                    requested_unix_ms, outcome, detail, ended, release
              FROM tool_runs WHERE game_id = ?1 ORDER BY id",
         )?;
         let rows = query.query_map([game], |r| {
@@ -370,6 +552,7 @@ impl Library {
                 outcome: from_column(r.get(8)?)?,
                 detail: r.get(9)?,
                 end: r.get::<_, Option<String>>(10)?.map(from_column).transpose()?,
+                release: r.get(11)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -384,6 +567,12 @@ impl Library {
             Kind::Link => bail!("仅有链接，没有可运行的文件"),
             Kind::Ct | Kind::Trainer => {}
         }
+        let release = self
+            .cheat_versions(resource)?
+            .into_iter()
+            .find(|v| v.id == version)
+            .map(|v| v.data.release)
+            .filter(|release| !release.is_empty());
         let copy = self.create_runtime_copy(resource, version)?;
         let entry = self.verified_entry(&copy)?;
         let (program, args, working_directory, timing) = if kind == Kind::Ct {
@@ -406,6 +595,7 @@ impl Library {
             resource: resource.to_owned(),
             version: version.to_owned(),
             name: metadata.name,
+            release,
             program,
             args,
             working_directory,
@@ -435,6 +625,7 @@ pub struct ToolLaunch {
     pub version: String,
     /// The resource name when the run was prepared, kept for the run record.
     pub name: String,
+    pub release: Option<String>,
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub working_directory: PathBuf,
@@ -447,6 +638,7 @@ pub struct LaunchIdentity {
     pub resource: String,
     pub version: String,
     pub name: String,
+    pub release: Option<String>,
     pub timing: Timing,
 }
 
@@ -456,6 +648,7 @@ impl ToolLaunch {
             resource: self.resource.clone(),
             version: self.version.clone(),
             name: self.name.clone(),
+            release: self.release.clone(),
             timing: self.timing,
         }
     }

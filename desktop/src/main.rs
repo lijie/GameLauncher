@@ -9,7 +9,7 @@ use game_launcher::{
     CoverEdit, DriveSettings, DriveSync, EntryDetails, Game, GameEdit, GameOverview, Installation,
     InstallationChoice, LaunchChoice, LaunchOutcome, Library, PlayStats, RestoreSelection,
     SaveSource, SaveStatus, SaveVersion, associate_game, configure_save_sync, cover_content_type,
-    data_dir, launch_with_choice, list_save_versions, restore_and_launch,
+    ToolRequest, data_dir, launch_with_tool, list_save_versions, restore_and_launch,
     save_status as read_save_status, snapshot_game, sync_drive,
 };
 use online_covers::{GameSave, OnlineCover, resolve_selection};
@@ -275,14 +275,16 @@ async fn launch_game(
     state: State<'_, Desktop>,
     id: i64,
     choice: Option<LaunchChoice>,
+    tool: Option<ToolRequest>,
 ) -> Result<LaunchOutcome, String> {
     let cli = state.cli.clone();
     run_operation(state.directory.clone(), move |directory| {
-        launch_with_choice(
+        launch_with_tool(
             &cli,
             directory,
             id,
             &choice.unwrap_or(LaunchChoice::Automatic),
+            tool.as_ref(),
         )
     })
     .await
@@ -488,6 +490,10 @@ fn main() {
             cheats::confirm_cheat_trust,
             cheats::revoke_cheat_trust,
             cheats::check_cheat_tool,
+            cheats::cheat_plan,
+            cheats::set_cheat_preference,
+            cheats::open_cheat_tool,
+            cheats::cheat_history,
             add_game,
             game_details,
             edit_game,

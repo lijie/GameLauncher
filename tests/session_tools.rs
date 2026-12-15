@@ -1,5 +1,5 @@
 #![cfg(windows)]
-//! Orchestrating a game with an external tool through the gated test entry.
+//! Orchestrating a game with an external tool through the session worker.
 //! The fake tool logs its own start and close events, independent of the launcher.
 use game_launcher::{
     Library,
@@ -58,7 +58,6 @@ impl Fixture {
     fn run(&self, args: &[&str], mode: &str) -> Output {
         Command::new(CLI)
             .env("GAME_LAUNCHER_DATA_DIR", self.data.path())
-            .env("GAME_LAUNCHER_TOOL_TEST", "1")
             .env("FAKE_TOOL_LOG", &self.log)
             .env("FAKE_TOOL_MODE", mode)
             .args(args)
@@ -376,19 +375,6 @@ fn opening_a_tool_needs_a_running_game() {
     let message = failure(output);
     assert!(message.contains("游戏未在运行"), "{message}");
     assert!(fixture.events("started").is_empty());
-}
-
-#[test]
-fn the_tool_entry_stays_closed_outside_tests() {
-    let fixture = Fixture::new();
-    let trainer = fixture.trainer(Timing::AfterGame);
-    let output = Command::new(CLI)
-        .env("GAME_LAUNCHER_DATA_DIR", fixture.data.path())
-        .args(["launch", &fixture.game, "--tool", &trainer.0, "--tool-version", &trainer.1])
-        .output()
-        .unwrap();
-    assert!(failure(output).contains("尚未开放"));
-    assert_eq!(fixture.game_starts(), 0);
 }
 
 #[test]

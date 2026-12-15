@@ -321,7 +321,9 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
             && (library.drive_root()?.is_some()
                 || details.save_sync.is_some() && !library.drive_confirmed()?)
         {
-            saves::save_after_play(&library, directory, id, &details)?;
+            let version = saves::save_after_play(&library, directory, id, &details)?;
+            // Like the restore point link, history is best-effort: the save itself is done.
+            let _ = library.record_session_saves(session_id, None, Some(&version.id));
         }
         Ok(())
     })();
@@ -454,6 +456,9 @@ fn begin(
     // The game is running: from here on nothing may stop the session from being tracked.
     for tool in owned.iter() {
         let _ = tool.link(&library, receipt.session_id);
+    }
+    if let Some(saves::RestorePoint::Created { version, .. }) = &restore_point {
+        let _ = library.record_session_saves(receipt.session_id, Some(&version.id), None);
     }
     // Sample the exit on its own thread, so a slow tool start or SQLite write cannot shift it.
     let elapsed_ms =

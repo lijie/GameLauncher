@@ -1,6 +1,6 @@
 use super::Desktop;
 use game_launcher::{
-    Library,
+    Library, ToolRequest, ToolStatus, open_tool_while_running,
     catalog::{Defaults, Kind, Metadata, Scope, TextEntry, Version},
     packages::{self, Duplicate, EntryRequired, Package, Revision},
     tools::{self, CheatEngine, Timing},
@@ -428,6 +428,49 @@ pub(super) async fn check_cheat_tool(
     version: String,
 ) -> Result<ToolCheck, String> {
     blocking(&state, move |db| check_tool(db, &resource, &version, &tools::system_clues())).await
+}
+
+#[tauri::command]
+pub(super) async fn cheat_plan(state: State<'_, Desktop>, id: i64) -> Result<tools::CheatPlan, String> {
+    blocking(&state, move |db| db.cheat_plan(id)).await
+}
+
+/// Only an explicit choice by the player changes this; launches never do.
+#[tauri::command]
+pub(super) async fn set_cheat_preference(
+    state: State<'_, Desktop>,
+    id: i64,
+    always: bool,
+) -> Result<tools::CheatPlan, String> {
+    blocking(&state, move |db| {
+        db.set_cheat_preference(id, always)?;
+        db.cheat_plan(id)
+    })
+    .await
+}
+
+/// Open a tool for a game that is already running, from its own session worker.
+#[tauri::command]
+pub(super) async fn open_cheat_tool(
+    state: State<'_, Desktop>,
+    id: i64,
+    tool: ToolRequest,
+) -> Result<ToolStatus, String> {
+    let cli = state.cli.clone();
+    let directory = state.directory.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        open_tool_while_running(&cli, &directory, id, &tool).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn cheat_history(
+    state: State<'_, Desktop>,
+    id: i64,
+) -> Result<Vec<tools::CheatSession>, String> {
+    blocking(&state, move |db| db.cheat_history(id)).await
 }
 
 #[tauri::command]

@@ -286,11 +286,22 @@ impl Library {
                 "UPDATE save_state SET game_id = ?2 WHERE game_id = ?1",
                 [source, target],
             )?;
+            // The launch preference belongs to the kept local installation.
+            transaction.execute("DELETE FROM local_cheat_preference WHERE game_id = ?1", [target])?;
+            transaction.execute(
+                "UPDATE local_cheat_preference SET game_id = ?2 WHERE game_id = ?1",
+                [source, target],
+            )?;
         } else {
             transaction.execute("DELETE FROM installations WHERE game_id = ?1", [source])?;
+            transaction.execute("DELETE FROM local_cheat_preference WHERE game_id = ?1", [source])?;
         }
         transaction.execute(
             "UPDATE play_sessions SET game_id = ?2 WHERE game_id = ?1",
+            [source, target],
+        )?;
+        transaction.execute(
+            "UPDATE tool_runs SET game_id = ?2 WHERE game_id = ?1",
             [source, target],
         )?;
         transaction.execute(

@@ -489,6 +489,8 @@ main { padding-bottom: clamp(24px, 5vw, 64px); }
 
 .selected-actions { display: flex; align-items: center; gap: 10px; width: fit-content; }
 #play-game { min-width: 116px; }
+#launch-message, .cheat-history li { white-space: pre-line; }
+.cheat-history li + li { margin-top: 8px; }
 #play-game[aria-disabled="true"] { cursor: progress; }
 .game-more-control { position: relative; }
 .game-more { min-width: 48px; }

@@ -61,7 +61,41 @@ type LaunchChoice = { kind: "automatic" | "continue_local" | "start_new" }
   | { kind: "share_version"; version: string; seen_heads: string[] }
   | { kind: "restore"; source: SaveSource; version: string };
 
-type LaunchOutcome = { status: "launched"; save_notice?: string } | {
+interface ToolRequest { resource: string; version: string }
+interface ToolStatus { name: string; state: "opened" | "failed" | "scheduled" | "manual"; message?: string }
+type RestorePoint = { status: "created"; version: SaveVersion; shared: boolean; notice?: string }
+  | { status: "unconfigured" | "no_local_save"; notice: string };
+interface CheatPlan {
+  always: boolean;
+  tool: (ToolRequest & { name: string; kind: "ct" | "trainer" }) | null;
+  reason: string | null;
+}
+interface ToolRun {
+  name: string;
+  release: string | null;
+  version_id: string;
+  requested_unix_ms: number;
+  while_running: boolean;
+  outcome: "opened" | "failed" | "cancelled";
+  detail: string | null;
+  end: "exited_first" | "closed" | "kept_open" | "not_closable" | null;
+}
+interface CheatSession {
+  session_id: number | null;
+  started_unix_ms: number;
+  duration_ms: number | null;
+  running: boolean;
+  restore_point: string | null;
+  exit_save: string | null;
+  runs: ToolRun[];
+}
+
+type LaunchOutcome = {
+  status: "launched";
+  save_notice?: string;
+  restore_point?: RestorePoint;
+  tools?: ToolStatus[];
+} | { status: "tool_blocked"; message: string } | {
   status: "needs_choice";
   message: string;
   local_save: boolean;
@@ -248,6 +282,12 @@ const launchLocal = document.querySelector<HTMLButtonElement>("#launch-local")!;
 const launchNew = document.querySelector<HTMLButtonElement>("#launch-new")!;
 const launchShareLocal = document.querySelector<HTMLButtonElement>("#launch-share-local")!;
 let launchTarget: Game | null = null;
+let launchTool: ToolRequest | null = null;
+const launchRepair = document.querySelector<HTMLButtonElement>("#launch-repair")!;
+const launchNormal = document.querySelector<HTMLButtonElement>("#launch-normal")!;
+const launchRetry = document.querySelector<HTMLButtonElement>("#launch-retry")!;
+const cheatLaunchNote = document.querySelector<HTMLParagraphElement>("#cheat-launch-note")!;
+const cheatPlans = new Map<number, CheatPlan>();
 let launchHeads: string[] = [];
 
 const playedDate = new Intl.DateTimeFormat(document.documentElement.lang, {
@@ -368,10 +408,63 @@ async function showPlayHistory(game: Game): Promise<void> {
       description.textContent = value;
       details.append(term, description);
     }
-    content.replaceChildren(details);
+    content.replaceChildren(details, await cheatHistory(game));
   } catch (error) {
     content.textContent = "无法读取游玩记录 · " + String(error);
   }
+}
+
+const runEnds = {
+  exited_first: "工具先退出", closed: "游戏退出后已请求关闭", kept_open: "关闭请求后仍保留（可能有未保存提示）",
+  not_closable: "无法请求关闭，已保留",
+};
+
+/** Opened tools only record that Windows started them; nothing claims a cheat took effect. */
+async function cheatHistory(game: Game): Promise<HTMLElement> {
+  const section = document.createElement("section");
+  const heading = document.createElement("h3");
+  heading.textContent = "已打开金手指";
+  section.append(heading);
+  let sessions: CheatSession[];
+  try {
+    sessions = await invoke<CheatSession[]>("cheat_history", { id: game.id });
+  } catch (error) {
+    const failed = document.createElement("p");
+    failed.textContent = "无法读取金手指历史 · " + String(error);
+    section.append(failed);
+    return section;
+  }
+  if (!sessions.length) {
+    const empty = document.createElement("p");
+    empty.textContent = "没有使用金手指的游玩记录。";
+    section.append(empty);
+    return section;
+  }
+  const list = document.createElement("ul");
+  list.className = "cheat-history";
+  for (const session of sessions) {
+    const item = document.createElement("li");
+    const lines = [formatPlayedTime(session.started_unix_ms) + (session.session_id === null ? " · 游戏未启动"
+      : session.running ? " · 游戏运行中" : " · 游玩 " + formatDuration(session.duration_ms ?? 0))];
+    if (!session.runs.length) lines.push("使用金手指启动 · 仅手动打开，启动器未打开工具");
+    for (const run of session.runs) {
+      const outcome = run.outcome === "opened" ? "已打开" : run.outcome === "failed" ? "未能打开" : "已取消";
+      lines.push([outcome + " " + run.name, run.release ?? "版本 " + run.version_id.slice(0, 8),
+        run.while_running ? "运行中打开" : "", run.end ? runEnds[run.end] : "", run.detail ?? ""]
+        .filter(Boolean).join(" · "));
+    }
+    if (session.session_id !== null) {
+      lines.push(session.restore_point ? "使用前恢复点 " + session.restore_point : "没有使用前恢复点");
+      lines.push(session.exit_save ? "退出存档 " + session.exit_save
+        : session.running ? "退出存档待生成" : "没有退出存档");
+    }
+    item.textContent = lines.join("\n");
+    list.append(item);
+  }
+  const note = document.createElement("p");
+  note.textContent = "「已打开」只表示启动器打开了工具，不代表表格已加载或效果已启用。存档版本可在「存档」中恢复。";
+  section.append(list, note);
+  return section;
 }
 
 function setSaveNotice(element: HTMLParagraphElement, message = ""): void {
@@ -510,18 +603,52 @@ saveRestoreLaunch.addEventListener("click", () => {
   });
 });
 
-async function launchForGame(game: Game, choice: LaunchChoice): Promise<void> {
+const toolStates = { opened: "已打开", failed: "未能打开", scheduled: "将延迟打开", manual: "仅手动打开" };
+
+/** What a launch with tools reports. "Opened" only means Windows started the tool. */
+function launchSummary(outcome: Extract<LaunchOutcome, { status: "launched" }>): string[] {
+  const notes = outcome.save_notice ? [outcome.save_notice] : [];
+  const point = outcome.restore_point;
+  if (point?.status === "created") notes.push("已保留使用前恢复点 " + formatPlayedTime(point.version.created_unix_ms));
+  if (point?.notice) notes.push(point.notice);
+  for (const tool of outcome.tools ?? []) {
+    notes.push(tool.name + " " + toolStates[tool.state] + (tool.message ? "（" + tool.message + "）" : ""));
+  }
+  return notes;
+}
+
+/** A blocked cheat launch offers repair, a normal launch or cancel instead of save choices. */
+function showLaunchChoices(blocked: boolean): void {
+  launchRepair.hidden = launchNormal.hidden = !blocked;
+  launchRetry.textContent = blocked ? "重试" : "重新检查";
+  if (blocked) {
+    launchLocal.hidden = launchNew.hidden = launchShareLocal.hidden = true;
+    launchVersionsLabel.hidden = launchVersions.hidden = launchRestore.hidden = launchShareVersion.hidden = true;
+  }
+}
+
+async function launchForGame(game: Game, choice: LaunchChoice, tool: ToolRequest | null = null): Promise<void> {
   launchFields.disabled = true;
   setSaveNotice(launchError);
-  status.textContent = "正在检查存档并启动 " + game.title + "…";
+  status.textContent = (tool ? "正在检查存档、保留恢复点并使用金手指启动 " : "正在检查存档并启动 ") + game.title + "…";
   try {
-    const outcome = await invoke<LaunchOutcome>("launch_game", { id: game.id, choice });
+    const outcome = await invoke<LaunchOutcome>("launch_game", { id: game.id, choice, tool });
     if (outcome.status === "launched") {
       if (launchDialog.open) launchDialog.close();
-      status.textContent = "已启动 " + game.title + (outcome.save_notice ? " · " + outcome.save_notice : "");
+      status.textContent = ["已启动 " + game.title, ...launchSummary(outcome)].join(" · ");
       return;
     }
     launchTarget = game;
+    launchTool = tool;
+    if (outcome.status === "tool_blocked") {
+      launchHeading.textContent = game.title + " · 无法使用金手指启动";
+      launchMessage.textContent = outcome.message + "。游戏未启动，可修复后重试、不使用金手指正常启动，或取消。";
+      status.textContent = "未启动 " + game.title + " · " + outcome.message;
+      showLaunchChoices(true);
+      if (!launchDialog.open) launchDialog.showModal();
+      return;
+    }
+    showLaunchChoices(false);
     launchHeads = outcome.heads;
     launchHeading.textContent = game.title + " · 存档接续";
     launchMessage.textContent = outcome.message;
@@ -544,9 +671,17 @@ async function launchForGame(game: Game, choice: LaunchChoice): Promise<void> {
 
 function launchAction(selector: string, choice: () => LaunchChoice): void {
   document.querySelector(selector)!.addEventListener("click", () => {
-    if (launchTarget) void launchForGame(launchTarget, choice());
+    if (launchTarget) void launchForGame(launchTarget, choice(), launchTool);
   });
 }
+launchNormal.addEventListener("click", () => {
+  if (launchTarget) void launchForGame(launchTarget, { kind: "automatic" });
+});
+launchRepair.addEventListener("click", () => {
+  const game = launchTarget;
+  launchDialog.close();
+  if (game) cheats.open(game.id);
+});
 
 launchAction("#launch-retry", () => ({ kind: "automatic" }));
 launchAction("#launch-local", () => ({ kind: "continue_local" }));
@@ -561,7 +696,7 @@ document.querySelector("#launch-cancel")!.addEventListener("click", () => launch
 launchDialog.addEventListener("cancel", event => {
   if (launchFields.disabled) event.preventDefault();
 });
-launchDialog.addEventListener("close", () => { launchTarget = null; });
+launchDialog.addEventListener("close", () => { launchTarget = launchTool = null; });
 
 function gameAction(game: Game, label: string, onClick: () => void): HTMLButtonElement {
   const button = document.createElement("button");
@@ -582,8 +717,56 @@ const cheats = mountCheats(() => {
   for (const card of library.querySelectorAll<HTMLElement>(".game")) {
     cheats.decorate(card.querySelector(".game-entry")!, Number(card.dataset.gameId));
   }
-  if (selectedGame) gameCheats.title = cheats.summary(selectedGame.id);
+  if (selectedGame) {
+    gameCheats.title = cheats.summary(selectedGame.id);
+    void refreshCheatPlan(selectedGame);
+  }
 });
+
+/** The play button launches normally unless the player chose otherwise on this device. */
+function showCheatPlan(game: Game): void {
+  const plan = cheatPlans.get(game.id);
+  const always = Boolean(plan?.always && plan.tool);
+  playGame.setAttribute("aria-label", (always ? "使用金手指启动 " : "正常启动 ") + game.title);
+  playGame.title = always ? "本机设置为始终使用金手指启动" : "";
+  setSaveNotice(cheatLaunchNote, !plan?.always || playGame.disabled ? ""
+    : plan.tool ? "本机设置为始终使用金手指启动 · " + plan.tool.name + "。可在「...」中单次正常启动。"
+      : "本机设置为始终使用金手指启动，但" + (plan.reason ?? "默认金手指不可用") + "，将正常启动。");
+}
+
+/** Bumped by every plan read or preference change, so an older read never wins. */
+const planRequests = new Map<number, number>();
+function nextPlanRequest(id: number): number {
+  const request = (planRequests.get(id) ?? 0) + 1;
+  planRequests.set(id, request);
+  return request;
+}
+
+async function refreshCheatPlan(game: Game): Promise<void> {
+  const request = nextPlanRequest(game.id);
+  const before = JSON.stringify(cheatPlans.get(game.id));
+  let plan: CheatPlan;
+  try {
+    plan = await invoke<CheatPlan>("cheat_plan", { id: game.id });
+  } catch (error) {
+    plan = { always: false, tool: null, reason: "无法读取默认金手指 · " + String(error) };
+  }
+  if (planRequests.get(game.id) !== request) return;
+  cheatPlans.set(game.id, plan);
+  if (selectedGame?.id !== game.id || before === JSON.stringify(plan)) return;
+  showCheatPlan(game);
+  renderGameActions(game);
+}
+
+async function openToolWhileRunning(game: Game, tool: ToolRequest & { name: string }): Promise<void> {
+  status.textContent = "正在为运行中的 " + game.title + " 打开 " + tool.name + "…";
+  try {
+    const result = await invoke<ToolStatus>("open_cheat_tool", { id: game.id, tool });
+    status.textContent = result.name + " " + toolStates[result.state] + (result.message ? " · " + result.message : "");
+  } catch (error) {
+    status.textContent = "未能打开金手指 · " + String(error);
+  }
+}
 gameCheats.onclick = () => { if (selectedGame) cheats.open(selectedGame.id); };
 
 function gameCard(game: GameOverview): HTMLElement {
@@ -643,10 +826,43 @@ function positionGameActions(): void {
 
 function renderGameActions(game: Game): void {
   const actions = [gameAction(game, "游玩记录", () => { void showPlayHistory(game); })];
+  const plan = cheatPlans.get(game.id);
+  const tool = plan?.tool ?? null;
+  const blocked = showingArchive ? "游戏已归档" : !game.installed ? "未配置本机安装" : "";
+  const toolReason = blocked || (!plan ? "正在读取默认金手指" : plan.reason ?? "");
+  const guarded = (label: string, reason: string, onClick: () => void) => {
+    const button = gameAction(game, label, onClick);
+    if (reason) {
+      button.disabled = true;
+      button.title = reason;
+      button.setAttribute("aria-label", game.title + " · " + label + " · " + reason);
+    }
+    return button;
+  };
+  const launch = (with_tool: boolean) => () => {
+    if (!launchingSelected && !playGame.disabled) void launchSelected(game, with_tool ? tool : null);
+  };
+  actions.push(plan?.always && tool
+    ? guarded("本次正常启动", blocked, launch(false))
+    : guarded("本次使用金手指启动" + (tool ? " · " + tool.name : ""), toolReason, launch(true)));
+  actions.push(guarded("打开金手指（游戏运行中）", toolReason, () => {
+    if (tool) void openToolWhileRunning(game, tool);
+  }));
+  const always = guarded(plan?.always ? "取消始终使用金手指（本机）" : "始终使用金手指启动（本机）", blocked, () => {
+    const request = nextPlanRequest(game.id);
+    void invoke<CheatPlan>("set_cheat_preference", { id: game.id, always: !plan?.always }).then(next => {
+      if (planRequests.get(game.id) !== request) return;
+      cheatPlans.set(game.id, next);
+      if (selectedGame?.id === game.id) {
+        showCheatPlan(game);
+        renderGameActions(game);
+      }
+    }, error => { status.textContent = "无法保存启动偏好 · " + String(error); });
+  });
+  always.setAttribute("aria-pressed", String(Boolean(plan?.always)));
+  actions.push(always);
   actions.push(gameAction(game, "管理金手指", () => cheats.open(game.id)));
   for (const [label, reason] of [
-    ["使用金手指启动", "等待存档保护与启动检查"],
-    ["打开金手指", "等待工具配置和本机许可复核"],
     ["金手指速查", "速查窗口尚未开放"],
     ["查找金手指", "搜索提示词尚未开放"],
   ]) {
@@ -741,7 +957,9 @@ function selectGame(game: GameOverview | undefined): void {
   if (game.id !== previous?.id) {
     gameLastPlayed.textContent = gameTotalPlayed.textContent = "读取中…";
     void refreshSelectedStats();
+    void refreshCheatPlan(game);
   }
+  showCheatPlan(game);
 }
 
 moreActions.addEventListener("click", () => setGameActionsOpen(gameActions.hidden));
@@ -760,17 +978,22 @@ selectedActions.addEventListener("focusout", event => {
 document.addEventListener("pointerdown", event => {
   if (event.target instanceof Node && !selectedActions.contains(event.target)) setGameActionsOpen(false);
 });
-playGame.addEventListener("click", async () => {
-  if (!selectedGame || playGame.disabled || launchingSelected) return;
+async function launchSelected(game: Game, tool: ToolRequest | null): Promise<void> {
   launchingSelected = true;
   playGame.setAttribute("aria-disabled", "true");
   setGameActionsOpen(false);
   try {
-    await launchForGame(selectedGame, { kind: "automatic" });
+    await launchForGame(game, { kind: "automatic" }, tool);
   } finally {
     launchingSelected = false;
     playGame.removeAttribute("aria-disabled");
   }
+}
+
+playGame.addEventListener("click", () => {
+  if (!selectedGame || playGame.disabled || launchingSelected) return;
+  const plan = cheatPlans.get(selectedGame.id);
+  void launchSelected(selectedGame, plan?.always ? plan.tool : null);
 });
 
 function renderLibrary(preferredId = selectedGame?.id): HTMLImageElement[] {

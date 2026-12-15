@@ -8,18 +8,6 @@ use game_launcher::{
 };
 use std::path::PathBuf;
 
-/// Opening tools with a game stays a test entry until stage 04 protects saves first.
-const TOOL_TEST_GATE: &str = "GAME_LAUNCHER_TOOL_TEST";
-
-/// Clap guarantees `--tool` and `--tool-version` come together.
-fn tool_request(resource: String, version: String) -> Result<ToolRequest> {
-    anyhow::ensure!(
-        std::env::var(TOOL_TEST_GATE).as_deref() == Ok("1"),
-        "使用金手指启动尚未开放，仅供测试入口使用"
-    );
-    Ok(ToolRequest { resource, version })
-}
-
 #[derive(Parser)]
 #[command(about = "Windows 游戏启动器原型")]
 struct Cli {
@@ -141,14 +129,14 @@ enum Action {
         /// Require the Drive heads shown by the previous launch check.
         #[arg(long, conflicts_with_all = ["local", "start_new"])]
         expect_head: Vec<String>,
-        /// Test entry: cheat resource to open at its timing.
-        #[arg(long, hide = true, requires = "tool_version")]
+        /// Cheat resource to open at its timing, after a restore point is kept.
+        #[arg(long, requires = "tool_version")]
         tool: Option<String>,
-        #[arg(long, hide = true, requires = "tool")]
+        /// Version of `--tool` to open.
+        #[arg(long, requires = "tool")]
         tool_version: Option<String>,
     },
-    /// Test entry: open a tool for a game that is already running.
-    #[command(hide = true)]
+    /// Open a cheat tool for a game that is already running. No restore point is kept.
     OpenTool {
         id: i64,
         resource: String,
@@ -442,10 +430,10 @@ fn main() -> Result<()> {
             tool,
             tool_version,
         } => {
-            let tool = match tool.zip(tool_version) {
-                Some((resource, version)) => Some(tool_request(resource, version)?),
-                None => None,
-            };
+            // Clap guarantees `--tool` and `--tool-version` come together.
+            let tool = tool
+                .zip(tool_version)
+                .map(|(resource, version)| ToolRequest { resource, version });
             anyhow::ensure!(
                 expect_head.is_empty() || share_local || share_version.is_some(),
                 "--expect-head 需要与 --share-local 或 --share-version 一起使用"
@@ -497,7 +485,7 @@ fn main() -> Result<()> {
             resource,
             version,
         } => {
-            let tool = tool_request(resource, version)?;
+            let tool = ToolRequest { resource, version };
             let status = open_tool_while_running(&std::env::current_exe()?, &directory, id, &tool)?;
             println!("{}", serde_json::to_string(&status)?);
             if status.state == game_launcher::ToolState::Failed {

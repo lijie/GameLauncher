@@ -154,6 +154,6 @@ export function ToolPanel({ item, version, saveTiming }: {
       })}>运行前检查</button>
     </div>
     {status && <p role="status">{status}</p>}
-    <small>运行前检查只复核当前副本、本机信任和 CE，不会启动任何程序。随游戏启动将在存档保护完成后开放。</small>
+    <small>运行前检查只复核当前副本、本机信任和 CE，不会启动任何程序。</small>
   </details>;
 }
