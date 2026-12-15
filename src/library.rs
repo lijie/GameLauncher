@@ -1,5 +1,6 @@
 pub mod catalog;
 mod cheat_sync;
+pub mod compatibility;
 pub use cheat_sync::{Availability, CheatSync, Conflict};
 pub mod packages;
 mod drive;
@@ -231,7 +232,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 15 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 16 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -307,6 +308,9 @@ impl Library {
             }
             if version < 15 {
                 cheat_sync::migrate_merge(&migration)?;
+            }
+            if version < 16 {
+                compatibility::migrate(&migration)?;
             }
             migration.commit()?;
         }

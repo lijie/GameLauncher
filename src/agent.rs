@@ -2,11 +2,13 @@
 //! here can grant trust, run a file, delete a resource or change a default.
 use crate::Library;
 use crate::catalog::{Defaults, Kind, Resource, SourceStatus, Version};
+use crate::compatibility::{Compatibility, CompatibilityState, GameBuild};
 use crate::packages::{self, EntryRequired, Package, UnsupportedSchema};
 use crate::prompts::{self, Fields, Template};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -120,6 +122,9 @@ struct Catalog {
     games: Vec<GameRow>,
     resources: Vec<Resource>,
     conflicts: Vec<crate::Conflict>,
+    /// The executable build each game with resources reports on this device. Read once, so a
+    /// command never hashes the same executable twice.
+    builds: BTreeMap<i64, GameBuild>,
 }
 
 impl Catalog {
@@ -135,10 +140,18 @@ impl Catalog {
                 });
             }
         }
+        let resources = library.cheat_resources()?;
+        let needed = resources
+            .iter()
+            .filter_map(|resource| resource.entry_id.as_ref())
+            .filter_map(|entry| games.iter().find(|game| &game.entry_id == entry))
+            .map(|game| game.id);
+        let builds = library.game_builds(needed)?;
         Ok(Self {
             games,
-            resources: library.cheat_resources()?,
+            resources,
             conflicts: library.cheat_conflicts()?,
+            builds,
         })
     }
 
@@ -155,6 +168,7 @@ impl Catalog {
 struct View<'a> {
     resource: &'a Resource,
     game: Option<&'a GameRow>,
+    build: Option<&'a GameBuild>,
     versions: Vec<Version>,
     defaults: Defaults,
 }
@@ -165,12 +179,22 @@ impl<'a> View<'a> {
         Ok(Self {
             resource,
             game,
+            build: game.and_then(|game| catalog.builds.get(&game.id)),
             versions: library.cheat_versions(&resource.id)?,
             defaults: match game {
                 Some(game) => library.cheat_defaults(game.id)?,
                 None => Defaults::default(),
             },
         })
+    }
+
+    /// The player's mark against the current game build, or "unverified" when there is no game
+    /// to compare with.
+    fn compatibility(&self, library: &Library, version: &str) -> Result<Compatibility> {
+        match (self.game, self.build) {
+            (Some(game), Some(build)) => library.cheat_compatibility(game.id, version, build),
+            _ => Ok(Compatibility::unverified()),
+        }
     }
 
     /// The default version when it belongs to this resource, otherwise the latest.
@@ -188,14 +212,18 @@ impl<'a> View<'a> {
 
     fn version(&self, library: &Library, v: &Version, detailed: bool) -> Result<Value> {
         let d = &v.data;
+        let compatibility = self.compatibility(library, &v.id)?;
         let mut value = json!({
             "versionId": v.id,
             "release": d.release,
             "gameVersion": d.game_version,
             "channel": d.channel,
             "availability": library.cheat_availability(&v.id)?,
-            // Compatibility is only ever set by the player; a new version starts unverified.
-            "compatibility": "unverified",
+            // Only the player's mark and the observed game build decide this.
+            "compatibility": compatibility.state,
+            "compatibilityReason": compatibility.reason,
+            "verifiedAt": compatibility.verified_unix_ms,
+            "verifiedGameVersion": compatibility.verified_game_version,
             "personal": d.personal,
             "parentId": d.parent_id,
             "entry": d.entry_path,
@@ -242,6 +270,8 @@ impl<'a> View<'a> {
         value["authorUrl"] = json!(m.author_url);
         value["sourceUrl"] = json!(m.source_url);
         value["sourceStatus"] = json!(m.source_status);
+        // The executable read for this device, or why it could not be read.
+        value["gameBuild"] = json!(self.build);
         value["tags"] = json!(m.tags);
         value["pendingChoices"] = if detailed {
             json!(pending)
@@ -343,7 +373,8 @@ pub fn missing(library: &Library) -> Result<Report> {
     Ok(report)
 }
 
-/// Resources whose source failed, or with candidate versions newer than the chosen default.
+/// Resources whose source failed, whose game changed under the chosen version, or with candidate
+/// versions newer than the chosen default.
 pub fn outdated(library: &Library) -> Result<Report> {
     let catalog = Catalog::load(library)?;
     let mut report = Report::default();
@@ -353,6 +384,15 @@ pub fn outdated(library: &Library) -> Result<Report> {
         match resource.metadata.source_status {
             SourceStatus::Dead => reasons.push("source_dead"),
             SourceStatus::Unreachable => reasons.push("source_unreachable"),
+            _ => {}
+        }
+        let current_compatibility = match view.current() {
+            Some(version) => view.compatibility(library, &version.id)?,
+            None => Compatibility::unverified(),
+        };
+        match current_compatibility.state {
+            CompatibilityState::Stale => reasons.push("game_changed"),
+            CompatibilityState::Invalid => reasons.push("marked_invalid"),
             _ => {}
         }
         let candidates: Vec<&str> = view
@@ -373,6 +413,29 @@ pub fn outdated(library: &Library) -> Result<Report> {
             item["reasons"] = json!(reasons);
             item["sourceStatus"] = json!(resource.metadata.source_status);
             item["candidates"] = json!(candidates);
+            item["currentCompatibility"] = json!(current_compatibility);
+            if !candidates.is_empty() {
+                let details = view
+                    .versions
+                    .iter()
+                    .filter(|v| candidates.contains(&v.id.as_str()))
+                    .map(|v| {
+                        let d = &v.data;
+                        Ok(json!({
+                            "versionId": v.id,
+                            "release": d.release,
+                            "gameVersion": d.game_version,
+                            "channel": d.channel,
+                            "evidence": d.evidence,
+                            "features": d.features.len() + d.text_entries.len(),
+                            "files": d.files.len(),
+                            "availability": library.cheat_availability(&v.id)?,
+                            "compatibility": view.compatibility(library, &v.id)?.state,
+                        }))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                item["candidateDetails"] = json!(details);
+            }
             report.items.push(item);
         }
     }
@@ -622,9 +685,8 @@ fn is_batch(id: &str) -> bool {
     BATCH_TEMPLATES.contains(&id)
 }
 
-/// Fields the launcher can fill without asking: the chosen game, its executable, the resources it
-/// already has, and the games still waiting for one. The game version is left to the player, since
-/// a resource's target version is not evidence of the installed one.
+/// Fields the launcher can fill without asking: the chosen game, its executable and the version
+/// it reports on this device, the resources it already has, and the games still waiting for one.
 fn library_fields(library: &Library, catalog: &Catalog, game: Option<i64>) -> Result<Fields> {
     let mut fields = Fields {
         platform: "Windows".into(),
@@ -642,6 +704,18 @@ fn library_fields(library: &Library, catalog: &Catalog, game: Option<i64>) -> Re
             .and_then(|n| n.to_str())
         {
             fields.exe_name = exe.into();
+        }
+        // The installed executable is evidence; the player can still correct the field.
+        let build = catalog
+            .builds
+            .get(&entry.id)
+            .cloned()
+            .or_else(|| library.game_build(entry.id).ok());
+        if let Some(build) = build
+            && build.unreadable.is_none()
+            && !build.version.trim().is_empty()
+        {
+            fields.game_version = build.version;
         }
     }
     let mut lines = Vec::new();

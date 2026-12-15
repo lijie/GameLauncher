@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { defaultVersion, describeConflict, downloaded, filters, kinds, label, latestEdit, libraryView, syncLabel, syncState, type Catalog, type Conflict, type Entry, type Item, type Timing, type Version } from "./cheat-library";
+import { candidateVersions, compareVersions, compatibilityOf, compatibilityText, defaultVersion, describeConflict, downloaded, filters, kinds, label, latestEdit, libraryView, sourceLabels, syncLabel, syncState, type Catalog, type Conflict, type Entry, type Item, type Timing, type Version } from "./cheat-library";
 import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
@@ -18,6 +18,7 @@ type Change =
   | { kind: "timing"; resource: string; timing: Timing }
   | { kind: "notes"; version: string; instructions: string; features: Version["data"]["features"] }
   | { kind: "delete"; resource: string }
+  | { kind: "compatibility"; game: number; version: string; state: "verified" | "invalid" | null }
   | { kind: "resolve"; record: string; path: string; choice: number };
 type Save = (change: Change) => Promise<boolean>;
 
@@ -77,6 +78,7 @@ function NotesForm({ version, save }: { version: Version; save: Save }) {
 }
 
 function History({ item, game, save }: { item: Item; game?: Entry; save: Save }) {
+  const current = defaultVersion(item, game) ?? item.versions.at(-1);
   return <details>
     <summary>版本历史与默认选择（{item.versions.length}）</summary>
     {item.versions.slice().reverse().map(v => {
@@ -102,20 +104,52 @@ function History({ item, game, save }: { item: Item; game?: Entry; save: Save })
           })}
           {defaultVersion(item, game) === v && <strong>★ 当前默认</strong>}
         </div>}
+        {game && v.id !== current?.id && <CompatibilityActions item={item} game={game} version={v} save={save} />}
       </section>;
     })}
   </details>;
 }
 
-function Availability({ item, version, save }: { item: Item; version?: Version; save: Save }) {
+function CompatibilityActions({ item, game, version, save }: { item: Item; game: Entry; version: Version; save: Save }) {
+  const state = compatibilityOf(item, version);
+  const mark = (state: "verified" | "invalid" | null) =>
+    save({ kind: "compatibility", game: game.id, version: version.id, state });
+  return <div className="cheat-row" role="group" aria-label="兼容性验证">
+    {state !== "verified" && <button className="action" onClick={() => mark("verified")}>标记已验证</button>}
+    {state !== "invalid" && <button className="action" onClick={() => mark("invalid")}>标记已失效</button>}
+    {state !== "unverified" && <button className="action" onClick={() => mark(null)}>撤销兼容性标记</button>}
+    <small>兼容性只记在本机，不改变本机信任，也不证明来源有效。</small>
+  </div>;
+}
+
+function Availability({ item, game, version, save }: { item: Item; game?: Entry; version?: Version; save: Save }) {
   const [status, setStatus] = useState("原件未校验 · 本机信任未知");
   const [checking, setChecking] = useState(false);
-  const source = item.metadata.source_url ? "来源未核验" : "来源缺失";
-  if (!version || !downloaded(version)) return <p>待下载 · 兼容性未知 · {source} · 本机信任不适用</p>;
+  const source = item.metadata.source_url ? sourceLabels[item.metadata.source_status ?? "unknown"] : "来源缺失";
+  const compatibility = compatibilityText(item, version);
+  const build = item.build;
+  const buildSummary = build && "游戏构建：" + (build.unreadable
+    ? "无法读取 · " + build.unreadable
+    : build.version || "无版本号");
+  const markButtons = game && version && <CompatibilityActions item={item} game={game} version={version} save={save} />;
+  if (!version || !downloaded(version)) return <>
+    <p>待下载 · 兼容性：{compatibility} · 来源：{source} · 本机信任不适用</p>
+    {markButtons}
+  </>;
   const sync = syncState(item, version);
-  if (sync === "syncing") return <p>同步中 · 原件尚未全部到达，暂不可打开 · 兼容性未知 · {source}</p>;
-  if (sync === "damaged") return <p>损坏 · 原件未通过校验，等待重新同步，暂不可打开 · {source}</p>;
-  if (item.metadata.kind === "text") return <p>文本完整 · 兼容性待验证 · {source} · 本机信任不适用</p>;
+  if (sync === "syncing") return <>
+    <p>同步中 · 原件尚未全部到达，暂不可打开 · 兼容性：{compatibility} · 来源：{source}</p>
+    {markButtons}
+  </>;
+  if (sync === "damaged") return <>
+    <p>损坏 · 原件未通过校验，等待重新同步，暂不可打开 · 兼容性：{compatibility} · 来源：{source}</p>
+    {markButtons}
+  </>;
+  if (item.metadata.kind === "text") return <>
+    <p>文本完整 · 兼容性：{compatibility} · 来源：{source} · 本机信任不适用</p>
+    {buildSummary && <small>{buildSummary}</small>}
+    {markButtons}
+  </>;
   async function inspect() {
     setChecking(true);
     try {
@@ -131,12 +165,34 @@ function Availability({ item, version, save }: { item: Item; version?: Version; 
   }
   return <>
     <div className="cheat-row">
-      <p role="status">{status} · 兼容性待验证 · {source}</p>
+      <p role="status">{status} · 兼容性：{compatibility} · 来源：{source} · 来源有效性和本机信任都不证明兼容</p>
       <button className="action" disabled={checking} onClick={inspect}>{checking ? "校验中…" : "校验原件与本机信任"}</button>
     </div>
+    {buildSummary && <small>{buildSummary}</small>}
+    {markButtons}
     {version.data.files.length > 0 && <ToolPanel item={item} version={version}
       saveTiming={timing => save({ kind: "timing", resource: item.id, timing })} />}
   </>;
+}
+
+/** Releases after the default that arrived as candidates: the default and history stay put. */
+function Candidates({ item, game }: { item: Item; game?: Entry }) {
+  const list = candidateVersions(item, game);
+  const current = defaultVersion(item, game) ?? item.versions.at(-1);
+  if (!list.length || !current) return null;
+  return <section className="cheat-version" role="group" aria-label="候选更新">
+    <b>候选更新（{list.length}）· 默认版本与历史不变</b>
+    {list.map(version => {
+      const changes = compareVersions(version, current);
+      return <div key={version.id}>
+        <p>{release(version)} · 兼容性：{compatibilityText(item, version)} · 可获取性：{syncLabel(item, version) ?? "完整"} · 当前默认：{release(current)}</p>
+        <small>{[version.data.game_version && "适用 " + version.data.game_version, version.data.channel,
+          version.data.evidence, (version.data.features.length + version.data.entries.length) + " 项功能"].filter(Boolean).join(" · ")}</small>
+        {changes.length > 0 && <small>相对默认：{changes.join("；")}</small>}
+      </div>;
+    })}
+    <small>在下方版本历史中可把候选设为默认；新版本不会自动成为默认，也不沿用旧信任或旧验证。</small>
+  </section>;
 }
 
 function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; catalog: Catalog; save: Save }) {
@@ -157,7 +213,8 @@ function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; cat
         : "暂无版本"}</small>
     </div>
     <Pending conflicts={item.conflicts ?? []} catalog={catalog} save={save} />
-    <Availability key={current?.id} item={item} version={current} save={save} />
+    <Candidates item={item} game={game} />
+    <Availability key={current?.id} item={item} game={game} version={current} save={save} />
     {m.notes && <p>{m.notes}</p>}
     {text && !editingText && <details>
       <summary>查看或复制秘籍（{text.data.entries.length} 条 · {release(text)}{text !== current && " · 基于默认版本的个人修改"}）</summary>
@@ -203,6 +260,7 @@ function Page({ catalog, initial, close, refresh }: {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("全部");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<"import" | "text" | "prompts" | null>(null);
   const game = catalog.games.find(g => g.id === focus);
@@ -214,6 +272,7 @@ function Page({ catalog, initial, close, refresh }: {
     setQuery("");
     setFilter("全部");
     setError("");
+    setNotice("");
     setPanel(null);
   }
   const save: Save = async change => {
@@ -246,10 +305,11 @@ function Page({ catalog, initial, close, refresh }: {
     <div className="cheat-row">
       <input type="search" aria-label="搜索金手指" placeholder="搜索游戏、作者、功能、秘籍…" value={query} onChange={e => setQuery(e.target.value)} />
       {!game && <select aria-label="筛选资源" value={filter} onChange={e => setFilter(e.target.value)}>
-        {filters.map(f => <option key={f} disabled={f === "可能失效"}>{f === "可能失效" ? "可能失效（等待版本检测）" : f}</option>)}
+        {filters.map(f => <option key={f}>{f}</option>)}
       </select>}
     </div>
     {error && <p role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
     <div className="cheat-row">
       <button className="action" aria-pressed={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>导入</button>
       <button className="action" aria-pressed={panel === "text"} onClick={() => setPanel(panel === "text" ? null : "text")}>
@@ -287,11 +347,20 @@ function Page({ catalog, initial, close, refresh }: {
       {game && <button className="action" onClick={() => {
         void window.__TAURI__.core.invoke("reference_open", { game: game.id }).catch(failure => setError("无法打开金手指速查 · " + String(failure)));
       }}>速查</button>}
-      {(game ? ["查找"]
-        : ["收藏作者", "回收站", "批量提示词", "检查更新"]).map(name =>
-          <button key={name} className="action" disabled>{name}</button>)}
+      {game && <button className="action" aria-pressed={panel === "prompts"}
+        onClick={() => setPanel(panel === "prompts" ? null : "prompts")}>查找</button>}
+      {!game && <button className="action" onClick={async () => {
+        try {
+          await refresh();
+          setNotice("已重新读取游戏文件、兼容性标记与候选更新");
+        } catch (reason) {
+          setError(String(reason));
+        }
+      }}>检查更新</button>}
+      {!game && ["收藏作者", "回收站"].map(name =>
+        <button key={name} className="action" disabled>{name}</button>)}
     </div>
-    <p>在版本历史中设为默认后，可从游戏详情的「...」或右键菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。{!game && "作者、回收站、提示词和更新检测将在后续版本提供。"}</p>
+    <p>在版本历史中设为默认后，可从游戏详情的「...」或右键菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。{!game && "作者与回收站将在后续版本提供。"}</p>
   </>;
 }
 

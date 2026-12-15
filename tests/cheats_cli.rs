@@ -51,7 +51,10 @@ fn ok(data: &Path, args: &[&str]) -> Value {
 }
 
 fn add_game(data: &Path, title: &str) -> i64 {
-    let output = invoke(data, &["add", title, data.join("game.exe").to_str().unwrap()]);
+    let exe = data.join("game.exe");
+    // A readable executable keeps compatibility at the initial "unverified" state.
+    std::fs::write(&exe, b"game").unwrap();
+    let output = invoke(data, &["add", title, exe.to_str().unwrap()]);
     assert!(output.status.success());
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["id"]
         .as_i64()

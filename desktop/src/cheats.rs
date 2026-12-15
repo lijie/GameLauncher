@@ -2,10 +2,12 @@ use super::Desktop;
 use game_launcher::{
     Availability, Conflict, Library, ToolRequest, ToolStatus, agent, open_tool_while_running,
     catalog::{Defaults, Feature, Kind, Metadata, Scope, TextEntry, Version},
+    compatibility::{Compatibility, CompatibilityMark, GameBuild},
     packages::{self, Duplicate, EntryRequired, Package, Revision},
     tools::{self, CheatEngine, Timing},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use tauri::State;
 
@@ -33,7 +35,11 @@ struct Item {
     metadata: Metadata,
     versions: Vec<Version>,
     /// Whether each version's originals have all arrived. Only complete ones can be opened.
-    availability: std::collections::BTreeMap<String, Availability>,
+    availability: BTreeMap<String, Availability>,
+    /// The game build this resource is linked to, as read for this device.
+    build: Option<GameBuild>,
+    /// The player's mark for each version against that build.
+    compatibility: BTreeMap<String, Compatibility>,
     /// Trainers only.
     timing: Option<Timing>,
     /// Pending choices for this resource and the notes of its versions.
@@ -91,6 +97,12 @@ pub(super) enum Change {
         record: String,
         path: String,
         choice: usize,
+    },
+    /// The player's compatibility mark for one version, or None to clear it.
+    Compatibility {
+        game: i64,
+        version: String,
+        state: Option<CompatibilityMark>,
     },
 }
 
@@ -221,20 +233,48 @@ fn catalog(library: &Library) -> anyhow::Result<Catalog> {
             });
         }
     }
-    let mut resources = Vec::new();
-    for resource in library.cheat_resources()? {
+    let resources = library.cheat_resources()?;
+    let game_ids: HashMap<&str, i64> = games
+        .iter()
+        .map(|game| (game.entry_id.as_str(), game.id))
+        .collect();
+    let game_of = |entry: &str| game_ids.get(entry).copied();
+    // One read per game, and only for games that have resources to compare against.
+    let builds = library.game_builds(
+        resources
+            .iter()
+            .filter_map(|resource| resource.entry_id.as_deref().and_then(game_of)),
+    )?;
+    let mut items = Vec::new();
+    for resource in resources {
+        let game = resource.entry_id.as_deref().and_then(game_of);
+        let build = game.and_then(|game| builds.get(&game).cloned());
         let versions = library.cheat_versions(&resource.id)?;
         let availability = versions
             .iter()
             .map(|v| Ok((v.id.clone(), library.cheat_availability(&v.id)?)))
             .collect::<anyhow::Result<_>>()?;
+        let compatibility = versions
+            .iter()
+            .map(|v| {
+                let mark = match (game, &build) {
+                    (Some(game), Some(build)) => {
+                        library.cheat_compatibility(game, &v.id, build)?
+                    }
+                    _ => Compatibility::unverified(),
+                };
+                Ok((v.id.clone(), mark))
+            })
+            .collect::<anyhow::Result<_>>()?;
         let records: Vec<String> = std::iter::once(format!("resource/{}", resource.id))
             .chain(versions.iter().map(|v| format!("note/{}", v.id)))
             .collect();
-        resources.push(Item {
+        items.push(Item {
             conflicts: pending(&records),
             versions,
             availability,
+            build,
+            compatibility,
             timing: match resource.metadata.kind {
                 Kind::Trainer => Some(library.trainer_timing(&resource.id)?),
                 _ => None,
@@ -244,7 +284,7 @@ fn catalog(library: &Library) -> anyhow::Result<Catalog> {
             metadata: resource.metadata,
         });
     }
-    Ok(Catalog { games, resources })
+    Ok(Catalog { games, resources: items })
 }
 
 fn source_url(url: &str) -> anyhow::Result<&str> {
@@ -304,6 +344,11 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
             path,
             choice,
         } => library.resolve_cheat_conflict(&record, &path, choice),
+        Change::Compatibility {
+            game,
+            version,
+            state,
+        } => library.set_cheat_compatibility(game, &version, state),
     }
 }
 
@@ -586,6 +631,7 @@ mod tests {
     use game_launcher::{
         Installation,
         catalog::{Kind, VersionData},
+        compatibility::{CompatibilityMark, CompatibilityReason, CompatibilityState},
     };
 
     #[test]
@@ -690,6 +736,78 @@ mod tests {
         assert_eq!(snapshot.games[0].defaults.effective(), None);
         Ok(())
     }
+    #[test]
+    fn catalog_reports_the_same_compatibility_as_the_library_and_can_mark_versions()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join("Game.exe");
+        std::fs::write(&exe, "one")?;
+        let mut db = Library::open(dir.path())?;
+        let game = db
+            .add(
+                "游戏".into(),
+                Installation {
+                    executable: exe.clone(),
+                    args: vec![],
+                    working_directory: None,
+                    save_directory: None,
+                },
+                None,
+            )?
+            .id;
+        let package = dir.path().join("package");
+        std::fs::create_dir_all(&package)?;
+        std::fs::write(package.join("T.CT"), "<CheatTable/>")?;
+        std::fs::write(
+            package.join("manifest.json"),
+            serde_json::json!({
+                "schemaVersion": 1, "gameId": game, "name": "表", "type": "ct",
+                "files": ["T.CT"], "entry": "T.CT"
+            })
+            .to_string(),
+        )?;
+        let resource = db.import_package(&packages::validate_package(&package, None)?)?;
+        let version = db.cheat_versions(&resource)?.remove(0).id;
+        apply(
+            &mut db,
+            Change::Compatibility {
+                game,
+                version: version.clone(),
+                state: Some(CompatibilityMark::Verified),
+            },
+        )?;
+
+        let snapshot = catalog(&db)?;
+        let item = &snapshot.resources[0];
+        let build = item.build.as_ref().expect("a game with resources has a build");
+        assert_eq!(build.unreadable, None);
+        assert_eq!(item.compatibility[&version].state, CompatibilityState::Verified);
+
+        // The same reported version, different file content: the catalog asks for review.
+        std::fs::write(&exe, "two")?;
+        let snapshot = catalog(&db)?;
+        let item = &snapshot.resources[0];
+        assert_eq!(item.compatibility[&version].state, CompatibilityState::Stale);
+        assert_eq!(
+            item.compatibility[&version].reason,
+            Some(CompatibilityReason::GameFileChanged)
+        );
+
+        apply(
+            &mut db,
+            Change::Compatibility {
+                game,
+                version: version.clone(),
+                state: None,
+            },
+        )?;
+        assert_eq!(
+            catalog(&db)?.resources[0].compatibility[&version].state,
+            CompatibilityState::Unverified
+        );
+        Ok(())
+    }
+
     #[test]
     fn checking_a_version_distinguishes_missing_originals_from_trusted_content()
     -> anyhow::Result<()> {

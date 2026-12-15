@@ -67,6 +67,43 @@ test("a version whose originals are still syncing or damaged is listed as awaiti
   assert.deepEqual([count("待下载"), count("待验证")], [0, 1]);
 });
 
+test("compatibility marks drive the review filters and read in the player's words", async () => {
+  const { compatibilityOf, compatibilityText } = await import("../ui/cheat-library.ts");
+  const version = { id: "v", data: { release: "1.2", entries: [{ content: "x" }], files: [], features: [] } };
+  const game = { ...games[0], defaults: { shared: "v" } };
+  const base = { ...item("A", "甲", "Rose"), versions: [version], availability: { v: "complete" } };
+  const fixture = compatibility => ({ games: [game], resources: [{ ...base, compatibility }] });
+  const count = (filter, compatibility) => libraryView(fixture(compatibility), filter).groups.length;
+  assert.equal(count("待验证", undefined), 1);
+  assert.equal(count("可能失效", undefined), 0);
+  assert.equal(count("待验证", { v: { state: "verified" } }), 0);
+  assert.equal(count("可能失效", { v: { state: "invalid" } }), 1);
+  assert.equal(count("可能失效", { v: { state: "stale", reason: "game_file_changed" } }), 1);
+  assert.equal(compatibilityOf(base, version), "unverified");
+  assert.equal(compatibilityText(base, version), "待验证");
+  const stale = { ...base, compatibility: { v: { state: "stale", reason: "game_file_changed", verifiedGameVersion: "1.03", verifiedAt: new Date(2026, 11, 15).getTime() } } };
+  assert.equal(compatibilityText(stale, version), "游戏文件已变化（同版本换文件），待重新验证 · 验证时构建 1.03 · 验证于 2026-12-15");
+  const unreadable = { ...base, compatibility: { v: { state: "unknown", reason: "exe_unreadable" } } };
+  assert.equal(compatibilityText(unreadable, version), "游戏文件无法读取");
+  const invalid = { ...base, compatibility: { v: { state: "invalid", reason: "game_updated" } } };
+  assert.equal(compatibilityText(invalid, version), "游戏已更新，已标记失效");
+});
+
+test("candidate versions sit after the default and compare in player terms", async () => {
+  const { candidateVersions, compareVersions } = await import("../ui/cheat-library.ts");
+  const v = (id, release, gameVersion, features) => ({
+    id,
+    data: { release, game_version: gameVersion, features: features.map(() => ({})), entries: [], files: [] },
+  });
+  const resource = { ...item("A", "甲", "Rose"), versions: [v("a", "1.0", "1.01", []), v("b", "1.1", "1.02", [{}]), v("personal", "", "1.02", [{}])] };
+  resource.versions[2].data.personal = true;
+  const game = { ...games[0], defaults: { shared: "a" } };
+  assert.deepEqual(candidateVersions(resource, game).map(version => version.id), ["b"]);
+  assert.deepEqual(compareVersions(resource.versions[1], resource.versions[0]),
+    ["发布号 1.0 → 1.1", "适用版本 1.01 → 1.02", "功能数 0 → 1"]);
+  assert.deepEqual(candidateVersions(resource), [], "without a default the latest is current and nothing is newer");
+});
+
 test("pending choices name the field and each candidate in words, and count as needing attention", async () => {
   const { describeConflict } = await import("../ui/cheat-library.ts");
   const version = { id: "v1", data: { release: "1.2", entries: [], files: [], features: [] } };

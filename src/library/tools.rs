@@ -360,6 +360,14 @@ impl Library {
         Ok(())
     }
 
+    /// Why the chosen version cannot open, when the game build no longer matches the player's
+    /// mark. A change asks for confirmation; it never edits the default.
+    fn compatibility_block(&self, game: i64, version: &str) -> Result<Option<&'static str>> {
+        let build = self.game_build(game)?;
+        let compatibility = self.cheat_compatibility(game, version, &build)?;
+        Ok(super::compatibility::block_reason(&compatibility))
+    }
+
     /// The local launch preference and the effective default version for `game`.
     pub fn cheat_plan(&self, game: i64) -> Result<CheatPlan> {
         let always = self.0.query_row(
@@ -397,6 +405,9 @@ impl Library {
             .any(|v| v.id == version && !v.data.files.is_empty());
         if !downloaded {
             return Ok(Err("默认版本的文件尚未下载"));
+        }
+        if let Some(reason) = self.compatibility_block(game, version)? {
+            return Ok(Err(reason));
         }
         Ok(Ok(PlannedTool {
             resource,
@@ -567,6 +578,12 @@ impl Library {
             Kind::Link => bail!("仅有链接，没有可运行的文件"),
             Kind::Ct | Kind::Trainer => {}
         }
+        // A game change asks the player to confirm the version again before anything opens.
+        if let Some(game) = self.version_game(version)?
+            && let Some(reason) = self.compatibility_block(game, version)?
+        {
+            bail!("{reason}");
+        }
         let release = self
             .cheat_versions(resource)?
             .into_iter()
@@ -675,7 +692,7 @@ pub struct RunningTool {
 
 pub use shell::ToolProcess;
 
-fn file_version(path: &Path) -> Option<String> {
+pub(crate) fn file_version(path: &Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
