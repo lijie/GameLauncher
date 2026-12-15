@@ -1,0 +1,546 @@
+//! External tools: Cheat Engine discovery, trainer timing and the pre-run gate.
+//! Discovery only finds paths. It never grants trust, elevates or edits security settings.
+use super::Library;
+use super::catalog::Kind;
+use super::packages::RuntimeCopy;
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+pub const CE_SITE: &str = "https://www.cheatengine.org/";
+/// Verified in stage 00: the x64 engine keeps its own process and window.
+const ENGINES: [&str; 3] = [
+    "cheatengine-x86_64.exe",
+    "cheatengine-x86_64-SSE4-AVX2.exe",
+    "cheatengine-i386.exe",
+];
+const ENTRY: &str = "Cheat Engine.exe";
+const MAX_DELAY: u32 = 600;
+
+pub(super) fn migrate(db: &rusqlite::Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE local_tools (name TEXT PRIMARY KEY NOT NULL, path TEXT NOT NULL);
+         CREATE TABLE cheat_timing (
+             resource_id TEXT PRIMARY KEY NOT NULL REFERENCES cheat_resources(id),
+             timing TEXT NOT NULL
+         );
+         PRAGMA user_version = 11;",
+    )?;
+    Ok(())
+}
+
+/// Path hints read from the system. Tests inject their own.
+#[derive(Default, Debug)]
+pub struct Clues {
+    pub install_dirs: Vec<PathBuf>,
+    /// Raw `.ct` open command. Only the program path is used, never the command itself.
+    pub association: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CeState {
+    NotFound,
+    Detected,
+    Chosen,
+    /// The chosen path no longer exists on this device.
+    Stale,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CheatEngine {
+    pub state: CeState,
+    /// The program that will receive the table.
+    pub engine: Option<PathBuf>,
+    pub engine_version: Option<String>,
+    /// The launcher entry that hands off to an engine and exits.
+    pub entry: Option<PathBuf>,
+    pub entry_version: Option<String>,
+    pub configured: Option<PathBuf>,
+    pub site: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum Timing {
+    BeforeGame,
+    #[default]
+    AfterGame,
+    Delay {
+        seconds: u32,
+    },
+    Manual,
+}
+
+fn same_name(path: &Path, name: &str) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Resolve an install folder or a selected EXE to the engine and the launcher entry.
+fn resolve(path: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    let (dir, selected) = if path.is_dir() {
+        (path, None)
+    } else if path.is_file() {
+        (path.parent()?, Some(path))
+    } else {
+        return None;
+    };
+    let entry = Some(dir.join(ENTRY)).filter(|p| p.is_file());
+    if let Some(selected) = selected
+        && ENGINES.iter().any(|e| same_name(selected, e))
+    {
+        return Some((selected.to_owned(), entry));
+    }
+    let engine = ENGINES.iter().map(|e| dir.join(e)).find(|p| p.is_file());
+    match (engine, selected) {
+        (Some(engine), _) => Some((engine, entry)),
+        // A renamed or portable engine: run what the player chose.
+        (None, Some(selected)) => Some((selected.to_owned(), entry)),
+        (None, None) => entry.map(|e| (e.clone(), Some(e))),
+    }
+}
+
+fn association_program(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let program = match command.strip_prefix('"') {
+        Some(rest) => rest.split_once('"')?.0,
+        None => {
+            let end = command.to_ascii_lowercase().find(".exe")? + 4;
+            &command[..end]
+        }
+    };
+    Some(PathBuf::from(program))
+}
+
+impl Library {
+    fn configured_engine(&self) -> Result<Option<PathBuf>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT path FROM local_tools WHERE name = 'cheat_engine'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .map(PathBuf::from))
+    }
+
+    /// Store a device-local CE path, or clear it to return to discovery.
+    pub fn choose_cheat_engine(&self, path: Option<&Path>) -> Result<()> {
+        let Some(path) = path else {
+            self.0
+                .execute("DELETE FROM local_tools WHERE name = 'cheat_engine'", [])?;
+            return Ok(());
+        };
+        let path = std::path::absolute(path)?;
+        ensure!(
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe")),
+            "请选择 Cheat Engine 程序（.exe）"
+        );
+        let text = path.to_str().context("路径包含无法保存的字符")?;
+        self.0.execute(
+            "INSERT INTO local_tools VALUES ('cheat_engine', ?1)
+             ON CONFLICT(name) DO UPDATE SET path = excluded.path",
+            [text],
+        )?;
+        Ok(())
+    }
+
+    pub fn cheat_engine(&self, clues: &Clues) -> Result<CheatEngine> {
+        let configured = self.configured_engine()?;
+        let (state, found) = match &configured {
+            Some(path) => match resolve(path) {
+                Some(found) => (CeState::Chosen, Some(found)),
+                None => (CeState::Stale, None),
+            },
+            None => {
+                let found = clues
+                    .install_dirs
+                    .iter()
+                    .cloned()
+                    .chain(clues.association.as_deref().and_then(association_program))
+                    .find_map(|p| resolve(&p));
+                let state = if found.is_some() {
+                    CeState::Detected
+                } else {
+                    CeState::NotFound
+                };
+                (state, found)
+            }
+        };
+        let (engine, entry) = found.map_or((None, None), |(e, entry)| (Some(e), entry));
+        Ok(CheatEngine {
+            state,
+            engine_version: engine.as_deref().and_then(file_version),
+            entry_version: entry.as_deref().and_then(file_version),
+            engine,
+            entry,
+            configured,
+            site: CE_SITE,
+        })
+    }
+
+    fn resource_kind(&self, resource: &str) -> Result<Kind> {
+        Ok(self
+            .cheat_resources()?
+            .into_iter()
+            .find(|r| r.id == resource)
+            .context("找不到资源")?
+            .metadata
+            .kind)
+    }
+
+    pub fn trainer_timing(&self, resource: &str) -> Result<Timing> {
+        let raw: Option<String> = self
+            .0
+            .query_row(
+                "SELECT timing FROM cheat_timing WHERE resource_id = ?1",
+                [resource],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match raw {
+            Some(raw) => serde_json::from_str(&raw)?,
+            None => Timing::default(),
+        })
+    }
+
+    pub fn set_trainer_timing(&mut self, resource: &str, timing: Timing) -> Result<()> {
+        if let Timing::Delay { seconds } = timing {
+            ensure!(
+                (1..=MAX_DELAY).contains(&seconds),
+                "延迟需在 1–{MAX_DELAY} 秒之间"
+            );
+        }
+        let kind = self.resource_kind(resource)?;
+        ensure!(kind == Kind::Trainer, "只有 Trainer 可以设置启动顺序");
+        self.0.execute(
+            "INSERT INTO cheat_timing VALUES (?1, ?2)
+             ON CONFLICT(resource_id) DO UPDATE SET timing = excluded.timing",
+            params![resource, serde_json::to_string(&timing)?],
+        )?;
+        Ok(())
+    }
+
+    /// Build a fresh copy and check trust, entry and CE. Nothing is started here.
+    pub fn prepare_tool(&self, resource: &str, version: &str, clues: &Clues) -> Result<ToolLaunch> {
+        let kind = self.resource_kind(resource)?;
+        match kind {
+            Kind::Text => bail!("文本秘籍只显示和复制，不会运行"),
+            Kind::Link => bail!("仅有链接，没有可运行的文件"),
+            Kind::Ct | Kind::Trainer => {}
+        }
+        let copy = self.create_runtime_copy(resource, version)?;
+        let entry = self.verified_entry(&copy)?;
+        let (program, args, working_directory, timing) = if kind == Kind::Ct {
+            let ce = self.cheat_engine(clues)?;
+            let engine = match (ce.state, ce.engine) {
+                (CeState::Stale, _) => bail!("CE 路径已失效，请重新选择或改用自动发现"),
+                (_, Some(engine)) => engine,
+                (_, None) => bail!("未找到 Cheat Engine，请安装或手动选择"),
+            };
+            let cwd = engine.parent().context("无效 CE 路径")?.to_owned();
+            // Tables are always requested once the game is running.
+            (engine, vec![entry.clone().into_os_string()], cwd, Timing::AfterGame)
+        } else {
+            let cwd = entry.parent().context("无效运行入口")?.to_owned();
+            (entry.clone(), vec![], cwd, self.trainer_timing(resource)?)
+        };
+        Ok(ToolLaunch {
+            copy,
+            entry,
+            program,
+            args,
+            working_directory,
+            timing,
+        })
+    }
+
+    /// Recheck the copy, then open it the way Explorer would. Windows may still show
+    /// its own consent prompt and CE keeps its script prompt.
+    /// The returned tool owns the runtime copy; keep it until the tool exits.
+    pub fn start_tool(&self, launch: ToolLaunch) -> Result<RunningTool> {
+        ensure!(
+            self.verified_entry(&launch.copy)? == launch.entry,
+            "运行副本已变化，请重新确认"
+        );
+        ensure!(launch.program.is_file(), "工具程序已不存在，请重新检查 CE 设置");
+        let process = shell::open(&launch.program, &launch.args, &launch.working_directory)?;
+        Ok(RunningTool { process, launch })
+    }
+}
+
+/// Keep this alive until the tool exits: it owns the runtime copy.
+pub struct ToolLaunch {
+    copy: RuntimeCopy,
+    entry: PathBuf,
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    pub working_directory: PathBuf,
+    pub timing: Timing,
+}
+
+impl ToolLaunch {
+    pub fn directory(&self) -> &Path {
+        self.copy.directory()
+    }
+
+    pub fn entry(&self) -> &Path {
+        &self.entry
+    }
+
+    pub fn discard(self) -> Result<()> {
+        self.copy.discard()
+    }
+}
+
+/// A started tool together with the copy it reads. Dropping it closes only the
+/// process handle and removes the copy, never the process itself.
+pub struct RunningTool {
+    pub process: shell::ToolProcess,
+    pub launch: ToolLaunch,
+}
+
+pub use shell::ToolProcess;
+
+fn file_version(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: Buffers are sized by the API and outlive the returned pointer.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(wide.as_ptr(), std::ptr::null_mut());
+        if size == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; size as usize];
+        if GetFileVersionInfoW(wide.as_ptr(), 0, size, buffer.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut info: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        let root = [u16::from(b'\\'), 0];
+        if VerQueryValueW(buffer.as_ptr().cast(), root.as_ptr(), &mut info, &mut len) == 0
+            || info.is_null()
+            || (len as usize) < size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        // The buffer is a byte vector, so the struct may be unaligned.
+        let info = std::ptr::read_unaligned(info.cast::<VS_FIXEDFILEINFO>());
+        Some(format!(
+            "{}.{}.{}.{}",
+            info.dwFileVersionMS >> 16,
+            info.dwFileVersionMS & 0xffff,
+            info.dwFileVersionLS >> 16,
+            info.dwFileVersionLS & 0xffff
+        ))
+    }
+}
+
+/// Read CE install folders and the `.ct` association from both registry views.
+pub fn system_clues() -> Clues {
+    registry::clues()
+}
+
+mod registry {
+    use super::Clues;
+    use std::path::PathBuf;
+    use windows_sys::Win32::System::Registry::*;
+
+    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    fn string(root: HKEY, key: &str, value: Option<&str>, view: u32) -> Option<String> {
+        let key = wide(key);
+        let value = value.map(wide);
+        let value_ptr = value.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        let mut size = 0u32;
+        let flags = RRF_RT_REG_SZ | view;
+        // SAFETY: Sizes come from the first call; the buffer is u16-aligned.
+        unsafe {
+            if RegGetValueW(root, key.as_ptr(), value_ptr, flags, std::ptr::null_mut(),
+                std::ptr::null_mut(), &mut size) != 0 || size == 0 {
+                return None;
+            }
+            let mut buffer = vec![0u16; size as usize / 2 + 1];
+            if RegGetValueW(root, key.as_ptr(), value_ptr, flags, std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(), &mut size) != 0 {
+                return None;
+            }
+            let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+            Some(String::from_utf16_lossy(&buffer[..end]))
+        }
+    }
+
+    fn subkeys(root: HKEY, path: &str, view: u32) -> Vec<String> {
+        let path = wide(path);
+        let mut names = Vec::new();
+        // SAFETY: The handle is closed below; name buffers are sized for registry limits.
+        unsafe {
+            let mut key: HKEY = std::ptr::null_mut();
+            if RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ | view, &mut key) != 0 {
+                return names;
+            }
+            for index in 0.. {
+                let mut name = [0u16; 256];
+                let mut len = name.len() as u32;
+                if RegEnumKeyExW(key, index, name.as_mut_ptr(), &mut len, std::ptr::null(),
+                    std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
+                    break;
+                }
+                names.push(String::from_utf16_lossy(&name[..len as usize]));
+            }
+            RegCloseKey(key);
+        }
+        names
+    }
+
+    pub(super) fn clues() -> Clues {
+        let mut install_dirs = Vec::new();
+        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            for (view, flag) in [(KEY_WOW64_64KEY, RRF_SUBKEY_WOW6464KEY), (KEY_WOW64_32KEY, RRF_SUBKEY_WOW6432KEY)] {
+                for name in subkeys(root, UNINSTALL, view) {
+                    if !name.to_ascii_lowercase().starts_with("cheat engine") {
+                        continue;
+                    }
+                    let key = format!(r"{UNINSTALL}\{name}");
+                    if let Some(dir) = string(root, &key, Some("InstallLocation"), flag)
+                        .filter(|d| !d.trim().is_empty())
+                    {
+                        let dir = PathBuf::from(dir.trim());
+                        if !install_dirs.contains(&dir) {
+                            install_dirs.push(dir);
+                        }
+                    }
+                }
+            }
+        }
+        let association = string(HKEY_CLASSES_ROOT, ".ct", None, 0).and_then(|class| {
+            string(HKEY_CLASSES_ROOT, &format!(r"{class}\shell\open\command"), None, 0)
+        });
+        Clues { install_dirs, association }
+    }
+}
+
+mod shell {
+    use anyhow::{Result, bail};
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessId, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    /// A started tool. Dropping it only closes the handle, never the process.
+    pub struct ToolProcess {
+        handle: HANDLE,
+        pub pid: u32,
+    }
+
+    // SAFETY: A process handle can be waited on from any thread.
+    unsafe impl Send for ToolProcess {}
+
+    impl ToolProcess {
+        /// Exit code once the process has exited, or None after the timeout.
+        pub fn wait(&self, timeout: Duration) -> Result<Option<u32>> {
+            let ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+            // SAFETY: The handle stays open for the lifetime of self.
+            unsafe {
+                match WaitForSingleObject(self.handle, ms) {
+                    WAIT_OBJECT_0 => {
+                        let mut code = 0;
+                        if GetExitCodeProcess(self.handle, &mut code) == 0 {
+                            bail!("无法读取工具退出码");
+                        }
+                        Ok(Some(code))
+                    }
+                    WAIT_TIMEOUT => Ok(None),
+                    _ => bail!("无法等待工具进程"),
+                }
+            }
+        }
+    }
+
+    impl Drop for ToolProcess {
+        fn drop(&mut self) {
+            // SAFETY: The handle is owned by this value.
+            unsafe { CloseHandle(self.handle) };
+        }
+    }
+
+    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+        text.encode_wide().chain([0]).collect()
+    }
+
+    /// Windows paths cannot contain quotes, so quoting each argument is unambiguous.
+    fn parameters(args: &[OsString]) -> Result<Vec<u16>> {
+        let mut joined = OsString::new();
+        for (i, arg) in args.iter().enumerate() {
+            if arg.encode_wide().any(|c| c == u16::from(b'"')) {
+                bail!("参数包含引号");
+            }
+            if i > 0 {
+                joined.push(" ");
+            }
+            joined.push("\"");
+            joined.push(arg);
+            joined.push("\"");
+        }
+        Ok(wide(&joined))
+    }
+
+    pub(super) fn open(program: &Path, args: &[OsString], cwd: &Path) -> Result<ToolProcess> {
+        let file = wide(program.as_os_str());
+        let params = parameters(args)?;
+        let dir = wide(cwd.as_os_str());
+        // SAFETY: All strings outlive the call; the struct is zero-initialised as documented.
+        unsafe {
+            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+            info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+            // No verb: the default open action, never "runas".
+            info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+            info.lpFile = file.as_ptr();
+            info.lpParameters = if args.is_empty() { std::ptr::null() } else { params.as_ptr() };
+            info.lpDirectory = dir.as_ptr();
+            info.nShow = SW_SHOWNORMAL;
+            if ShellExecuteExW(&mut info) == 0 {
+                let error = GetLastError();
+                if !info.hProcess.is_null() {
+                    CloseHandle(info.hProcess);
+                }
+                if error == ERROR_CANCELLED {
+                    bail!("已取消系统授权，未打开工具");
+                }
+                bail!("无法打开工具（Windows 错误 {error}）");
+            }
+            if info.hProcess.is_null() {
+                bail!("工具已交给其他程序打开，无法确认归属");
+            }
+            Ok(ToolProcess {
+                pid: GetProcessId(info.hProcess),
+                handle: info.hProcess,
+            })
+        }
+    }
+}

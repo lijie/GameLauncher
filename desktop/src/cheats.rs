@@ -3,6 +3,7 @@ use game_launcher::{
     Library,
     catalog::{Defaults, Kind, Metadata, Scope, TextEntry, Version},
     packages::{self, Duplicate, EntryRequired, Package, Revision},
+    tools::{self, CheatEngine, Timing},
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -29,6 +30,8 @@ struct Item {
     entry_id: Option<String>,
     metadata: Metadata,
     versions: Vec<Version>,
+    /// Trainers only.
+    timing: Option<Timing>,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +65,10 @@ pub(super) enum Change {
         resource: String,
         parent: String,
         entries: Vec<TextEntry>,
+    },
+    Timing {
+        resource: String,
+        timing: Timing,
     },
 }
 
@@ -186,6 +193,10 @@ fn catalog(library: &Library) -> anyhow::Result<Catalog> {
     for resource in library.cheat_resources()? {
         resources.push(Item {
             versions: library.cheat_versions(&resource.id)?,
+            timing: match resource.metadata.kind {
+                Kind::Trainer => Some(library.trainer_timing(&resource.id)?),
+                _ => None,
+            },
             id: resource.id,
             entry_id: resource.entry_id,
             metadata: resource.metadata,
@@ -239,6 +250,7 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
             package.retarget(game, None);
             library.import_package(&package).map(drop)
         }
+        Change::Timing { resource, timing } => library.set_trainer_timing(&resource, timing),
     }
 }
 
@@ -268,6 +280,154 @@ pub(super) async fn inspect_cheat(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// What the player sees before confirming local trust.
+#[derive(Serialize)]
+pub(super) struct TrustReview {
+    author: String,
+    author_url: String,
+    source_url: String,
+    fingerprint: String,
+    entry: String,
+    files: Vec<String>,
+    trusted: bool,
+}
+
+fn review_trust(library: &Library, resource: &str, version: &str) -> anyhow::Result<TrustReview> {
+    let copy = library.create_runtime_copy(resource, version)?;
+    let review = library.review_copy(&copy)?;
+    let files = library
+        .cheat_versions(resource)?
+        .into_iter()
+        .find(|v| v.id == version)
+        .map(|v| v.data.files.into_iter().map(|f| f.path).collect())
+        .unwrap_or_default();
+    copy.discard()?;
+    Ok(TrustReview {
+        author: review.metadata.author,
+        author_url: review.metadata.author_url,
+        source_url: review.metadata.source_url,
+        fingerprint: review.fingerprint,
+        entry: review.entry,
+        files,
+        trusted: review.trusted,
+    })
+}
+
+/// Confirm only the fingerprint the player saw; a fresh copy must still match it.
+fn confirm_trust(library: &Library, resource: &str, version: &str, fingerprint: &str) -> anyhow::Result<()> {
+    let copy = library.create_runtime_copy(resource, version)?;
+    library.confirm_copy(&copy, fingerprint)?;
+    copy.discard()
+}
+
+/// The result of a dry run: everything a launch would use, nothing started.
+#[derive(Serialize)]
+pub(super) struct ToolCheck {
+    program: PathBuf,
+    args: Vec<String>,
+    timing: Timing,
+}
+
+fn check_tool(library: &Library, resource: &str, version: &str, clues: &tools::Clues) -> anyhow::Result<ToolCheck> {
+    let launch = library.prepare_tool(resource, version, clues)?;
+    // Report the table by name: the runtime copy is removed right after this check.
+    let args = launch
+        .args
+        .iter()
+        .map(|arg| {
+            PathBuf::from(arg)
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        })
+        .collect();
+    let program = if launch.program.starts_with(launch.directory()) {
+        launch.program.strip_prefix(launch.directory())?.to_owned()
+    } else {
+        launch.program.clone()
+    };
+    let check = ToolCheck {
+        program,
+        args,
+        timing: launch.timing,
+    };
+    launch.discard()?;
+    Ok(check)
+}
+
+async fn blocking<T: Send + 'static>(
+    state: &State<'_, Desktop>,
+    operation: impl FnOnce(&Library) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let directory = state.directory.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Library::open(&directory)
+            .and_then(|db| operation(&db))
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn cheat_engine_status(state: State<'_, Desktop>) -> Result<CheatEngine, String> {
+    blocking(&state, |db| db.cheat_engine(&tools::system_clues())).await
+}
+
+/// `None` returns to automatic discovery. The path stays on this device.
+#[tauri::command]
+pub(super) async fn choose_cheat_engine(
+    state: State<'_, Desktop>,
+    path: Option<PathBuf>,
+) -> Result<CheatEngine, String> {
+    blocking(&state, move |db| {
+        db.choose_cheat_engine(path.as_deref())?;
+        db.cheat_engine(&tools::system_clues())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(super) fn open_cheat_engine_site() -> Result<(), String> {
+    super::online_covers::open_fixed_page(tools::CE_SITE)
+        .map_err(|_| "无法打开 Cheat Engine 官网".into())
+}
+
+#[tauri::command]
+pub(super) async fn review_cheat_trust(
+    state: State<'_, Desktop>,
+    resource: String,
+    version: String,
+) -> Result<TrustReview, String> {
+    blocking(&state, move |db| review_trust(db, &resource, &version)).await
+}
+
+#[tauri::command]
+pub(super) async fn confirm_cheat_trust(
+    state: State<'_, Desktop>,
+    resource: String,
+    version: String,
+    fingerprint: String,
+) -> Result<(), String> {
+    blocking(&state, move |db| confirm_trust(db, &resource, &version, &fingerprint)).await
+}
+
+#[tauri::command]
+pub(super) async fn revoke_cheat_trust(
+    state: State<'_, Desktop>,
+    fingerprint: String,
+) -> Result<(), String> {
+    blocking(&state, move |db| db.revoke_trust(&fingerprint)).await
+}
+
+#[tauri::command]
+pub(super) async fn check_cheat_tool(
+    state: State<'_, Desktop>,
+    resource: String,
+    version: String,
+) -> Result<ToolCheck, String> {
+    blocking(&state, move |db| check_tool(db, &resource, &version, &tools::system_clues())).await
 }
 
 #[tauri::command]

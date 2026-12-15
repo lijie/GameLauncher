@@ -34,7 +34,10 @@ export interface Item {
   entry_id: string | null;
   metadata: Metadata;
   versions: Version[];
+  timing: Timing | null;
 }
+export type Timing =
+  | { mode: "before_game" } | { mode: "after_game" } | { mode: "delay"; seconds: number } | { mode: "manual" };
 export interface Catalog { games: Entry[]; resources: Item[] }
 export const kinds = { ct: "CT", text: "文本秘籍", trainer: "Trainer", link: "仅链接" };
 export const label = (game: Entry) => game.title + " #" + game.id + (game.archived ? " · 已归档" : "");

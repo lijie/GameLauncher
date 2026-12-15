@@ -163,6 +163,7 @@ enum PathKind {
     Cover,
     CheatFile,
     CheatFolder,
+    CheatEngine,
 }
 
 #[tauri::command]
@@ -195,6 +196,10 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
                 )
                 .blocking_pick_file(),
             PathKind::CheatFolder => dialog.set_title("选择金手指目录").blocking_pick_folder(),
+            PathKind::CheatEngine => dialog
+                .set_title("选择 Cheat Engine 程序")
+                .add_filter("Cheat Engine", &["exe"])
+                .blocking_pick_file(),
         };
         selected
             .map(|path| path.into_path().map_err(|error| error.to_string()))
@@ -476,6 +481,13 @@ fn main() {
             cheats::inspect_cheat,
             cheats::preview_cheat,
             cheats::import_cheat,
+            cheats::cheat_engine_status,
+            cheats::choose_cheat_engine,
+            cheats::open_cheat_engine_site,
+            cheats::review_cheat_trust,
+            cheats::confirm_cheat_trust,
+            cheats::revoke_cheat_trust,
+            cheats::check_cheat_tool,
             add_game,
             game_details,
             edit_game,

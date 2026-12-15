@@ -3,6 +3,7 @@ pub mod packages;
 mod drive;
 pub mod import;
 mod sync;
+pub mod tools;
 
 pub use drive::{DriveSettings, InstallationChoice};
 pub use sync::LibrarySync;
@@ -228,7 +229,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 10 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 11 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -289,6 +290,9 @@ impl Library {
                      );
                      PRAGMA user_version = 10;",
                 )?;
+            }
+            if version < 11 {
+                tools::migrate(&migration)?;
             }
             migration.commit()?;
         }

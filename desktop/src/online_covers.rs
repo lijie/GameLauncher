@@ -113,11 +113,14 @@ pub(crate) fn configure_cover_key(key: Option<String>) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn open_cover_key_page() -> Result<(), String> {
-    let url: Vec<_> = "https://www.steamgriddb.com/profile/preferences/api"
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    // Open only the fixed provider settings URL in the default browser.
+    open_fixed_page("https://www.steamgriddb.com/profile/preferences/api")
+        .map_err(|_| "无法打开 SteamGridDB API 设置页".into())
+}
+
+/// Open a fixed, compiled-in web page in the default browser.
+pub(crate) fn open_fixed_page(url: &'static str) -> Result<(), ()> {
+    let url: Vec<_> = url.encode_utf16().chain([0]).collect();
+    // The URL buffer stays valid for the call.
     let result = unsafe {
         ShellExecuteW(
             null_mut(),
@@ -129,7 +132,7 @@ pub(crate) fn open_cover_key_page() -> Result<(), String> {
         )
     };
     if result as isize <= 32 {
-        return Err("无法打开 SteamGridDB API 设置页".into());
+        return Err(());
     }
     Ok(())
 }

@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { defaultVersion, downloaded, filters, kinds, label, latestEdit, libraryView, type Catalog, type Entry, type Item, type Version } from "./cheat-library";
+import { defaultVersion, downloaded, filters, kinds, label, latestEdit, libraryView, type Catalog, type Entry, type Item, type Timing, type Version } from "./cheat-library";
+import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
 
@@ -12,7 +13,8 @@ type Change =
   | { kind: "source"; resource: string; url: string }
   | { kind: "add"; game: number | null; name: string; url: string }
   | { kind: "new_text"; game: number | null; name: string; entries: TextEntry[] }
-  | { kind: "edit_text"; resource: string; parent: string; entries: TextEntry[] };
+  | { kind: "edit_text"; resource: string; parent: string; entries: TextEntry[] }
+  | { kind: "timing"; resource: string; timing: Timing };
 type Save = (change: Change) => Promise<boolean>;
 
 function LinkForm({ item, game, save }: { item?: Item; game?: Entry; save: Save }) {
@@ -60,7 +62,7 @@ function History({ item, game, save }: { item: Item; game?: Entry; save: Save })
   </details>;
 }
 
-function Availability({ item, version }: { item: Item; version?: Version }) {
+function Availability({ item, version, save }: { item: Item; version?: Version; save: Save }) {
   const [status, setStatus] = useState("原件未校验 · 本机信任未知");
   const [checking, setChecking] = useState(false);
   const source = item.metadata.source_url ? "来源未核验" : "来源缺失";
@@ -79,10 +81,14 @@ function Availability({ item, version }: { item: Item; version?: Version }) {
       setChecking(false);
     }
   }
-  return <div className="cheat-row">
-    <p role="status">{status} · 兼容性待验证 · {source}</p>
-    <button className="action" disabled={checking} onClick={inspect}>{checking ? "校验中…" : "校验原件与本机信任"}</button>
-  </div>;
+  return <>
+    <div className="cheat-row">
+      <p role="status">{status} · 兼容性待验证 · {source}</p>
+      <button className="action" disabled={checking} onClick={inspect}>{checking ? "校验中…" : "校验原件与本机信任"}</button>
+    </div>
+    {version.data.files.length > 0 && <ToolPanel item={item} version={version}
+      saveTiming={timing => save({ kind: "timing", resource: item.id, timing })} />}
+  </>;
 }
 
 function Resource({ item, game, games, save }: { item: Item; game?: Entry; games: Entry[]; save: Save }) {
@@ -101,7 +107,7 @@ function Resource({ item, game, games, save }: { item: Item; game?: Entry; games
         ? release(current) + " · " + (current.data.features.length + current.data.entries.length) + " 项功能"
         : "暂无版本"}</small>
     </div>
-    <Availability key={current?.id} item={item} version={current} />
+    <Availability key={current?.id} item={item} version={current} save={save} />
     {m.notes && <p>{m.notes}</p>}
     {text && !editingText && <details>
       <summary>查看或复制秘籍（{text.data.entries.length} 条 · {release(text)}{text !== current && " · 基于默认版本的个人修改"}）</summary>
@@ -179,6 +185,7 @@ function Page({ catalog, initial, close, refresh }: {
       <strong>覆盖 {counts.covered} / {counts.games} 款游戏（{counts.games ? Math.round(100 * counts.covered / counts.games) : 0}%）
         · {counts.resources} 份资源 · {orphans.length} 份未关联</strong>
       <p>含归档游戏和仅链接收藏。待整理指未关联或缺少作者、来源。</p>
+      <CeSettings />
     </>}
     <div className="cheat-row">
       <input type="search" aria-label="搜索金手指" placeholder="搜索游戏、作者、功能、秘籍…" value={query} onChange={e => setQuery(e.target.value)} />
@@ -221,7 +228,7 @@ function Page({ catalog, initial, close, refresh }: {
         : ["收藏作者", "回收站", "批量提示词", "检查更新"]).map(name =>
           <button key={name} className="action" disabled>{name}</button>)}
     </div>
-    <p>辅助工具尚未开放。启动需先完成存档保护与本机许可检查。文本秘籍只显示和复制，不会执行。{!game && "作者、回收站、提示词和更新检测将在后续版本提供。"}</p>
+    <p>随游戏启动辅助工具尚未开放，需先完成存档保护。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。{!game && "作者、回收站、提示词和更新检测将在后续版本提供。"}</p>
   </>;
 }
 
