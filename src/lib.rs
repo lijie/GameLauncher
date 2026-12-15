@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod prompts;
+pub mod reference;
 pub mod update;
 mod drive;
 mod library;

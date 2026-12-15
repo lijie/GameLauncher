@@ -19,6 +19,13 @@ function savePreference(key: string, value: string): void {
   }
 }
 
+/** The theme the player chose, or the system one; other windows follow the main window. */
+export function preferredTheme(): Theme {
+  const stored = readPreference(themeKey);
+  if (stored === "light" || stored === "dark") return stored;
+  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 export function mountAppearance(): void {
   const root = document.documentElement;
   const systemTheme = matchMedia("(prefers-color-scheme: dark)");

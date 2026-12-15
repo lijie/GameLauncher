@@ -599,9 +599,15 @@ saveRestoreLaunch.addEventListener("click", () => {
   const selection = { source, version: saveVersions.value };
   void runSaveAction("save_restore_launch", { id: game.id, selection }, "正在备份、恢复并启动…", () => {
     saveDialog.close();
+    followInReference(game.id);
     status.textContent = "已恢复存档并启动 " + game.title;
   });
 });
+
+/** The reference window's toggle key opens the game being played. */
+function followInReference(id: number): void {
+  void invoke("reference_follow", { game: id }).catch(() => {});
+}
 
 const toolStates = { opened: "已打开", failed: "未能打开", scheduled: "将延迟打开", manual: "仅手动打开" };
 
@@ -634,6 +640,7 @@ async function launchForGame(game: Game, choice: LaunchChoice, tool: ToolRequest
   try {
     const outcome = await invoke<LaunchOutcome>("launch_game", { id: game.id, choice, tool });
     if (outcome.status === "launched") {
+      followInReference(game.id);
       if (launchDialog.open) launchDialog.close();
       status.textContent = ["已启动 " + game.title, ...launchSummary(outcome)].join(" · ");
       return;
@@ -862,8 +869,12 @@ function renderGameActions(game: Game): void {
   always.setAttribute("aria-pressed", String(Boolean(plan?.always)));
   actions.push(always);
   actions.push(gameAction(game, "管理金手指", () => cheats.open(game.id)));
+  actions.push(gameAction(game, "金手指速查", () => {
+    void invoke("reference_open", { game: game.id }).catch(error => {
+      status.textContent = "无法打开金手指速查 · " + String(error);
+    });
+  }));
   for (const [label, reason] of [
-    ["金手指速查", "速查窗口尚未开放"],
     ["查找金手指", "搜索提示词尚未开放"],
   ]) {
     const button = gameAction(game, label, () => {});

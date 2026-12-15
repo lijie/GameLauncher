@@ -3,7 +3,7 @@ mod capture;
 #[cfg(test)]
 mod tests;
 
-use crate::Library;
+use crate::{Library, reference::Shortcut};
 use anyhow::{Context, Result, ensure};
 use image::{
     ImageEncoder, RgbImage,
@@ -74,16 +74,32 @@ impl Settings {
 
     fn validate(&self) -> Result<()> {
         ensure!(self.root.is_absolute(), "请选择绝对路径");
-        ensure!(
-            matches!(self.key, 112..=135)
-                || ((self.ctrl || self.alt) && matches!(self.key, 48..=57 | 65..=90)),
-            "请选择功能键，或使用 Ctrl/Alt 搭配字母或数字"
-        );
-        Ok(())
+        self.shortcut().validate()
+    }
+
+    fn shortcut(&self) -> Shortcut {
+        Shortcut {
+            key: self.key,
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+        }
+    }
+
+    /// The capture key, while screenshots are on.
+    pub(crate) fn hotkey(&self) -> Option<Shortcut> {
+        self.enabled.then(|| self.shortcut())
     }
 
     pub fn save(&self, data: &Path) -> Result<()> {
         self.validate()?;
+        if let (Some(key), Some(toggle)) = (self.hotkey(), crate::reference::Layout::load(data).shortcut) {
+            ensure!(
+                key != toggle,
+                "{} 已是金手指速查窗口的切换键，请换一个",
+                toggle.label()
+            );
+        }
         let mut temp = tempfile::NamedTempFile::new_in(data)?;
         serde_json::to_writer(&mut temp, self)?;
         temp.persist(data.join(FILE))?;

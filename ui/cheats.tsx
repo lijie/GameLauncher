@@ -284,7 +284,10 @@ function Page({ catalog, initial, close, refresh }: {
       </div>
     </fieldset>
     <div className="cheat-row">
-      {(game ? ["速查", "查找"]
+      {game && <button className="action" onClick={() => {
+        void window.__TAURI__.core.invoke("reference_open", { game: game.id }).catch(failure => setError("无法打开金手指速查 · " + String(failure)));
+      }}>速查</button>}
+      {(game ? ["查找"]
         : ["收藏作者", "回收站", "批量提示词", "检查更新"]).map(name =>
           <button key={name} className="action" disabled>{name}</button>)}
     </div>

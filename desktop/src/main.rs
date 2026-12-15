@@ -2,6 +2,7 @@
 
 mod cheats;
 mod online_covers;
+mod reference;
 mod updates;
 
 use game_launcher::{
@@ -447,7 +448,15 @@ fn main() {
             if let Some(startup) = &app.state::<Desktop>().startup {
                 let _ = startup.window_ms.set(startup.elapsed_ms());
             }
+            let data = app.state::<Desktop>().directory.clone();
+            reference::setup(app.handle(), data);
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // The hidden reference window would otherwise keep the launcher running.
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
         })
         .register_uri_scheme_protocol("cover", |context, request| {
             let state = context.app_handle().state::<Desktop>();
@@ -495,6 +504,14 @@ fn main() {
             cheats::set_cheat_preference,
             cheats::open_cheat_tool,
             cheats::cheat_history,
+            reference::reference_open,
+            reference::reference_follow,
+            reference::reference_choose,
+            reference::reference_hide,
+            reference::reference_state,
+            reference::reference_sheet,
+            reference::reference_games,
+            reference::reference_configure,
             add_game,
             game_details,
             edit_game,
@@ -526,6 +543,13 @@ fn main() {
             updates::release_page,
             library_ready
         ])
-        .run(tauri::generate_context!())
-        .expect("Run the desktop game launcher");
+        .build(tauri::generate_context!())
+        .expect("Build the desktop game launcher")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event
+                && let Some(reference) = app.try_state::<reference::Reference>()
+            {
+                let _ = reference.persist();
+            }
+        });
 }
