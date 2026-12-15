@@ -2,15 +2,43 @@
 //!
 //! Each template is embedded from `docs/prompts/` at compile time and the same files ship in the
 //! release archive, so the GUI, the CLI and the packaged copy stay one source.
+use crate::authors::FavoriteAuthor;
 use crate::catalog::{Kind, Resource, Version};
 use serde::{Deserialize, Serialize};
 
 /// Shown where the launcher knows nothing, so an Agent never invents a version or a channel.
 pub const UNKNOWN: &str = "未提供";
 
-/// The default search preference. A later ticket lets the player change it.
+/// The default search preference. Favourite authors are appended by [`preferences`]; the player
+/// can still edit the filled field before copying.
 pub const DEFAULT_PREFERENCES: &str =
     "默认偏好：Trainer、CT、内置秘籍；中英文；优先原作者与免费资源；收集快捷键并提供翻译；列出多个候选。";
+
+/// The default preference plus the player's favourite authors in their chosen order, with the
+/// homepage, how many resources each has, the rating and any note. Empty favourites keep the
+/// default alone, so the prompt is unchanged for players who never favourited anyone.
+pub fn preferences(authors: &[FavoriteAuthor]) -> String {
+    if authors.is_empty() {
+        return DEFAULT_PREFERENCES.into();
+    }
+    let mut text = format!("{DEFAULT_PREFERENCES}\n优先作者（按此顺序）：");
+    for (number, author) in authors.iter().enumerate() {
+        let mut parts = vec![author.name.clone()];
+        if !author.homepage.trim().is_empty() {
+            parts.push(format!("主页 {}", author.homepage.trim()));
+        }
+        parts.push(format!("{} 份资源", author.count));
+        parts.push(format!("评价 {}/5", author.rating));
+        if !author.website.trim().is_empty() {
+            parts.push(format!("网站 {}", author.website.trim()));
+        }
+        if !author.notes.trim().is_empty() {
+            parts.push(author.notes.trim().to_owned());
+        }
+        text.push_str(&format!("\n{}. {}", number + 1, parts.join(" · ")));
+    }
+    text
+}
 
 pub struct Template {
     pub id: &'static str,

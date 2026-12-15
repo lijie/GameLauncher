@@ -124,3 +124,30 @@ test("pending choices name the field and each candidate in words, and count as n
   const ids = libraryView({ games, resources: [resource, pending] }, "待整理").groups.flatMap(g => g.items.map(i => i.id));
   assert.deepEqual(ids, ["P"]);
 });
+
+test("favourite authors order resources and keep same-named authors apart", async () => {
+  const { libraryView, authorRank, favouriteAuthor } = await import("../ui/cheat-library.ts");
+  const rose = item("A", "甲", "Rose");
+  rose.metadata.author_url = "https://rose.example";
+  const li = item("B", "甲", "李");
+  li.metadata.author_url = "https://li.example";
+  const other = item("C", "甲", "同名");
+  other.metadata.author_url = "https://two.example";
+  const same = item("D", "甲", "同名");
+  same.metadata.author_url = "https://one.example";
+  const authors = [
+    { id: "li", name: "李", homepage: "https://li.example", website: "", rating: 5, notes: "", position: 0, count: 1 },
+    { id: "one", name: "同名", homepage: "https://one.example", website: "", rating: 4, notes: "", position: 1, count: 1 },
+  ];
+  const ids = libraryView({ games: [games[0]], resources: [rose, other, li, same], authors })
+    .groups[0].items.map(i => i.id);
+  assert.deepEqual(ids, ["B", "D", "A", "C"]);
+  assert.equal(favouriteAuthor(authors, rose.metadata), undefined);
+  assert.equal(favouriteAuthor(authors, same.metadata).id, "one");
+  assert.equal(authorRank(authors, li.metadata), 0);
+  assert.equal(authorRank([], li.metadata), Number.MAX_SAFE_INTEGER);
+  // Without a favourite list the library's own order is unchanged.
+  const plain = libraryView({ games: [games[0]], resources: [rose, other, li, same] })
+    .groups[0].items.map(i => i.id);
+  assert.deepEqual(plain, ["A", "C", "B", "D"]);
+});

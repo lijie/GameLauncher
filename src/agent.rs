@@ -1,6 +1,7 @@
 //! The `cheats` command contract for external Agents. Every command builds one report; nothing
 //! here can grant trust, run a file, delete a resource or change a default.
 use crate::Library;
+use crate::authors::{self, FavoriteAuthor};
 use crate::catalog::{Defaults, Kind, Resource, SourceStatus, Version};
 use crate::compatibility::{Compatibility, CompatibilityState, GameBuild};
 use crate::packages::{self, EntryRequired, Package, UnsupportedSchema};
@@ -125,6 +126,8 @@ struct Catalog {
     /// The executable build each game with resources reports on this device. Read once, so a
     /// command never hashes the same executable twice.
     builds: BTreeMap<i64, GameBuild>,
+    /// The player's favourite authors, in their preferred order. Only ordering and prompt text.
+    authors: Vec<FavoriteAuthor>,
 }
 
 impl Catalog {
@@ -140,7 +143,12 @@ impl Catalog {
                 });
             }
         }
-        let resources = library.cheat_resources()?;
+        let mut resources = library.cheat_resources()?;
+        let authors = library.favorite_authors()?;
+        // Favourite authors come first, in the player's order; everything else keeps its order.
+        resources.sort_by_key(|resource| {
+            authors::rank(&authors, &resource.metadata).unwrap_or(usize::MAX)
+        });
         let needed = resources
             .iter()
             .filter_map(|resource| resource.entry_id.as_ref())
@@ -152,6 +160,7 @@ impl Catalog {
             resources,
             conflicts: library.cheat_conflicts()?,
             builds,
+            authors,
         })
     }
 
@@ -268,6 +277,7 @@ impl<'a> View<'a> {
             .collect();
         value["author"] = json!(m.author);
         value["authorUrl"] = json!(m.author_url);
+        value["favoriteAuthor"] = json!(catalog.authors.iter().any(|a| a.matches(m)));
         value["sourceUrl"] = json!(m.source_url);
         value["sourceStatus"] = json!(m.source_status);
         // The executable read for this device, or why it could not be read.
@@ -690,7 +700,7 @@ fn is_batch(id: &str) -> bool {
 fn library_fields(library: &Library, catalog: &Catalog, game: Option<i64>) -> Result<Fields> {
     let mut fields = Fields {
         platform: "Windows".into(),
-        preferences: prompts::DEFAULT_PREFERENCES.into(),
+        preferences: prompts::preferences(&catalog.authors),
         ..Fields::default()
     };
     let entry = game.and_then(|id| catalog.games.iter().find(|g| g.id == id));

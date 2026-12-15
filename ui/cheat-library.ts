@@ -13,6 +13,7 @@ interface Metadata {
   name: string;
   kind: "ct" | "trainer" | "text" | "link";
   author: string;
+  author_url?: string;
   source_url: string;
   source_status?: SourceStatus;
   notes: string;
@@ -70,7 +71,33 @@ export interface Item {
 }
 export type Timing =
   | { mode: "before_game" } | { mode: "after_game" } | { mode: "delay"; seconds: number } | { mode: "manual" };
-export interface Catalog { games: Entry[]; resources: Item[] }
+/** A player's favourite author: an ordering and prompt preference, never trust. */
+export interface FavoriteAuthor {
+  id: string;
+  name: string;
+  homepage: string;
+  website: string;
+  rating: number;
+  notes: string;
+  position: number;
+  /** Resources from this author in the library. */
+  count: number;
+}
+export interface Catalog { games: Entry[]; resources: Item[]; authors?: FavoriteAuthor[] }
+
+/** Whether a favourite claims this resource. Same name on another homepage is another author. */
+export function favouriteAuthor(authors: FavoriteAuthor[] | undefined, metadata: Metadata) {
+  const folded = (value: string) => value.trim().toLowerCase();
+  const homepage = (value: string) => folded(value).replace(/\/+$/, "");
+  return (authors ?? []).find(author => folded(author.name) === folded(metadata.author)
+    && (!homepage(author.homepage) || homepage(author.homepage) === homepage(metadata.author_url ?? "")));
+}
+
+/** Favourites come first in the player's order; everything else keeps the library's order. */
+export function authorRank(authors: FavoriteAuthor[] | undefined, metadata: Metadata) {
+  const index = (authors ?? []).findIndex(author => favouriteAuthor([author], metadata) !== undefined);
+  return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+}
 export const kinds = { ct: "CT", text: "文本秘籍", trainer: "Trainer", link: "仅链接" };
 export const label = (game: Entry) => game.title + " #" + game.id + (game.archived ? " · 已归档" : "");
 
@@ -172,7 +199,7 @@ function searchable(value: unknown): string {
   return Object.values(value).map(searchable).join(" ");
 }
 
-export function libraryView({ games, resources }: Catalog, filter = "全部", query = "") {
+export function libraryView({ games, resources, authors }: Catalog, filter = "全部", query = "") {
   const terms = query.trim().toLowerCase().split(/\s+/);
   const includes = (text: string) => terms.every(term => text.includes(term));
   const byEntry = new Map<string | null, Item[]>();
@@ -181,10 +208,13 @@ export function libraryView({ games, resources }: Catalog, filter = "全部", qu
     items.push(item);
     byEntry.set(item.entry_id, items);
   }
+  const ordered = (items: Item[]) => authors?.length
+    ? items.slice().sort((a, b) => authorRank(authors, a.metadata) - authorRank(authors, b.metadata))
+    : items;
   const groups: { game?: Entry; items: Item[] }[] = [];
   let covered = 0;
   for (const game of [...games, undefined]) {
-    const items = byEntry.get(game?.entry_id ?? null) ?? [];
+    const items = ordered(byEntry.get(game?.entry_id ?? null) ?? []);
     const title = game?.title.toLowerCase() ?? "";
     if (game && items.length) covered++;
     if (!items.length && game && ["全部", "未收录"].includes(filter) && includes(title)) {

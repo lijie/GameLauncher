@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { candidateVersions, compareVersions, compatibilityOf, compatibilityText, defaultVersion, describeConflict, downloaded, filters, kinds, label, latestEdit, libraryView, sourceLabels, syncLabel, syncState, type Catalog, type Conflict, type Entry, type Item, type Timing, type Version } from "./cheat-library";
+import { candidateVersions, compareVersions, compatibilityOf, compatibilityText, defaultVersion, describeConflict, downloaded, favouriteAuthor, filters, kinds, label, latestEdit, libraryView, sourceLabels, syncLabel, syncState, type Catalog, type Conflict, type Entry, type FavoriteAuthor, type Item, type Timing, type Version } from "./cheat-library";
 import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
@@ -19,7 +19,11 @@ type Change =
   | { kind: "notes"; version: string; instructions: string; features: Version["data"]["features"] }
   | { kind: "delete"; resource: string }
   | { kind: "compatibility"; game: number; version: string; state: "verified" | "invalid" | null }
-  | { kind: "resolve"; record: string; path: string; choice: number };
+  | { kind: "resolve"; record: string; path: string; choice: number }
+  | { kind: "favorite_author"; name: string; homepage: string }
+  | { kind: "edit_author"; id: string; website: string; rating: number; notes: string }
+  | { kind: "remove_author"; id: string }
+  | { kind: "move_author"; id: string; direction: number };
 type Save = (change: Change) => Promise<boolean>;
 
 function LinkForm({ item, game, save }: { item?: Item; game?: Entry; save: Save }) {
@@ -195,6 +199,64 @@ function Candidates({ item, game }: { item: Item; game?: Entry }) {
   </section>;
 }
 
+/** Favourite authors: an ordering and prompt preference. Nothing here grants trust. */
+function AuthorRow({ author, first, last, save }: {
+  author: FavoriteAuthor; first: boolean; last: boolean; save: Save;
+}) {
+  const [website, setWebsite] = useState(author.website);
+  const [rating, setRating] = useState(author.rating);
+  const [notes, setNotes] = useState(author.notes);
+  return <section className="cheat-version">
+    <div className="cheat-row">
+      <b>{author.name}</b>
+      <small>{author.count} 份资源 · 评价 {author.rating}/5{author.homepage && " · " + author.homepage}</small>
+      <button className="action" disabled={first} aria-label={"上移作者 · " + author.name}
+        onClick={() => save({ kind: "move_author", id: author.id, direction: -1 })}>↑</button>
+      <button className="action" disabled={last} aria-label={"下移作者 · " + author.name}
+        onClick={() => save({ kind: "move_author", id: author.id, direction: 1 })}>↓</button>
+      <button className="action" onClick={() => save({ kind: "remove_author", id: author.id })}>取消收藏</button>
+    </div>
+    <div className="cheat-row">
+      <input aria-label={"作者网站 · " + author.name} placeholder="作者网站 https://…" value={website}
+        onChange={event => setWebsite(event.target.value)} />
+      <select aria-label={"作者评价 · " + author.name} value={rating} onChange={event => setRating(Number(event.target.value))}>
+        {[0, 1, 2, 3, 4, 5].map(stars => <option key={stars} value={stars}>{stars} 星</option>)}
+      </select>
+      <input aria-label={"作者备注 · " + author.name} placeholder="备注" value={notes}
+        onChange={event => setNotes(event.target.value)} />
+      <button className="action"
+        onClick={() => save({ kind: "edit_author", id: author.id, website, rating, notes })}>保存</button>
+    </div>
+  </section>;
+}
+
+function Authors({ catalog, save }: { catalog: Catalog; save: Save }) {
+  const authors = catalog.authors ?? [];
+  const [name, setName] = useState("");
+  const [homepage, setHomepage] = useState("");
+  async function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (await save({ kind: "favorite_author", name, homepage })) {
+      setName("");
+      setHomepage("");
+    }
+  }
+  return <section className="cheat-editor" role="group" aria-label="收藏作者">
+    <div className="cheat-row"><h3>收藏作者（{authors.length}）</h3></div>
+    <p>只影响资源排序和提示词的搜索偏好，并按此顺序列出优先作者。不授信、不改变默认版本，也不证明兼容。同名不同主页是不同作者。</p>
+    {!authors.length && <p role="status">还没有收藏作者。可从资源旁点「收藏作者」，或在下方手动添加。</p>}
+    {authors.map((author, index) => <AuthorRow key={JSON.stringify([author.id, author.website, author.rating, author.notes])}
+      author={author} first={index === 0} last={index === authors.length - 1} save={save} />)}
+    <form className="cheat-row" onSubmit={add}>
+      <input name="name" aria-label="作者名称" placeholder="作者名称" value={name}
+        onChange={event => setName(event.target.value)} required />
+      <input name="homepage" aria-label="作者主页" placeholder="作者主页 https://…" value={homepage}
+        onChange={event => setHomepage(event.target.value)} />
+      <button className="action">收藏作者</button>
+    </form>
+  </section>;
+}
+
 function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; catalog: Catalog; save: Save }) {
   const games = catalog.games;
   const { metadata: m, versions } = item;
@@ -205,12 +267,18 @@ function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; cat
   const [editingText, setEditingText] = useState(false);
   const shown = m.kind === "text" && current ? latestEdit(item, current) : undefined;
   const text = shown && shown.data.entries.length > 0 ? shown : undefined;
+  const favorite = favouriteAuthor(catalog.authors, m);
   return <article className="cheat-resource">
     <div className="cheat-row">
       <h3>{chosen && <strong>★ 默认 · </strong>}{m.name}</h3>
       <small>{kinds[m.kind]} · {m.author || "作者未知"} · {current
         ? release(current) + " · " + (current.data.features.length + current.data.entries.length) + " 项功能"
         : "暂无版本"}</small>
+      {m.author.trim() && <button className="action" aria-pressed={!!favorite}
+        onClick={() => save(favorite
+          ? { kind: "remove_author", id: favorite.id }
+          : { kind: "favorite_author", name: m.author, homepage: m.author_url ?? "" })}>
+        {favorite ? "★ 已收藏作者（点击取消）" : "收藏作者"}</button>}
     </div>
     <Pending conflicts={item.conflicts ?? []} catalog={catalog} save={save} />
     <Candidates item={item} game={game} />
@@ -262,7 +330,7 @@ function Page({ catalog, initial, close, refresh }: {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<"import" | "text" | "prompts" | null>(null);
+  const [panel, setPanel] = useState<"import" | "text" | "prompts" | "authors" | null>(null);
   const game = catalog.games.find(g => g.id === focus);
   const { counts, groups } = libraryView(catalog, filter, query);
   const visible = game ? groups.filter(g => g.game === game) : groups;
@@ -319,6 +387,7 @@ function Page({ catalog, initial, close, refresh }: {
     </div>
     {panel === "import" && <Importer key={focus ?? "all"} catalog={catalog} game={game} refresh={refresh} close={() => setPanel(null)} />}
     {panel === "prompts" && <Prompts key={focus ?? "all"} catalog={catalog} game={game} close={() => setPanel(null)} />}
+    {panel === "authors" && <fieldset disabled={busy}><Authors catalog={catalog} save={save} /></fieldset>}
     {panel === "text" && <TextCheatForm key={focus ?? "all"} title={"新建文本秘籍" + (game ? " · " + label(game) : "（未关联）")}
       initial={{ name: game ? game.title + " 秘籍" : "", entries: [] }} cancel={() => setPanel(null)}
       save={(name, entries) => save({ kind: "new_text", game: game?.id ?? null, name, entries })} />}
@@ -357,10 +426,12 @@ function Page({ catalog, initial, close, refresh }: {
           setError(String(reason));
         }
       }}>检查更新</button>}
-      {!game && ["收藏作者", "回收站"].map(name =>
-        <button key={name} className="action" disabled>{name}</button>)}
+      {!game && <button className="action" aria-pressed={panel === "authors"}
+        onClick={() => setPanel(panel === "authors" ? null : "authors")}>
+        收藏作者（{catalog.authors?.length ?? 0}）</button>}
+      {!game && <button className="action" disabled>回收站</button>}
     </div>
-    <p>在版本历史中设为默认后，可从游戏详情的「...」或右键菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。{!game && "作者与回收站将在后续版本提供。"}</p>
+    <p>在版本历史中设为默认后，可从游戏详情的「...」或右键菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。收藏作者只影响排序与提示词，不授信。{!game && "回收站将在后续版本提供。"}</p>
   </>;
 }
 

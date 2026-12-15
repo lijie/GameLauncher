@@ -1,8 +1,10 @@
 use super::Desktop;
 use game_launcher::{
-    Availability, Conflict, Library, ToolRequest, ToolStatus, agent, open_tool_while_running,
+    Availability, Conflict, Library, ToolRequest, ToolStatus, agent,
+    authors::FavoriteAuthor,
     catalog::{Defaults, Feature, Kind, Metadata, Scope, TextEntry, Version},
     compatibility::{Compatibility, CompatibilityMark, GameBuild},
+    open_tool_while_running,
     packages::{self, Duplicate, EntryRequired, Package, Revision},
     tools::{self, CheatEngine, Timing},
 };
@@ -15,6 +17,8 @@ use tauri::State;
 pub(super) struct Catalog {
     games: Vec<Entry>,
     resources: Vec<Item>,
+    /// The player's favourite authors in their preferred order, with resource counts.
+    authors: Vec<FavoriteAuthor>,
 }
 
 #[derive(Serialize)]
@@ -103,6 +107,27 @@ pub(super) enum Change {
         game: i64,
         version: String,
         state: Option<CompatibilityMark>,
+    },
+    /// Add or restore a favourite author. Only ordering and prompt text change.
+    FavoriteAuthor {
+        name: String,
+        homepage: String,
+    },
+    /// The website, rating (0–5) and notes of a favourite; its identity stays fixed.
+    EditAuthor {
+        id: String,
+        website: String,
+        rating: u8,
+        notes: String,
+    },
+    /// Cancel a favourite; the deletion marker travels to other devices.
+    RemoveAuthor {
+        id: String,
+    },
+    /// Move a favourite up (negative) or down (positive) in the search order.
+    MoveAuthor {
+        id: String,
+        direction: i64,
     },
 }
 
@@ -284,7 +309,11 @@ fn catalog(library: &Library) -> anyhow::Result<Catalog> {
             metadata: resource.metadata,
         });
     }
-    Ok(Catalog { games, resources: items })
+    Ok(Catalog {
+        games,
+        resources: items,
+        authors: library.favorite_authors()?,
+    })
 }
 
 fn source_url(url: &str) -> anyhow::Result<&str> {
@@ -349,6 +378,17 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
             version,
             state,
         } => library.set_cheat_compatibility(game, &version, state),
+        Change::FavoriteAuthor { name, homepage } => {
+            library.favorite_author(&name, &homepage).map(drop)
+        }
+        Change::EditAuthor {
+            id,
+            website,
+            rating,
+            notes,
+        } => library.update_favorite_author(&id, &website, rating, &notes),
+        Change::RemoveAuthor { id } => library.remove_favorite_author(&id),
+        Change::MoveAuthor { id, direction } => library.move_favorite_author(&id, direction),
     }
 }
 

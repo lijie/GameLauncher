@@ -6,6 +6,7 @@
 //!   (rewritten only when the Drive copy is partial or damaged).
 //! - `Resources/<id>/<id>.<rev>.<change>.json`: resource metadata, association and timing.
 //! - `Defaults/<entry>.<rev>.<change>.json`: the shared default version of a game entry.
+//! - `Authors/<id>.<rev>.<change>.json`: favourite authors, their notes and preference order.
 //!
 //! Trust, tool paths, the always-launch preference and local default overrides stay local.
 //! The local database is committed first. A failed publish is retried by the next sync,
@@ -180,11 +181,36 @@ struct DefaultBody {
     conflicts: Vec<Pending>,
 }
 
+/// A favourite author as exchanged. The name and homepage are fixed by the ID, so two devices
+/// favouriting the same author write the same record.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthorBody {
+    name: String,
+    homepage: String,
+    website: String,
+    rating: u8,
+    notes: String,
+    position: i64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    deleted: bool,
+}
+
+/// Favourite authors only order results, so a concurrent edit settles on the deterministic merged
+/// value instead of keeping both candidates for the player. Pending markers are dropped.
+fn author_body(mut body: Value) -> Result<AuthorBody> {
+    if let Some(object) = body.as_object_mut() {
+        object.remove(merge::CONFLICTS);
+    }
+    Ok(serde_json::from_value(body)?)
+}
+
 #[derive(Clone, Copy)]
 enum Record {
     Resource,
     Note,
     Default,
+    Author,
 }
 
 impl Record {
@@ -193,6 +219,7 @@ impl Record {
             Record::Resource => format!("resource/{id}"),
             Record::Note => format!("note/{id}"),
             Record::Default => format!("default/{id}"),
+            Record::Author => format!("author/{id}"),
         }
     }
 
@@ -202,6 +229,7 @@ impl Record {
             "resource" => Record::Resource,
             "note" => Record::Note,
             "default" => Record::Default,
+            "author" => Record::Author,
             _ => return None,
         };
         valid_id(id).then_some((kind, id))
@@ -214,7 +242,7 @@ impl Record {
                 .and_then(|b| serde_json::to_vec(&b)),
             Record::Default => serde_json::from_value::<DefaultBody>(body.clone())
                 .and_then(|b| serde_json::to_vec(&b)),
-            Record::Note => return String::new(),
+            Record::Note | Record::Author => return String::new(),
         };
         bytes.map(|b| digest(&b)).unwrap_or_default()
     }
@@ -225,6 +253,7 @@ impl Record {
             Record::Resource => serde_json::to_value(serde_json::from_value::<ResourceBody>(body)?)?,
             Record::Note => serde_json::to_value(serde_json::from_value::<NoteBody>(body)?)?,
             Record::Default => serde_json::to_value(serde_json::from_value::<DefaultBody>(body)?)?,
+            Record::Author => serde_json::to_value(author_body(body)?)?,
         })
     }
 }
@@ -333,6 +362,7 @@ struct Exchange {
     objects: PathBuf,
     resources: PathBuf,
     defaults: PathBuf,
+    authors: PathBuf,
 }
 
 struct RecordState {
@@ -394,8 +424,14 @@ impl Library {
             objects: root.join("Objects"),
             resources: root.join("Resources"),
             defaults: root.join("Defaults"),
+            authors: root.join("Authors"),
         };
-        for dir in [&exchange.objects, &exchange.resources, &exchange.defaults] {
+        for dir in [
+            &exchange.objects,
+            &exchange.resources,
+            &exchange.defaults,
+            &exchange.authors,
+        ] {
             create_dir(dir)?;
         }
         let mut report = CheatSync::default();
@@ -474,6 +510,32 @@ impl Library {
                 &mut report,
             ) {
                 report.warnings.push(format!("默认版本 {entry} · {error:#}"));
+            }
+        }
+
+        // Favourite authors are independent of resources and defaults: they only order results
+        // and fill the Agent prompt, so nothing here waits for a game or a version.
+        let mut histories = History::read(&exchange.authors)?;
+        let mut authors: BTreeSet<String> = {
+            let mut query = self.0.prepare(
+                "SELECT id FROM cheat_authors UNION SELECT substr(key, length('author/') + 1)
+                          FROM cheat_sync_records WHERE key LIKE 'author/%'",
+            )?;
+            query
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        authors.extend(histories.keys().cloned());
+        for author in &authors {
+            let history = histories.remove(author).unwrap_or_default();
+            if let Err(error) = self.sync_record(
+                Record::Author,
+                author,
+                &exchange.authors,
+                &history,
+                &mut report,
+            ) {
+                report.warnings.push(format!("收藏作者 {author} · {error:#}"));
             }
         }
         Ok(report)
@@ -734,6 +796,40 @@ impl Library {
                     conflicts,
                 })?
             }
+            Record::Author => {
+                let row: Option<(String, String, String, u8, String, i64, bool)> = self
+                    .0
+                    .query_row(
+                        "SELECT name, homepage, website, rating, notes, position, deleted
+                         FROM cheat_authors WHERE id = ?1",
+                        [id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                                r.get(6)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let Some((name, homepage, website, rating, notes, position, deleted)) = row
+                else {
+                    return Ok(None);
+                };
+                serde_json::to_value(AuthorBody {
+                    name,
+                    homepage,
+                    website,
+                    rating,
+                    notes,
+                    position,
+                    deleted,
+                })?
+            }
         };
         Ok(Some(body))
     }
@@ -839,6 +935,35 @@ impl Library {
                     )?,
                 };
                 body.conflicts
+            }
+            Record::Author => {
+                let body = author_body(body.clone())?;
+                ensure!(!body.name.trim().is_empty(), "收藏作者缺少名称");
+                ensure!(body.rating <= 5, "收藏作者的评价超出范围");
+                // The ID is the identity, so a record cannot rename or repoint an author.
+                ensure!(
+                    super::authors::author_id(&body.name, &body.homepage) == id,
+                    "收藏作者与 ID 不符"
+                );
+                tx.execute(
+                    "INSERT INTO cheat_authors(id, name, homepage, website, rating, notes, position, deleted)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(id) DO UPDATE SET name = excluded.name,
+                         homepage = excluded.homepage, website = excluded.website,
+                         rating = excluded.rating, notes = excluded.notes,
+                         position = excluded.position, deleted = excluded.deleted",
+                    params![
+                        id,
+                        body.name,
+                        body.homepage,
+                        body.website,
+                        body.rating,
+                        body.notes,
+                        body.position,
+                        body.deleted
+                    ],
+                )?;
+                Vec::new()
             }
         };
         tx.execute("DELETE FROM cheat_conflicts WHERE record = ?1", [&key])?;

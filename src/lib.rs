@@ -19,7 +19,7 @@ pub use library::{
     Installation, InstallationChoice, Library, PlayStats, SaveSync, cover_content_type, data_dir,
 };
 pub use library::{Availability, CheatSync, Conflict, EntryDetails, LibrarySync};
-pub use library::{catalog, compatibility, packages, tools};
+pub use library::{authors, catalog, compatibility, packages, tools};
 pub use library::import;
 pub use saves::{
     LaunchChoice, RestorePoint, RestoreSelection, SavePrompt, SaveSource, SaveStatus, SaveVersion,
