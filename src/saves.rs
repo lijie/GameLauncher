@@ -89,6 +89,88 @@ pub(crate) fn save_after_play(
     result
 }
 
+/// The complete save version kept after handoff and before any process starts for a
+/// cheat launch, so the player can go back to the progress this launch began with.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RestorePoint {
+    Created {
+        version: SaveVersion,
+        /// Also written to the shared folder, so another computer can restore it.
+        shared: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notice: Option<String>,
+    },
+    /// No save location is configured on this computer, so nothing can be protected.
+    Unconfigured { notice: String },
+    /// The save location is configured but the game has not saved anything yet.
+    NoLocalSave { notice: String },
+}
+
+impl RestorePoint {
+    /// What the player must be told, or None when the restore point is complete.
+    pub fn notice(&self) -> Option<&str> {
+        match self {
+            Self::Created { notice, .. } => notice.as_deref(),
+            Self::Unconfigured { notice } | Self::NoLocalSave { notice } => Some(notice),
+        }
+    }
+}
+
+/// Keep the progress this launch starts from, sourced from the version the handoff left
+/// as the known progress, so it can be restored later and adds no second progress branch.
+/// The caller must not start the game or a tool when this fails.
+pub(crate) fn capture_restore_point(
+    library: &Library,
+    directory: &Path,
+    game: i64,
+    details: &GameDetails,
+) -> Result<RestorePoint> {
+    let Some(local) = details.installation.save_directory.as_deref() else {
+        return Ok(RestorePoint::Unconfigured {
+            notice: "未配置本机存档位置，本次无法保护进度，也没有使用前恢复点".to_owned(),
+        });
+    };
+    if !save_archive::local_save_exists(local)? {
+        return Ok(RestorePoint::NoLocalSave {
+            notice: "本机存档位置尚未生成，本次没有可保留的进度".to_owned(),
+        });
+    }
+    if fs::read_dir(local)?.next().is_none() {
+        return Ok(RestorePoint::NoLocalSave {
+            notice: "本机存档位置为空，本次没有可保留的进度".to_owned(),
+        });
+    }
+    let local = validate_local_directory(directory, details)?;
+    // Without Drive, no visible version was inspected, so no source is claimed and the
+    // restore point starts its own line instead of asserting an unchecked parent.
+    let root = library.drive_root()?;
+    let parents = match &root {
+        Some(_) => library.save_state(game)?.base.into_iter().collect(),
+        None => Vec::new(),
+    };
+    let version = handoff::snapshot_local(library, directory, game, local, parents)
+        .context("无法创建使用前恢复点")?;
+    // The local ZIP is already complete and restorable, so a shared copy that cannot be
+    // written only delays it; it is never silent. The legacy per-game folder is left
+    // alone: its versions stay the saves written after play.
+    let (shared, notice) = match &root {
+        Some(root) => match retry_drive(library, directory, game, root) {
+            Ok(()) => (true, None),
+            Err(error) => (
+                false,
+                Some(format!("使用前恢复点已保存在本机，等待写入 Drive · {error:#}")),
+            ),
+        },
+        None => (false, Some("使用前恢复点只保存在本机，尚未共享".to_owned())),
+    };
+    Ok(RestorePoint::Created {
+        version,
+        shared,
+        notice,
+    })
+}
+
 fn restore_for_launch(
     library: &Library,
     directory: &Path,

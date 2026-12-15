@@ -19,7 +19,7 @@ pub use library::{EntryDetails, LibrarySync};
 pub use library::{catalog, packages, tools};
 pub use library::import;
 pub use saves::{
-    LaunchChoice, RestoreSelection, SavePrompt, SaveSource, SaveStatus, SaveVersion,
+    LaunchChoice, RestorePoint, RestoreSelection, SavePrompt, SaveSource, SaveStatus, SaveVersion,
     configure_save_sync, list_save_versions, save_status, snapshot_game,
 };
 #[doc(hidden)]

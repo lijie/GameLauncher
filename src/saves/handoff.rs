@@ -216,6 +216,23 @@ pub(crate) fn retry_drive(library: &Library, data: &Path, game: i64, root: &Path
     pending
 }
 
+/// Capture the current local saves with `parents` as their sources and make the new
+/// version the known progress. Used after play and for the pre-use restore point.
+pub(super) fn snapshot_local(
+    library: &Library,
+    data: &Path,
+    game: i64,
+    local: &Path,
+    parents: Vec<String>,
+) -> Result<SaveVersion> {
+    let folder = local_versions(data, game);
+    fs::create_dir_all(&folder)?;
+    let (version, fingerprint) =
+        save_archive::capture(local, &folder, Some(&SaveLineage { parents }))?;
+    library.record_save_base(game, Some(&version.id), fingerprint.as_deref())?;
+    Ok(version)
+}
+
 pub(super) fn save_snapshot(
     library: &Library,
     data: &Path,
@@ -231,12 +248,7 @@ pub(super) fn save_snapshot(
             Some(parents) => parents,
             None => library.save_state(game)?.base.into_iter().collect(),
         };
-        let folder = local_versions(data, game);
-        fs::create_dir_all(&folder)?;
-        let (version, fingerprint) =
-            save_archive::capture(local, &folder, Some(&SaveLineage { parents }))?;
-        library.record_save_base(game, Some(&version.id), fingerprint.as_deref())?;
-        Ok(version)
+        snapshot_local(library, data, game, local, parents)
     })();
     if let Err(error) = &result {
         let state = library.save_state(game)?;

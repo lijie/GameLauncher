@@ -471,6 +471,13 @@ fn main() -> Result<()> {
             if let Some(notice) = &receipt.save_notice {
                 eprintln!("{notice}");
             }
+            if let Some(notice) = receipt
+                .restore_point
+                .as_ref()
+                .and_then(game_launcher::RestorePoint::notice)
+            {
+                eprintln!("{notice}");
+            }
             println!("{}", serde_json::to_string(&receipt)?);
         }
         Action::Sessions { id } => {

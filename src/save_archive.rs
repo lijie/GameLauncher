@@ -402,7 +402,7 @@ fn valid_windows_name(part: &str) -> bool {
     })
 }
 
-fn local_save_exists(path: &Path) -> Result<bool> {
+pub(crate) fn local_save_exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             ensure_regular(&metadata, path)?;

@@ -32,6 +32,10 @@ pub struct LaunchReceipt {
     pub worker_pid: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save_notice: Option<String>,
+    /// The complete save version kept after handoff and before any process started.
+    /// Only a cheat launch asks for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_point: Option<saves::RestorePoint>,
     /// Tools requested with this launch and what happened to each so far.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ToolStatus>,
@@ -409,7 +413,11 @@ fn begin(
     let (restored_path, notice) =
         match saves::prepare_for_launch(&library, directory, id, &details, choice)? {
             saves::PreparedSave::Ready { restored, notice } => (
-                details.installation.save_directory.filter(|_| restored),
+                details
+                    .installation
+                    .save_directory
+                    .clone()
+                    .filter(|_| restored),
                 notice,
             ),
             saves::PreparedSave::Choice(prompt) => {
@@ -417,6 +425,16 @@ fn begin(
                 return Ok(None);
             }
         };
+    // Keep the progress this launch begins with, before any tool or game starts.
+    let restore_point = match request {
+        None => None,
+        Some(_) => match saves::capture_restore_point(&library, directory, id, &details) {
+            Ok(point) => Some(point),
+            Err(error) => {
+                return blocked(receipt_file, format!("无法创建使用前恢复点 · {error:#}"));
+            }
+        },
+    };
     let mut statuses = Vec::new();
     if let Some(launch) = tool.take_if(|launch| launch.timing == Timing::BeforeGame) {
         let (status, opened) = tool_session::open(&library, id, None, launch, false);
@@ -468,6 +486,7 @@ fn begin(
         }
     }
     receipt.save_notice = notice;
+    receipt.restore_point = restore_point;
     receipt.tools = statuses;
     Ok(Some(Started {
         library,
@@ -540,6 +559,7 @@ fn start_game(
             game_pid,
             worker_pid,
             save_notice: None,
+            restore_point: None,
             tools: Vec::new(),
         },
         started_ticks,
