@@ -1,4 +1,4 @@
-use crate::{InstallationChoice, Library, LibrarySync, save_archive, saves};
+use crate::{CheatSync, InstallationChoice, Library, LibrarySync, save_archive, saves};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::fs;
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize)]
 pub struct DriveSync {
     pub library: Option<LibrarySync>,
+    pub cheats: Option<CheatSync>,
     pub warnings: Vec<String>,
 }
 
@@ -16,6 +17,7 @@ pub fn sync_drive(data: &Path) -> Result<DriveSync> {
     let Some(root) = library.drive_root()? else {
         return Ok(DriveSync {
             library: None,
+            cheats: None,
             warnings: Vec::new(),
         });
     };
@@ -25,6 +27,17 @@ pub fn sync_drive(data: &Path) -> Result<DriveSync> {
         Ok(entries) => entries,
         Err(error) => {
             warnings.push(format!("无法同步游戏库 · {error:#}"));
+            None
+        }
+    };
+    // Cheats after entries, so associations can find their game entry.
+    let cheats = match shared_folder(&root).and_then(|folder| library.sync_cheats(&folder)) {
+        Ok(mut cheats) => {
+            warnings.extend(cheats.warnings.drain(..).map(|w| format!("金手指 · {w}")));
+            Some(cheats)
+        }
+        Err(error) => {
+            warnings.push(format!("无法同步金手指 · {error:#}"));
             None
         }
     };
@@ -48,6 +61,7 @@ pub fn sync_drive(data: &Path) -> Result<DriveSync> {
     }
     Ok(DriveSync {
         library: entries,
+        cheats,
         warnings,
     })
 }

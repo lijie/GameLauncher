@@ -17,13 +17,13 @@ pub struct LibrarySync {
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
-struct Revision {
-    number: i64,
-    change_id: String,
+pub(super) struct Revision {
+    pub(super) number: i64,
+    pub(super) change_id: String,
 }
 
 impl Revision {
-    fn parse(filename: &str) -> Option<(&str, Self)> {
+    pub(super) fn parse(filename: &str) -> Option<(&str, Self)> {
         let mut parts = filename.strip_suffix(".json")?.split('.');
         let entry_id = parts.next()?;
         let number_text = parts.next()?;
@@ -45,12 +45,12 @@ impl Revision {
         })
     }
 
-    fn filename(&self, entry_id: &str) -> String {
+    pub(super) fn filename(&self, entry_id: &str) -> String {
         format!("{entry_id}.{}.{}.json", self.number, self.change_id)
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
@@ -261,7 +261,7 @@ impl Library {
     }
 }
 
-fn latest_revisions(exchange: &Path) -> Result<BTreeMap<String, (Revision, PathBuf)>> {
+pub(super) fn latest_revisions(exchange: &Path) -> Result<BTreeMap<String, (Revision, PathBuf)>> {
     let mut latest = BTreeMap::<String, (Revision, PathBuf)>::new();
     for file in fs::read_dir(exchange)? {
         let file = file?;

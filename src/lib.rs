@@ -15,7 +15,7 @@ pub use library::{
     CoverEdit, CoverImage, DirectoryEdit, DriveSettings, Game, GameDetails, GameEdit, GameOverview,
     Installation, InstallationChoice, Library, PlayStats, SaveSync, cover_content_type, data_dir,
 };
-pub use library::{EntryDetails, LibrarySync};
+pub use library::{Availability, CheatSync, EntryDetails, LibrarySync};
 pub use library::{catalog, packages, tools};
 pub use library::import;
 pub use saves::{

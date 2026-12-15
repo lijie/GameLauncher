@@ -308,7 +308,7 @@ impl Library {
     pub fn cheat_versions(&self, resource: &str) -> Result<Vec<Version>> {
         let mut query = self
             .0
-            .prepare("SELECT id, data FROM cheat_versions WHERE resource_id = ?1 ORDER BY rowid")?;
+            .prepare("SELECT id, data FROM cheat_versions WHERE resource_id = ?1 ORDER BY sequence, id")?;
         let mut rows = query.query([resource])?;
         let mut versions = Vec::new();
         while let Some(row) = rows.next()? {

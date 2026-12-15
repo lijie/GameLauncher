@@ -53,3 +53,16 @@ test("a saved edit stays visible when the default is its parent", () => {
   assert.equal(latestEdit(resource, resource.versions[1]).id, "b1");
   assert.equal(latestEdit({ versions: [v("x")] }, v("x")).id, "x");
 });
+
+test("a version whose originals are still syncing or damaged is listed as awaiting download", () => {
+  const resource = { ...item("T", "甲", "Rose"), versions: [
+    { id: "v", data: { entries: [], files: [{ path: "Trainer.exe" }] } },
+  ], availability: { v: "syncing" } };
+  const fixture = { games: [games[0]], resources: [resource] };
+  const count = filter => libraryView(fixture, filter).groups.length;
+  assert.deepEqual([count("待下载"), count("待验证")], [1, 0]);
+  resource.availability.v = "damaged";
+  assert.deepEqual([count("待下载"), count("待验证")], [1, 0]);
+  resource.availability.v = "complete";
+  assert.deepEqual([count("待下载"), count("待验证")], [0, 1]);
+});

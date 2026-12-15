@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { defaultVersion, downloaded, filters, kinds, label, latestEdit, libraryView, type Catalog, type Entry, type Item, type Timing, type Version } from "./cheat-library";
+import { defaultVersion, downloaded, filters, kinds, label, latestEdit, libraryView, syncLabel, syncState, type Catalog, type Entry, type Item, type Timing, type Version } from "./cheat-library";
 import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
@@ -42,7 +42,7 @@ function History({ item, game, save }: { item: Item; game?: Entry; save: Save })
       const d = v.data;
       const parent = item.versions.find(p => p.id === d.parent_id);
       return <section key={v.id} className="cheat-version">
-        <b>{release(v)} {d.release && "· " + v.id.slice(0, 8)} {d.personal && "个人修改"} {parent && "源自 " + release(parent)}</b>
+        <b>{release(v)} {d.release && "· " + v.id.slice(0, 8)} {d.personal && "个人修改"} {parent && "源自 " + release(parent)} {syncLabel(item, v)}</b>
         <p>{[d.game_name, d.channel, d.game_version, d.imported_metadata?.author,
           d.imported_metadata?.source_url, d.instructions].filter(Boolean).join(" · ")}</p>
         {d.features.map((feature, i) => <p key={i}>{Object.values(feature).filter(Boolean).join(" · ")}</p>)}
@@ -67,6 +67,9 @@ function Availability({ item, version, save }: { item: Item; version?: Version; 
   const [checking, setChecking] = useState(false);
   const source = item.metadata.source_url ? "来源未核验" : "来源缺失";
   if (!version || !downloaded(version)) return <p>待下载 · 兼容性未知 · {source} · 本机信任不适用</p>;
+  const sync = syncState(item, version);
+  if (sync === "syncing") return <p>同步中 · 原件尚未全部到达，暂不可打开 · 兼容性未知 · {source}</p>;
+  if (sync === "damaged") return <p>损坏 · 原件未通过校验，等待重新同步，暂不可打开 · {source}</p>;
   if (item.metadata.kind === "text") return <p>文本完整 · 兼容性待验证 · {source} · 本机信任不适用</p>;
   async function inspect() {
     setChecking(true);

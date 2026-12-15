@@ -34,6 +34,8 @@ export interface Item {
   entry_id: string | null;
   metadata: Metadata;
   versions: Version[];
+  /** Missing in older payloads means every original is here. */
+  availability?: Record<string, "complete" | "syncing" | "damaged">;
   timing: Timing | null;
 }
 export type Timing =
@@ -59,6 +61,14 @@ export function downloaded({ data }: Version) {
   return data.entries.length > 0 || data.files.length > 0;
 }
 
+export const syncLabels = { syncing: "同步中", damaged: "损坏" } as const;
+
+/** Originals still arriving from another device, or one that failed its hash check. */
+export function syncState(item: Item, version: Version): keyof typeof syncLabels | undefined {
+  const state = item.availability?.[version.id] ?? "complete";
+  return state === "complete" ? undefined : state;
+}
+
 export function defaultVersion(item: Item, game?: Entry) {
   const id = game?.defaults.local ?? game?.defaults.shared;
   return id ? item.versions.find(v => v.id === id) : undefined;
@@ -69,8 +79,8 @@ function matches(item: Item, filter: string, game?: Entry) {
   switch (filter) {
     case "未关联": return !item.entry_id;
     case "待整理": return !item.entry_id || !item.metadata.author.trim() || !item.metadata.source_url.trim();
-    case "待下载": return !current || !downloaded(current);
-    case "待验证": return current && downloaded(current);
+    case "待下载": return !current || !downloaded(current) || !!syncState(item, current);
+    case "待验证": return current && downloaded(current) && !syncState(item, current);
 
     default: return filter === "全部";
   }
@@ -105,4 +115,9 @@ export function libraryView({ games, resources }: Catalog, filter = "全部", qu
     if (selected.length) groups.push({ game, items: selected });
   }
   return { counts: { covered, games: games.length, resources: resources.length }, groups };
+}
+
+export function syncLabel(item: Item, version: Version) {
+  const state = syncState(item, version);
+  return state && syncLabels[state];
 }

@@ -28,7 +28,7 @@ impl Package {
     }
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -736,7 +736,7 @@ impl Library {
                 [&file.object_id],
                 |r| r.get(0),
             )
-            .context("原件缺失或无法读取")?;
+            .context("原件尚未同步完成、缺失或无法读取")?;
         ensure!(digest(&bytes) == file.object_id, "原件损坏");
         Ok(bytes)
     }
@@ -789,4 +789,34 @@ impl Library {
         fs::rename(stage.path(), out)?;
         Ok(())
     }
+}
+
+/// Check a version manifest received from another device before it enters the catalog.
+pub(super) fn validate_synced_version(kind: Kind, data: &VersionData) -> Result<()> {
+    check_files(data.files.iter().map(|f| f.path.as_str()))?;
+    ensure!(
+        data.files.iter().all(|f| f.object_id.len() == 64
+            && f.object_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))),
+        "无效原件标识"
+    );
+    ensure!(
+        data.imported_metadata.as_ref().is_none_or(|m| m.kind == kind),
+        "版本与资源类型不符"
+    );
+    ensure!(!data.personal || data.parent_id.is_some(), "个人修改需要父版本");
+    match kind {
+        Kind::Ct | Kind::Trainer => {
+            let entry = data.entry_path.as_deref().context("缺少入口")?;
+            ensure!(
+                entry_kind(entry) == Some(kind) && data.files.iter().any(|f| f.path == entry),
+                "入口与类型或文件清单不符"
+            );
+        }
+        Kind::Text => ensure!(data.entry_path.is_none(), "文本秘籍不能包含入口"),
+        Kind::Link => ensure!(
+            data.entry_path.is_none() && data.files.is_empty(),
+            "仅链接不能包含文件"
+        ),
+    }
+    Ok(())
 }

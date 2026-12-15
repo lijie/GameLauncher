@@ -1,6 +1,6 @@
 use super::Desktop;
 use game_launcher::{
-    Library, ToolRequest, ToolStatus, open_tool_while_running,
+    Availability, Library, ToolRequest, ToolStatus, open_tool_while_running,
     catalog::{Defaults, Kind, Metadata, Scope, TextEntry, Version},
     packages::{self, Duplicate, EntryRequired, Package, Revision},
     tools::{self, CheatEngine, Timing},
@@ -30,6 +30,8 @@ struct Item {
     entry_id: Option<String>,
     metadata: Metadata,
     versions: Vec<Version>,
+    /// Whether each version's originals have all arrived. Only complete ones can be opened.
+    availability: std::collections::BTreeMap<String, Availability>,
     /// Trainers only.
     timing: Option<Timing>,
 }
@@ -191,8 +193,14 @@ fn catalog(library: &Library) -> anyhow::Result<Catalog> {
     }
     let mut resources = Vec::new();
     for resource in library.cheat_resources()? {
+        let versions = library.cheat_versions(&resource.id)?;
+        let availability = versions
+            .iter()
+            .map(|v| Ok((v.id.clone(), library.cheat_availability(&v.id)?)))
+            .collect::<anyhow::Result<_>>()?;
         resources.push(Item {
-            versions: library.cheat_versions(&resource.id)?,
+            versions,
+            availability,
             timing: match resource.metadata.kind {
                 Kind::Trainer => Some(library.trainer_timing(&resource.id)?),
                 _ => None,
