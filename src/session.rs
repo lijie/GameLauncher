@@ -1,3 +1,5 @@
+use crate::tool_session::{self, Owned, ToolRequest, ToolState, ToolStatus};
+use crate::tools::{Timing, ToolLaunch};
 use crate::{GameDetails, LaunchChoice, Library, RestoreSelection, SavePrompt, saves};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -8,7 +10,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, mem, ptr, thread};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
@@ -30,6 +32,15 @@ pub struct LaunchReceipt {
     pub worker_pid: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save_notice: Option<String>,
+    /// Tools requested with this launch and what happened to each so far.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolStatus>,
+}
+
+/// The requested tool cannot be used, so the game was not started.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ToolBlocked {
+    pub message: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -37,12 +48,17 @@ pub struct LaunchReceipt {
 pub enum LaunchOutcome {
     Launched(LaunchReceipt),
     NeedsChoice(SavePrompt),
+    ToolBlocked(ToolBlocked),
 }
 
 impl LaunchOutcome {
     pub fn into_receipt(self) -> Result<LaunchReceipt> {
         match self {
             Self::Launched(receipt) => Ok(receipt),
+            Self::ToolBlocked(blocked) => bail!(
+                "{}\n游戏未启动。可修复后重试、不使用金手指正常启动，或取消",
+                blocked.message
+            ),
             Self::NeedsChoice(prompt) => {
                 let versions = prompt
                     .versions
@@ -109,6 +125,17 @@ pub fn launch_with_choice(
     id: i64,
     choice: &LaunchChoice,
 ) -> Result<LaunchOutcome> {
+    launch_with_tool(cli, directory, id, choice, None)
+}
+
+/// Launch through the session worker, which also opens `tool` at its timing.
+pub fn launch_with_tool(
+    cli: &Path,
+    directory: &Path,
+    id: i64,
+    choice: &LaunchChoice,
+    tool: Option<&ToolRequest>,
+) -> Result<LaunchOutcome> {
     fs::create_dir_all(directory)?;
     let pending = tempfile::Builder::new()
         .prefix("launch-")
@@ -118,12 +145,40 @@ pub fn launch_with_choice(
         receipt.with_file_name("choice.json"),
         serde_json::to_vec(choice)?,
     )?;
-    let worker = spawn_worker(cli, directory, id, &receipt)?;
+    if let Some(tool) = tool {
+        fs::write(receipt.with_file_name("tool.json"), serde_json::to_vec(tool)?)?;
+    }
+    let worker = spawn_worker(cli, directory, &format!("track {id}"), &receipt)?;
+    wait_for_receipt(&worker, &receipt)
+}
+
+/// Open a tool for a game that is already running, from its own worker. The worker
+/// keeps the tool's copy until it exits and asks it to close when the game ends.
+pub fn open_tool_while_running(
+    cli: &Path,
+    directory: &Path,
+    id: i64,
+    tool: &ToolRequest,
+) -> Result<ToolStatus> {
+    fs::create_dir_all(directory)?;
+    let pending = tempfile::Builder::new()
+        .prefix("tool-")
+        .tempdir_in(directory)?;
+    let receipt = pending.path().join("receipt.json");
+    fs::write(receipt.with_file_name("tool.json"), serde_json::to_vec(tool)?)?;
+    let worker = spawn_worker(cli, directory, &format!("track-tool {id}"), &receipt)?;
+    wait_for_receipt(&worker, &receipt)
+}
+
+fn wait_for_receipt<T: serde::de::DeserializeOwned>(
+    worker: &OwnedHandle,
+    receipt: &Path,
+) -> Result<T> {
     let mut exited = false;
     loop {
-        match fs::read(&receipt) {
+        match fs::read(receipt) {
             Ok(data) => {
-                let result: Result<LaunchOutcome, String> = serde_json::from_slice(&data)?;
+                let result: Result<T, String> = serde_json::from_slice(&data)?;
                 return result.map_err(anyhow::Error::msg);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -132,15 +187,15 @@ pub fn launch_with_choice(
         if exited {
             bail!("Session worker exited before confirming launch");
         }
-        exited = process_exited(&worker, 10)?;
+        exited = process_exited(worker, 10)?;
     }
 }
 
-fn spawn_worker(cli: &Path, directory: &Path, id: i64, receipt: &Path) -> Result<OwnedHandle> {
+fn spawn_worker(cli: &Path, directory: &Path, action: &str, receipt: &Path) -> Result<OwnedHandle> {
     let wide = |value: &OsStr| value.encode_wide().chain([0]).collect::<Vec<u16>>();
     let exe = wide(cli.as_os_str());
     let cwd = wide(directory.as_os_str());
-    let mut command = OsString::from(format!("game-launcher track {id} \""));
+    let mut command = OsString::from(format!("game-launcher {action} \""));
     command.push(receipt);
     command.push("\"");
     let mut command = wide(&command);
@@ -176,56 +231,216 @@ fn spawn_worker(cli: &Path, directory: &Path, id: i64, receipt: &Path) -> Result
     }
 }
 
+fn read_request(receipt_file: &Path) -> Result<Option<ToolRequest>> {
+    match fs::read(receipt_file.with_file_name("tool.json")) {
+        Ok(data) => Ok(Some(serde_json::from_slice(&data)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
-    let started = (|| {
-        let mut library = Library::open(directory)?;
-        let lock = saves::lock_game(directory, id)?;
-        let choice = match fs::read(receipt_file.with_file_name("choice.json")) {
-            Ok(data) => serde_json::from_slice(&data)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => LaunchChoice::Automatic,
-            Err(error) => return Err(error.into()),
-        };
-        library.ensure_game_idle(id)?;
-        let details = library.game_details(id)?;
-        let (restored_path, notice) =
-            match saves::prepare_for_launch(&library, directory, id, &details, choice)? {
-                saves::PreparedSave::Ready { restored, notice } => (
-                    details.installation.save_directory.filter(|_| restored),
-                    notice,
-                ),
-                saves::PreparedSave::Choice(prompt) => {
-                    send_receipt(receipt_file, Ok(LaunchOutcome::NeedsChoice(prompt)))?;
-                    return Ok(None);
-                }
-            };
-        let mut session = start_game(&mut library, id, restored_path.as_deref())?;
-        session.receipt.save_notice = notice;
-        Ok::<_, anyhow::Error>(Some((library, session, lock)))
-    })();
-    let (library, session, _lock) = match started {
+    // Tools this session started. Whatever happens, each is kept until it exits.
+    let mut owned = Vec::new();
+    let started = read_request(receipt_file)
+        .and_then(|request| begin(directory, id, receipt_file, request.as_ref(), &mut owned));
+    let Started {
+        library,
+        lock,
+        exit,
+        elapsed_ms,
+        session_id,
+        game_pid,
+        worker_event,
+        details,
+        receipt,
+        mut delayed,
+    } = match started {
         Ok(Some(started)) => started,
         Ok(None) => return Ok(()),
         Err(error) => {
-            let _ = send_receipt(receipt_file, Err(format!("{error:#}")));
+            let _ = send_receipt::<LaunchOutcome>(receipt_file, Err(format!("{error:#}")));
+            // A tool opened before a game that failed to start belongs to this launch.
+            tool_session::request_close(owned).settle(Library::open(directory).ok().as_ref());
             return Err(error);
         }
     };
-    let StartedSession {
-        mut game,
-        receipt,
-        started_ticks,
-        worker_event: _worker_event,
-        details,
-    } = session;
 
-    let session_id = receipt.session_id;
-    let game_pid = receipt.game_pid;
     // Once the session is saved, even an exited caller must not prevent recording.
     let _ = send_receipt(receipt_file, Ok(LaunchOutcome::Launched(receipt)));
-    // Sample the exit independently of any SQLite checkpoint or disk flush.
-    let (finished, exit) = mpsc::channel();
+    let screenshots = crate::screenshots::listen(directory, id, game_pid);
+    let mut next_checkpoint = Instant::now() + CHECKPOINT_INTERVAL;
+    let exited = loop {
+        let wake = delayed
+            .as_ref()
+            .map_or(next_checkpoint, |(at, _)| next_checkpoint.min(*at));
+        match exit.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+            Ok(result) => break result,
+            Err(RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                if let Some((_, launch)) = delayed.take_if(|(at, _)| *at <= now) {
+                    let (_, tool) =
+                        tool_session::open(&library, id, Some(session_id), launch, false);
+                    owned.extend(tool);
+                }
+                if now >= next_checkpoint {
+                    next_checkpoint = now + CHECKPOINT_INTERVAL;
+                    let checkpoint = unix_ms().and_then(|at| {
+                        library.checkpoint_session(session_id, at, elapsed_ms()?)
+                    });
+                    if let Err(error) = checkpoint {
+                        break Err(error);
+                    }
+                }
+            }
+            Err(error) => break Err(error.into()),
+        }
+    };
+    // Stop accepting input now. Pending PNG writes can finish alongside save sync.
+    if let Some(listener) = &screenshots {
+        listener.stop();
+    }
+    let finished = exited.and_then(|(ended_unix_ms, duration_ms, exit_code)| {
+        library.finish_session(session_id, ended_unix_ms, duration_ms, exit_code)
+    });
+    if let Err(error) = finished {
+        // Whether the game is still running is unknown: leave its tools open, keep their copies.
+        tool_session::hold(owned);
+        return Err(error);
+    }
+    if let Some((_, launch)) = delayed {
+        let _ = tool_session::cancel(&library, id, session_id, launch);
+    }
+    let closing = tool_session::request_close(owned);
+    let saved = (|| {
+        if details.installation.save_directory.is_some()
+            && (library.drive_root()?.is_some()
+                || details.save_sync.is_some() && !library.drive_confirmed()?)
+        {
+            saves::save_after_play(&library, directory, id, &details)?;
+        }
+        Ok(())
+    })();
+    // The game is over: allow the next launch while its tools may still be open.
+    drop((lock, worker_event));
+    closing.settle(Some(&library));
+    saved
+}
+
+/// Open a tool for an already running game, then stay until the tool exits.
+pub fn track_tool(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
+    let opened = (|| {
+        let library = Library::open(directory)?;
+        let request = read_request(receipt_file)?.context("缺少工具请求")?;
+        let (session_id, game) = library
+            .running_game(id)?
+            .context("游戏未在运行，请先启动游戏")?;
+        let launch = tool_session::prepare(&library, &request)?;
+        let (status, tool) = tool_session::open(&library, id, Some(session_id), launch, true);
+        Ok::<_, anyhow::Error>((library, game, status, tool))
+    })();
+    let (library, game, status, tool) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            let _ = send_receipt::<ToolStatus>(receipt_file, Err(format!("{error:#}")));
+            return Err(error);
+        }
+    };
+    let _ = send_receipt(receipt_file, Ok(status));
+    let Some(tool) = tool else {
+        return Ok(());
+    };
+    // Close the tool when the game ends. A game that cannot be watched is never assumed
+    // to have ended, so its tool is only waited on and recorded once it exits.
+    while !tool.exited(Duration::from_millis(500)) {
+        if game.as_ref().is_some_and(|game| process_exited(game, 0).unwrap_or(true)) {
+            break;
+        }
+    }
+    tool_session::request_close(vec![tool]).settle(Some(&library));
+    Ok(())
+}
+
+struct Started {
+    library: Library,
+    lock: fs::File,
+    exit: mpsc::Receiver<Result<(u64, u64, Option<i32>)>>,
+    elapsed_ms: Box<dyn Fn() -> Result<u64>>,
+    session_id: i64,
+    game_pid: u32,
+    worker_event: OwnedHandle,
+    details: GameDetails,
+    receipt: LaunchReceipt,
+    delayed: Option<(Instant, ToolLaunch)>,
+}
+
+fn blocked(receipt_file: &Path, message: String) -> Result<Option<Started>> {
+    send_receipt(
+        receipt_file,
+        Ok(LaunchOutcome::ToolBlocked(ToolBlocked { message })),
+    )?;
+    Ok(None)
+}
+
+/// Everything up to a confirmed game start. Tools opened before the game are pushed
+/// to `owned`, so the caller can ask them to close if the game does not start.
+fn begin(
+    directory: &Path,
+    id: i64,
+    receipt_file: &Path,
+    request: Option<&ToolRequest>,
+    owned: &mut Vec<Owned>,
+) -> Result<Option<Started>> {
+    let mut library = Library::open(directory)?;
+    let lock = saves::lock_game(directory, id)?;
+    let choice = match fs::read(receipt_file.with_file_name("choice.json")) {
+        Ok(data) => serde_json::from_slice(&data)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => LaunchChoice::Automatic,
+        Err(error) => return Err(error.into()),
+    };
+    library.ensure_game_idle(id)?;
+    // Check the tool before touching saves, so a blocked tool leaves them as they were.
+    let mut tool = match request.map(|request| tool_session::prepare(&library, request)) {
+        None => None,
+        Some(Ok(launch)) => Some(launch),
+        Some(Err(error)) => return blocked(receipt_file, format!("{error:#}")),
+    };
+    let details = library.game_details(id)?;
+    let (restored_path, notice) =
+        match saves::prepare_for_launch(&library, directory, id, &details, choice)? {
+            saves::PreparedSave::Ready { restored, notice } => (
+                details.installation.save_directory.filter(|_| restored),
+                notice,
+            ),
+            saves::PreparedSave::Choice(prompt) => {
+                send_receipt(receipt_file, Ok(LaunchOutcome::NeedsChoice(prompt)))?;
+                return Ok(None);
+            }
+        };
+    let mut statuses = Vec::new();
+    if let Some(launch) = tool.take_if(|launch| launch.timing == Timing::BeforeGame) {
+        let (status, opened) = tool_session::open(&library, id, None, launch, false);
+        if status.state == ToolState::Failed {
+            return blocked(receipt_file, status.message.unwrap_or_default());
+        }
+        owned.extend(opened);
+        statuses.push(status);
+    }
+    let StartedSession {
+        mut game,
+        mut receipt,
+        started_ticks,
+        worker_event,
+        details,
+    } = start_game(&mut library, id, restored_path.as_deref())?;
+    // The game is running: from here on nothing may stop the session from being tracked.
+    for tool in owned.iter() {
+        let _ = tool.link(&library, receipt.session_id);
+    }
+    // Sample the exit on its own thread, so a slow tool start or SQLite write cannot shift it.
     let elapsed_ms =
         move || -> Result<u64> { Ok(awake_ticks()?.saturating_sub(started_ticks) / 10_000) };
+    let (finished, exit) = mpsc::channel();
     thread::Builder::new().spawn(move || {
         let result = (|| -> Result<_> {
             let status = game.wait()?;
@@ -233,30 +448,39 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
         })();
         let _ = finished.send(result);
     })?;
-    let screenshots = crate::screenshots::listen(directory, id, game_pid);
-    loop {
-        match exit.recv_timeout(CHECKPOINT_INTERVAL) {
-            Ok(result) => {
-                // Stop accepting input now. Pending PNG writes can finish alongside save sync.
-                if let Some(listener) = &screenshots {
-                    listener.stop();
-                }
-                let (ended_unix_ms, duration_ms, exit_code) = result?;
-                library.finish_session(session_id, ended_unix_ms, duration_ms, exit_code)?;
-                if details.installation.save_directory.is_some()
-                    && (library.drive_root()?.is_some()
-                        || details.save_sync.is_some() && !library.drive_confirmed()?)
-                {
-                    saves::save_after_play(&library, directory, id, &details)?;
-                }
-                return Ok(());
+    let mut delayed = None;
+    if let Some(launch) = tool {
+        match launch.timing {
+            Timing::Delay { seconds } => {
+                statuses.push(ToolStatus::new(&launch, ToolState::Scheduled));
+                delayed = Some((Instant::now() + Duration::from_secs(seconds.into()), launch));
             }
-            Err(RecvTimeoutError::Timeout) => {
-                library.checkpoint_session(session_id, unix_ms()?, elapsed_ms()?)?;
+            Timing::Manual => {
+                statuses.push(ToolStatus::new(&launch, ToolState::Manual));
+                let _ = launch.discard();
             }
-            Err(error) => return Err(error.into()),
+            Timing::AfterGame | Timing::BeforeGame => {
+                let (status, opened) =
+                    tool_session::open(&library, id, Some(receipt.session_id), launch, false);
+                owned.extend(opened);
+                statuses.push(status);
+            }
         }
     }
+    receipt.save_notice = notice;
+    receipt.tools = statuses;
+    Ok(Some(Started {
+        library,
+        lock,
+        exit,
+        elapsed_ms: Box::new(elapsed_ms),
+        session_id: receipt.session_id,
+        game_pid: receipt.game_pid,
+        worker_event,
+        details,
+        receipt,
+        delayed,
+    }))
 }
 
 struct StartedSession {
@@ -316,6 +540,7 @@ fn start_game(
             game_pid,
             worker_pid,
             save_notice: None,
+            tools: Vec::new(),
         },
         started_ticks,
         worker_event,
@@ -407,6 +632,27 @@ pub(crate) fn process_is_running(pid: u32, expected: ProcessCreation) -> Result<
     })
 }
 
+/// A waitable handle to `pid`, only if it is still the process created at `created_at`.
+pub(crate) fn open_process(pid: u32, created_at: u64) -> Result<Option<OwnedHandle>> {
+    // SAFETY: OpenProcess has no pointer arguments; a non-null result is owned below.
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if process.is_null() {
+        return Ok(None);
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    if process_exited(&process, 0)? || process_creation_time(process.as_raw_handle())? != created_at
+    {
+        return Ok(None);
+    }
+    Ok(Some(process))
+}
+
 fn process_creation_time(process: HANDLE) -> Result<u64> {
     let mut created = FILETIME::default();
     let mut exited = FILETIME::default();
@@ -418,7 +664,7 @@ fn process_creation_time(process: HANDLE) -> Result<u64> {
     Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
-fn send_receipt(file: &Path, receipt: Result<LaunchOutcome, String>) -> Result<()> {
+fn send_receipt<T: Serialize>(file: &Path, receipt: Result<T, String>) -> Result<()> {
     let partial = file.with_extension("tmp");
     fs::write(&partial, serde_json::to_vec(&receipt)?)?;
     fs::rename(partial, file)?;

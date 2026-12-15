@@ -31,6 +31,79 @@ pub(super) fn migrate(db: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
+/// Version 12: one row per tool the launcher was asked to open for a game.
+pub(super) fn migrate_runs(db: &rusqlite::Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE tool_runs (
+             id INTEGER PRIMARY KEY,
+             game_id INTEGER NOT NULL REFERENCES games(id),
+             session_id INTEGER REFERENCES play_sessions(id),
+             resource_id TEXT NOT NULL,
+             version_id TEXT NOT NULL,
+             name TEXT NOT NULL,
+             timing TEXT NOT NULL,
+             while_running INTEGER NOT NULL,
+             requested_unix_ms INTEGER NOT NULL,
+             outcome TEXT NOT NULL,
+             detail TEXT,
+             ended TEXT
+         );
+         CREATE INDEX tool_runs_by_game ON tool_runs(game_id, id);
+         PRAGMA user_version = 12;",
+    )?;
+    Ok(())
+}
+
+/// What happened to the request. `Opened` only means Windows started a process;
+/// it never claims the table loaded or any cheat took effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOutcome {
+    Opened,
+    Failed,
+    /// A delayed tool whose game exited first.
+    Cancelled,
+}
+
+/// How a started tool left the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunEnd {
+    /// The started process was gone before the launcher asked it to close.
+    ExitedFirst,
+    /// It closed after a normal close request.
+    Closed,
+    /// Still open after the request, for example at an unsaved-changes prompt.
+    KeptOpen,
+    /// No window of the started process could be asked to close, so it was left alone.
+    NotClosable,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolRun {
+    pub id: i64,
+    /// None when the game never started.
+    pub session_id: Option<i64>,
+    pub resource_id: String,
+    pub version_id: String,
+    pub name: String,
+    pub timing: Timing,
+    /// Opened separately while the game was already running, without a restore point.
+    pub while_running: bool,
+    pub requested_unix_ms: u64,
+    pub outcome: RunOutcome,
+    pub detail: Option<String>,
+    pub end: Option<RunEnd>,
+}
+
+fn to_column<T: Serialize>(value: &T) -> Result<String> {
+    Ok(serde_json::to_string(value)?)
+}
+
+fn from_column<T: serde::de::DeserializeOwned>(raw: String) -> rusqlite::Result<T> {
+    serde_json::from_str(&raw).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))
+}
+
 /// Path hints read from the system. Tests inject their own.
 #[derive(Default, Debug)]
 pub struct Clues {
@@ -187,14 +260,17 @@ impl Library {
         })
     }
 
-    fn resource_kind(&self, resource: &str) -> Result<Kind> {
+    fn resource_metadata(&self, resource: &str) -> Result<super::catalog::Metadata> {
         Ok(self
             .cheat_resources()?
             .into_iter()
             .find(|r| r.id == resource)
             .context("找不到资源")?
-            .metadata
-            .kind)
+            .metadata)
+    }
+
+    fn resource_kind(&self, resource: &str) -> Result<Kind> {
+        Ok(self.resource_metadata(resource)?.kind)
     }
 
     pub fn trainer_timing(&self, resource: &str) -> Result<Timing> {
@@ -229,9 +305,80 @@ impl Library {
         Ok(())
     }
 
+    pub(crate) fn record_tool_run(
+        &self,
+        game: i64,
+        session: Option<i64>,
+        launch: &LaunchIdentity,
+        while_running: bool,
+        outcome: RunOutcome,
+        detail: Option<&str>,
+    ) -> Result<i64> {
+        self.0.execute(
+            "INSERT INTO tool_runs (game_id, session_id, resource_id, version_id, name, timing,
+                 while_running, requested_unix_ms, outcome, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                game,
+                session,
+                launch.resource,
+                launch.version,
+                launch.name,
+                to_column(&launch.timing)?,
+                while_running,
+                crate::session::unix_ms()?,
+                to_column(&outcome)?,
+                detail
+            ],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    pub(crate) fn link_tool_run(&self, run: i64, session: i64) -> Result<()> {
+        self.0.execute(
+            "UPDATE tool_runs SET session_id = ?1 WHERE id = ?2",
+            params![session, run],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn end_tool_run(&self, run: i64, end: RunEnd) -> Result<()> {
+        self.0.execute(
+            "UPDATE tool_runs SET ended = ?1 WHERE id = ?2",
+            params![to_column(&end)?, run],
+        )?;
+        Ok(())
+    }
+
+    /// Tool runs for a game, oldest first.
+    pub fn tool_runs(&self, game: i64) -> Result<Vec<ToolRun>> {
+        let mut query = self.0.prepare(
+            "SELECT id, session_id, resource_id, version_id, name, timing, while_running,
+                    requested_unix_ms, outcome, detail, ended
+             FROM tool_runs WHERE game_id = ?1 ORDER BY id",
+        )?;
+        let rows = query.query_map([game], |r| {
+            Ok(ToolRun {
+                id: r.get(0)?,
+                session_id: r.get(1)?,
+                resource_id: r.get(2)?,
+                version_id: r.get(3)?,
+                name: r.get(4)?,
+                timing: from_column(r.get(5)?)?,
+                while_running: r.get(6)?,
+                requested_unix_ms: r.get(7)?,
+                outcome: from_column(r.get(8)?)?,
+                detail: r.get(9)?,
+                end: r.get::<_, Option<String>>(10)?.map(from_column).transpose()?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Build a fresh copy and check trust, entry and CE. Nothing is started here.
     pub fn prepare_tool(&self, resource: &str, version: &str, clues: &Clues) -> Result<ToolLaunch> {
-        let kind = self.resource_kind(resource)?;
+        let metadata = self.resource_metadata(resource)?;
+        let kind = metadata.kind;
         match kind {
             Kind::Text => bail!("文本秘籍只显示和复制，不会运行"),
             Kind::Link => bail!("仅有链接，没有可运行的文件"),
@@ -256,6 +403,9 @@ impl Library {
         Ok(ToolLaunch {
             copy,
             entry,
+            resource: resource.to_owned(),
+            version: version.to_owned(),
+            name: metadata.name,
             program,
             args,
             working_directory,
@@ -281,13 +431,35 @@ impl Library {
 pub struct ToolLaunch {
     copy: RuntimeCopy,
     entry: PathBuf,
+    pub resource: String,
+    pub version: String,
+    /// The resource name when the run was prepared, kept for the run record.
+    pub name: String,
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub working_directory: PathBuf,
     pub timing: Timing,
 }
 
+/// What a run record keeps about the launch, available after the launch is consumed.
+#[derive(Debug, Clone)]
+pub struct LaunchIdentity {
+    pub resource: String,
+    pub version: String,
+    pub name: String,
+    pub timing: Timing,
+}
+
 impl ToolLaunch {
+    pub fn identity(&self) -> LaunchIdentity {
+        LaunchIdentity {
+            resource: self.resource.clone(),
+            version: self.version.clone(),
+            name: self.name.clone(),
+            timing: self.timing,
+        }
+    }
+
     pub fn directory(&self) -> &Path {
         self.copy.directory()
     }
@@ -450,7 +622,12 @@ mod shell {
     use windows_sys::Win32::UI::Shell::{
         SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+        SW_SHOWNORMAL, WM_CLOSE,
+    };
 
     /// A started tool. Dropping it only closes the handle, never the process.
     pub struct ToolProcess {
@@ -479,6 +656,38 @@ mod shell {
                     _ => bail!("无法等待工具进程"),
                 }
             }
+        }
+    }
+
+    impl ToolProcess {
+        /// Ask the started process to close the way a user would, by posting `WM_CLOSE`
+        /// to its visible top-level windows. Unsaved-changes prompts stay up and the
+        /// process is never terminated. Returns how many windows accepted the request.
+        pub fn request_close(&self) -> usize {
+            struct Search {
+                pid: u32,
+                posted: usize,
+            }
+            unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+                // SAFETY: `data` points to the Search below for the duration of EnumWindows.
+                let search = unsafe { &mut *(data as *mut Search) };
+                let mut pid = 0;
+                unsafe {
+                    GetWindowThreadProcessId(window, &mut pid);
+                    if pid == search.pid
+                        && IsWindowVisible(window) != 0
+                        && GetWindow(window, GW_OWNER).is_null()
+                        && PostMessageW(window, WM_CLOSE, 0, 0) != 0
+                    {
+                        search.posted += 1;
+                    }
+                }
+                1
+            }
+            let mut search = Search { pid: self.pid, posted: 0 };
+            // SAFETY: The callback only runs during this call.
+            unsafe { EnumWindows(Some(visit), &mut search as *mut Search as LPARAM) };
+            search.posted
         }
     }
 

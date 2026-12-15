@@ -229,7 +229,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 11 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 12 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -293,6 +293,9 @@ impl Library {
             }
             if version < 11 {
                 tools::migrate(&migration)?;
+            }
+            if version < 12 {
+                tools::migrate_runs(&migration)?;
             }
             migration.commit()?;
         }
@@ -542,6 +545,32 @@ impl Library {
 
     pub(crate) fn ensure_game_idle(&self, id: i64) -> Result<()> {
         ensure_game_idle(&self.0, id)
+    }
+
+    /// The active session of a running game, with a handle to the very game process
+    /// when it can be confirmed. Tools opened now belong to this session.
+    pub(crate) fn running_game(
+        &self,
+        id: i64,
+    ) -> Result<Option<(i64, Option<std::os::windows::io::OwnedHandle>)>> {
+        self.recover_interrupted_sessions()?;
+        let active: Option<(i64, u32, Option<u64>)> = self
+            .0
+            .query_row(
+                "SELECT id, game_pid, game_created_at FROM play_sessions
+                 WHERE game_id = ?1 AND ended_unix_ms IS NULL",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((session, pid, created_at)) = active else {
+            return Ok(None);
+        };
+        let game = match created_at {
+            Some(created_at) => crate::session::open_process(pid, created_at)?,
+            None => None,
+        };
+        Ok(Some((session, game)))
     }
 
     pub fn cover(&self, id: i64) -> Result<Option<Vec<u8>>> {

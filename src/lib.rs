@@ -6,6 +6,7 @@ mod library;
 mod save_archive;
 mod saves;
 mod session;
+mod tool_session;
 pub mod screenshots;
 
 pub use drive::{DriveSync, associate_game, sync_drive};
@@ -22,5 +23,9 @@ pub use saves::{
     configure_save_sync, list_save_versions, save_status, snapshot_game,
 };
 #[doc(hidden)]
-pub use session::track;
-pub use session::{LaunchOutcome, LaunchReceipt, launch, launch_with_choice, restore_and_launch};
+pub use session::{track, track_tool};
+pub use session::{
+    LaunchOutcome, LaunchReceipt, ToolBlocked, launch, launch_with_choice, launch_with_tool,
+    open_tool_while_running, restore_and_launch,
+};
+pub use tool_session::{ToolRequest, ToolState, ToolStatus};
