@@ -155,6 +155,12 @@ struct ResourceBody {
     /// The deletion marker; it keeps devices that were offline from bringing it back.
     #[serde(default, skip_serializing_if = "is_false")]
     deleted: bool,
+    /// When it was moved to the trash (Unix ms); the retention period counts from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deleted_at: Option<i64>,
+    /// Deleted permanently. Only the marker remains; it never comes back from the trash.
+    #[serde(default, skip_serializing_if = "is_false")]
+    purged: bool,
     /// Changes whenever versions or notes are added under the resource, so deleting it
     /// while another device works on its versions is a concurrent edit like any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,9 +202,24 @@ struct AuthorBody {
     deleted: bool,
 }
 
+/// Settings every device shares. Only the trash retention period so far.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsBody {
+    trash_days: u32,
+}
+
+/// The one settings record. Record IDs are 32 hex digits; this is "trash" padded.
+const SETTINGS_ID: &str = "74726173680000000000000000000000";
+
 /// Favourite authors only order results, so a concurrent edit settles on the deterministic merged
 /// value instead of keeping both candidates for the player. Pending markers are dropped.
-fn author_body(mut body: Value) -> Result<AuthorBody> {
+fn author_body(body: Value) -> Result<AuthorBody> {
+    settled(body)
+}
+
+/// Read a body whose concurrent edits settle on the deterministic merged value.
+fn settled<T: DeserializeOwned>(mut body: Value) -> Result<T> {
     if let Some(object) = body.as_object_mut() {
         object.remove(merge::CONFLICTS);
     }
@@ -211,6 +232,7 @@ enum Record {
     Note,
     Default,
     Author,
+    Settings,
 }
 
 impl Record {
@@ -220,6 +242,7 @@ impl Record {
             Record::Note => format!("note/{id}"),
             Record::Default => format!("default/{id}"),
             Record::Author => format!("author/{id}"),
+            Record::Settings => format!("settings/{id}"),
         }
     }
 
@@ -230,6 +253,7 @@ impl Record {
             "note" => Record::Note,
             "default" => Record::Default,
             "author" => Record::Author,
+            "settings" => Record::Settings,
             _ => return None,
         };
         valid_id(id).then_some((kind, id))
@@ -242,7 +266,7 @@ impl Record {
                 .and_then(|b| serde_json::to_vec(&b)),
             Record::Default => serde_json::from_value::<DefaultBody>(body.clone())
                 .and_then(|b| serde_json::to_vec(&b)),
-            Record::Note | Record::Author => return String::new(),
+            Record::Note | Record::Author | Record::Settings => return String::new(),
         };
         bytes.map(|b| digest(&b)).unwrap_or_default()
     }
@@ -254,6 +278,7 @@ impl Record {
             Record::Note => serde_json::to_value(serde_json::from_value::<NoteBody>(body)?)?,
             Record::Default => serde_json::to_value(serde_json::from_value::<DefaultBody>(body)?)?,
             Record::Author => serde_json::to_value(author_body(body)?)?,
+            Record::Settings => serde_json::to_value(settled::<SettingsBody>(body)?)?,
         })
     }
 }
@@ -363,6 +388,7 @@ struct Exchange {
     resources: PathBuf,
     defaults: PathBuf,
     authors: PathBuf,
+    settings: PathBuf,
 }
 
 struct RecordState {
@@ -418,6 +444,12 @@ impl Library {
     /// Exchange cheats with `folder`, the shared `GameLauncher` folder.
     /// Sync game entries first so incoming associations can find their entry.
     pub fn sync_cheats(&mut self, folder: &Path) -> Result<CheatSync> {
+        self.sync_cheats_at(folder, super::trash::now_ms())
+    }
+
+    /// `sync_cheats` with the trash retention period measured at `now_unix_ms`, so a
+    /// simulated clock can show what a device returning after the period does.
+    pub fn sync_cheats_at(&mut self, folder: &Path, now_unix_ms: i64) -> Result<CheatSync> {
         ensure!(folder.is_dir(), "无法访问同步目录 {}", folder.display());
         let root = folder.join("Cheats");
         let exchange = Exchange {
@@ -425,16 +457,31 @@ impl Library {
             resources: root.join("Resources"),
             defaults: root.join("Defaults"),
             authors: root.join("Authors"),
+            settings: root.join("Settings"),
         };
         for dir in [
             &exchange.objects,
             &exchange.resources,
             &exchange.defaults,
             &exchange.authors,
+            &exchange.settings,
         ] {
             create_dir(dir)?;
         }
         let mut report = CheatSync::default();
+        // The shared retention period first; it decides what expires after the merge below.
+        let history = History::read(&exchange.settings)?
+            .remove(SETTINGS_ID)
+            .unwrap_or_default();
+        if let Err(error) = self.sync_record(
+            Record::Settings,
+            SETTINGS_ID,
+            &exchange.settings,
+            &history,
+            &mut report,
+        ) {
+            report.warnings.push(format!("回收站设置 · {error:#}"));
+        }
         // Versions and notes made here and not yet exchanged count as edits of their
         // resource, so a deletion from another device does not hide them.
         self.touch_edited()?;
@@ -462,12 +509,21 @@ impl Library {
                 report.warnings.push(format!("资源 {id} · {error:#}"));
             }
         }
+        // Expire only after taking the other devices' changes: one may have restored it.
+        // The permanent deletion is sent with the next sync.
+        if let Err(error) = self.purge_expired_cheats(now_unix_ms) {
+            report.warnings.push(format!("回收站到期清理 · {error:#}"));
+        }
         self.receive_versions(&exchange, &mut report)?;
         self.receive_objects(&exchange, &mut report)?;
 
         // Version notes live beside their resource and need the version to have arrived.
+        let purged = self.purged_resources()?;
         for resource in &resources {
             let dir = exchange.resources.join(resource).join("notes");
+            if purged.contains(resource) {
+                continue;
+            }
             let mut histories = History::read(&dir)?;
             let mut versions: BTreeSet<String> = self
                 .0
@@ -538,7 +594,70 @@ impl Library {
                 report.warnings.push(format!("收藏作者 {author} · {error:#}"));
             }
         }
+        if let Err(error) = self.clean_drive(&exchange) {
+            report.warnings.push(format!("清理回收内容 · {error:#}"));
+        }
         Ok(report)
+    }
+
+    fn purged_resources(&self) -> Result<BTreeSet<String>> {
+        Ok(self
+            .0
+            .prepare("SELECT id FROM cheat_resources WHERE purged = 1")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Remove from Drive what permanently deleted resources no longer need: their version
+    /// manifests and notes, and originals this device reclaimed that no manifest on Drive lists.
+    /// Their resource records stay as the deletion marker.
+    fn clean_drive(&self, exchange: &Exchange) -> Result<()> {
+        for resource in self.purged_resources()? {
+            for sub in ["versions", "notes"] {
+                let dir = exchange.resources.join(&resource).join(sub);
+                if dir.is_dir() {
+                    fs::remove_dir_all(&dir)
+                        .with_context(|| format!("无法删除 {}", dir.display()))?;
+                }
+            }
+        }
+        let freed: Vec<String> = self
+            .0
+            .prepare("SELECT object_id FROM cheat_sync_freed")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if freed.is_empty() {
+            return Ok(());
+        }
+        // Every original a manifest on Drive lists. A manifest that cannot be read yet may be
+        // a partial download, so nothing is removed until all of them can be.
+        let mut listed = BTreeSet::new();
+        for dir in fs::read_dir(&exchange.resources)? {
+            let versions = dir?.path().join("versions");
+            if !versions.is_dir() {
+                continue;
+            }
+            for file in fs::read_dir(&versions)? {
+                let path = file?.path();
+                if path.extension().is_none_or(|e| e != "json") {
+                    continue;
+                }
+                let record: VersionRecord = read_json(&path)?;
+                listed.extend(record.data.files.into_iter().map(|f| f.object_id));
+            }
+        }
+        for object in freed {
+            if valid_object(&object) && !listed.contains(&object) && !self.has_object(&object)? {
+                let path = exchange.objects.join(&object);
+                if path.is_file() {
+                    fs::remove_file(&path)
+                        .with_context(|| format!("无法删除 {}", path.display()))?;
+                }
+            }
+            self.0
+                .execute("DELETE FROM cheat_sync_freed WHERE object_id = ?1", [&object])?;
+        }
+        Ok(())
     }
 
     /// Every resource, including those marked deleted: their markers still travel.
@@ -602,9 +721,16 @@ impl Library {
     /// truncated or removed after publishing, and they are written again.
     fn publish_objects(&self, exchange: &Exchange, report: &mut CheatSync) -> Result<()> {
         let published = self.published_items()?;
+        // Versions a permanently deleted resource keeps for history stay on this device only.
         let objects: Vec<(String, u64)> = self
             .0
-            .prepare("SELECT id, length(bytes) FROM cheat_objects")?
+            .prepare(
+                "SELECT id, length(bytes) FROM cheat_objects WHERE id IN (
+                     SELECT json_extract(f.value, '$.object_id')
+                     FROM cheat_versions v JOIN cheat_resources r ON r.id = v.resource_id,
+                          json_each(v.data, '$.files') f
+                     WHERE r.purged = 0)",
+            )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (id, length) in objects {
@@ -642,7 +768,8 @@ impl Library {
             .0
             .prepare(
                 "SELECT v.id, v.resource_id, v.data, r.metadata, v.sequence FROM cheat_versions v
-                 JOIN cheat_resources r ON r.id = v.resource_id ORDER BY v.sequence, v.id",
+                 JOIN cheat_resources r ON r.id = v.resource_id WHERE r.purged = 0
+                 ORDER BY v.sequence, v.id",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<rusqlite::Result<_>>()?;
@@ -732,15 +859,17 @@ impl Library {
         let conflicts = self.pending(&kind.key(id))?;
         let body = match kind {
             Record::Resource => {
-                let row: Option<(Option<String>, String, bool, Option<String>)> = self
+                type Row = (Option<String>, String, bool, Option<String>, Option<i64>, bool);
+                let row: Option<Row> = self
                     .0
                     .query_row(
-                        "SELECT entry_id, metadata, deleted, touched FROM cheat_resources WHERE id = ?1",
+                        "SELECT entry_id, metadata, deleted, touched, deleted_unix_ms, purged
+                         FROM cheat_resources WHERE id = ?1",
                         [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
                     )
                     .optional()?;
-                let Some((entry_id, metadata, deleted, touched)) = row else {
+                let Some((entry_id, metadata, deleted, touched, deleted_at, purged)) = row else {
                     return Ok(None);
                 };
                 let timing: Option<String> = self
@@ -756,9 +885,23 @@ impl Library {
                     entry_id,
                     timing: timing.map(|t| serde_json::from_str(&t)).transpose()?,
                     deleted,
+                    deleted_at,
+                    purged,
                     touched,
                     conflicts,
                 })?
+            }
+            Record::Settings => {
+                let days: Option<u32> = self
+                    .0
+                    .query_row("SELECT days FROM cheat_trash_settings WHERE id = 1", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                let Some(trash_days) = days else {
+                    return Ok(None);
+                };
+                serde_json::to_value(SettingsBody { trash_days })?
             }
             Record::Note => {
                 let row: Option<(String, String)> = self
@@ -844,6 +987,9 @@ impl Library {
             tx.prepare("SELECT 1 FROM entry_revisions WHERE entry_id = ?1")?
                 .exists([entry])
         };
+        // A permanent deletion reclaims after the pending choices are stored, so what they
+        // name is kept.
+        let mut reclaim = false;
         let conflicts = match kind {
             Record::Resource => {
                 let mut body: ResourceBody = serde_json::from_value(body.clone())?;
@@ -867,17 +1013,27 @@ impl Library {
                         body.entry_id = kept;
                     }
                 }
+                // A deletion from a device without times starts its period on arrival.
+                if body.deleted && body.deleted_at.is_none() {
+                    body.deleted_at = Some(super::trash::now_ms());
+                }
+                let purged = body.deleted && body.purged;
                 tx.execute(
-                    "INSERT INTO cheat_resources(id, entry_id, metadata, deleted, touched)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO cheat_resources(id, entry_id, metadata, deleted, touched,
+                         deleted_unix_ms, purged)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(id) DO UPDATE SET entry_id = excluded.entry_id,
-                         metadata = excluded.metadata, deleted = excluded.deleted, touched = excluded.touched",
+                         metadata = excluded.metadata, deleted = excluded.deleted,
+                         touched = excluded.touched, deleted_unix_ms = excluded.deleted_unix_ms,
+                         purged = excluded.purged",
                     params![
                         id,
                         body.entry_id,
                         serde_json::to_string(&body.metadata)?,
                         body.deleted,
-                        body.touched
+                        body.touched,
+                        body.deleted_at,
+                        purged
                     ],
                 )?;
                 match body.timing {
@@ -888,7 +1044,18 @@ impl Library {
                     )?,
                     None => tx.execute("DELETE FROM cheat_timing WHERE resource_id = ?1", [id])?,
                 };
+                reclaim = purged;
                 body.conflicts
+            }
+            Record::Settings => {
+                let body: SettingsBody = settled(body.clone())?;
+                super::trash::valid_days(body.trash_days)?;
+                tx.execute(
+                    "INSERT INTO cheat_trash_settings VALUES (1, ?1)
+                     ON CONFLICT(id) DO UPDATE SET days = excluded.days",
+                    [body.trash_days],
+                )?;
+                Vec::new()
             }
             Record::Note => {
                 let body: NoteBody = serde_json::from_value(body.clone())?;
@@ -972,6 +1139,9 @@ impl Library {
                 "INSERT INTO cheat_conflicts VALUES (?1, ?2, ?3)",
                 params![key, conflict.path, serde_json::to_string(&conflict.candidates)?],
             )?;
+        }
+        if reclaim {
+            super::trash::reclaim(&tx, id)?;
         }
         tx.commit()?;
         Ok(true)
@@ -1211,7 +1381,8 @@ impl Library {
 
     fn receive_versions(&mut self, exchange: &Exchange, report: &mut CheatSync) -> Result<()> {
         let mut local = BTreeMap::<String, Kind>::new();
-        for id in self.all_resource_ids()? {
+        let purged = self.purged_resources()?;
+        for id in self.all_resource_ids()?.into_iter().filter(|id| !purged.contains(id)) {
             let metadata: String = self.0.query_row(
                 "SELECT metadata FROM cheat_resources WHERE id = ?1",
                 [&id],
@@ -1384,8 +1555,9 @@ impl Library {
     pub fn delete_cheat(&mut self, resource: &str) -> Result<()> {
         ensure!(
             self.0.execute(
-                "UPDATE cheat_resources SET deleted = 1 WHERE id = ?1 AND deleted = 0",
-                [resource],
+                "UPDATE cheat_resources SET deleted = 1, deleted_unix_ms = ?2
+                 WHERE id = ?1 AND deleted = 0",
+                params![resource, super::trash::now_ms()],
             )? == 1,
             "找不到资源"
         );

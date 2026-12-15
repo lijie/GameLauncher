@@ -293,3 +293,24 @@ fn a_manual_trainer_launch_still_shows_its_restore_point_in_history() {
     fixture.finish_game();
     assert!(!fixture.library().cheat_history(fixture.id()).unwrap()[0].running);
 }
+
+#[test]
+fn deleting_a_used_trainer_for_good_keeps_its_history_and_the_version_it_names() {
+    let fixture = Fixture::new();
+    let tool = fixture.trainer(true);
+    json(fixture.run(&["launch", &fixture.game], "exit"));
+    json(fixture.run(&["open-tool", &fixture.game, &tool.0, &tool.1], "window"));
+    fixture.finish_game();
+
+    let mut library = fixture.library();
+    library.delete_cheat(&tool.0).unwrap();
+    library.purge_cheat(&tool.0).unwrap();
+    assert!(library.cheat_trash().unwrap().is_empty());
+    assert!(library.cheat_resources().unwrap().iter().all(|r| r.id != tool.0));
+    let history = library.cheat_history(fixture.id()).unwrap();
+    assert_eq!(history[0].runs[0].version_id, tool.1);
+    assert_eq!(history[0].runs[0].name, "Trainer 源");
+    // The version that history names is still readable here.
+    assert_eq!(library.cheat_availability(&tool.1).unwrap(), game_launcher::Availability::Complete);
+    assert!(library.inspect_originals(&tool.0, &tool.1).unwrap());
+}

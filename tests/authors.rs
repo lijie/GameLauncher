@@ -369,7 +369,12 @@ fn a_library_that_predates_favourites_migrates_on_open() -> Result<()> {
     drop(Library::open(&path)?);
     // The state ticket 16 left behind: version 16 and no authors table yet.
     let connection = rusqlite::Connection::open(path.join("library.sqlite3"))?;
-    connection.execute_batch("DROP TABLE cheat_authors; PRAGMA user_version = 16;")?;
+    connection.execute_batch(
+        "DROP TABLE cheat_authors; DROP TABLE cheat_trash_settings; DROP TABLE cheat_sync_freed;
+         ALTER TABLE cheat_resources DROP COLUMN deleted_unix_ms;
+         ALTER TABLE cheat_resources DROP COLUMN purged;
+         PRAGMA user_version = 16;",
+    )?;
     drop(connection);
 
     let mut library = Library::open(&path)?;

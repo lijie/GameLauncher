@@ -7,6 +7,7 @@ use game_launcher::{
     open_tool_while_running,
     packages::{self, Duplicate, EntryRequired, Package, Revision},
     tools::{self, CheatEngine, Timing},
+    trash::TrashedCheat,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -19,6 +20,10 @@ pub(super) struct Catalog {
     resources: Vec<Item>,
     /// The player's favourite authors in their preferred order, with resource counts.
     authors: Vec<FavoriteAuthor>,
+    /// Deleted resources waiting out the retention period, most recent first.
+    trash: Vec<TrashedCheat>,
+    /// Days a deleted resource stays in the trash; shared by every device.
+    trash_days: u32,
 }
 
 #[derive(Serialize)]
@@ -92,9 +97,21 @@ pub(super) enum Change {
         instructions: String,
         features: Vec<Feature>,
     },
-    /// Mark deleted on every device.
+    /// Move to the trash on every device.
     Delete {
         resource: String,
+    },
+    /// Take a resource out of the trash with its association and defaults.
+    Restore {
+        resource: String,
+    },
+    /// Delete a resource in the trash permanently, on every device. The UI confirms first.
+    Purge {
+        resource: String,
+    },
+    /// Days a deleted resource stays in the trash.
+    TrashDays {
+        days: u32,
     },
     /// Keep one candidate of a field two devices changed differently.
     Resolve {
@@ -313,6 +330,8 @@ fn catalog(library: &Library) -> anyhow::Result<Catalog> {
         games,
         resources: items,
         authors: library.favorite_authors()?,
+        trash: library.cheat_trash()?,
+        trash_days: library.cheat_trash_days()?,
     })
 }
 
@@ -368,6 +387,9 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
             features,
         } => library.edit_cheat_notes(&version, &instructions, &features),
         Change::Delete { resource } => library.delete_cheat(&resource),
+        Change::Restore { resource } => library.restore_cheat(&resource),
+        Change::Purge { resource } => library.purge_cheat(&resource),
+        Change::TrashDays { days } => library.set_cheat_trash_days(days),
         Change::Resolve {
             record,
             path,
@@ -394,7 +416,16 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
 
 #[tauri::command]
 pub(super) fn cheat_catalog(state: State<'_, Desktop>) -> Result<Catalog, String> {
-    let library = state.library.lock().map_err(|e| e.to_string())?;
+    let mut library = state.library.lock().map_err(|e| e.to_string())?;
+    // What has outlived the retention period goes before the trash is shown.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    // A resource that cannot be reclaimed stays in the trash and is tried again; the
+    // library still opens.
+    if let Err(error) = library.purge_expired_cheats(now) {
+        eprintln!("回收站到期清理 · {error:#}");
+    }
     catalog(&library).map_err(|e| format!("{e:#}"))
 }
 
@@ -1000,6 +1031,32 @@ mod tests {
 
         apply(&mut db, Change::Delete { resource })?;
         assert!(catalog(&db)?.resources.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_trash_lists_restores_purges_and_keeps_its_period() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let metadata = |name: &str| Metadata { name: name.into(), ..Default::default() };
+        let kept = db.create_cheat(&metadata("留下"), None)?;
+        let gone = db.create_cheat(&metadata("彻底删除"), None)?;
+        apply(&mut db, Change::Delete { resource: kept.clone() })?;
+        apply(&mut db, Change::Delete { resource: gone.clone() })?;
+        let snapshot = catalog(&db)?;
+        assert!(snapshot.resources.is_empty());
+        assert_eq!(snapshot.trash_days, 30);
+        assert_eq!(snapshot.trash.len(), 2);
+
+        apply(&mut db, Change::Restore { resource: kept.clone() })?;
+        apply(&mut db, Change::Purge { resource: gone.clone() })?;
+        assert!(apply(&mut db, Change::Purge { resource: kept.clone() }).is_err(), "not in the trash");
+        assert!(apply(&mut db, Change::TrashDays { days: 0 }).is_err());
+        apply(&mut db, Change::TrashDays { days: 90 })?;
+        let snapshot = catalog(&db)?;
+        assert_eq!(snapshot.resources.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
+        assert!(snapshot.trash.is_empty());
+        assert_eq!(snapshot.trash_days, 90);
         Ok(())
     }
 }

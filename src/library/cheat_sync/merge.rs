@@ -7,11 +7,15 @@
 //! body (`conflicts`), so a choice made on one device resolves them everywhere.
 //!
 //! Deleting a resource (`deleted`) while the other side edited it keeps the edit and asks.
+//! Two deletions keep the earlier time; restoring while the other side deleted permanently
+//! (`purged`) keeps the resource, since the restoring side still has its content.
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const CONFLICTS: &str = "conflicts";
 pub(super) const DELETED: &str = "deleted";
+const DELETED_AT: &str = "deleted_at";
+const PURGED: &str = "purged";
 const TOUCHED: &str = "touched";
 
 /// `(path, candidate)` pairs, candidates in their JSON text so they order and compare.
@@ -54,6 +58,12 @@ pub(super) fn merge(base: &Value, local: &Value, remote: &Value) -> Value {
     let (remote_fields, remote_pairs) = take_conflicts(remote);
     let mut found = Pairs::new();
     let mut merged = field(&base_fields, &local_fields, &remote_fields, "", &mut found);
+    if !is_deleted(&merged)
+        && let Some(object) = merged.as_object_mut()
+    {
+        object.remove(PURGED);
+        object.remove(DELETED_AT);
+    }
 
     // A conflict stays unless one side resolved it since the base; new ones from either side join.
     let mut pairs: Pairs = local_pairs
@@ -107,6 +117,15 @@ fn field(base: &Value, local: &Value, remote: &Value, path: &str, found: &mut Pa
     if path == format!("/{TOUCHED}") {
         return if local.as_str() >= remote.as_str() { local.clone() } else { remote.clone() };
     }
+    // A deletion time is never worth asking about: the earlier one stands, and a side that
+    // restored (no time) yields, since the time is dropped below unless still deleted.
+    if path == format!("/{DELETED_AT}") {
+        return match (local.as_i64(), remote.as_i64()) {
+            (Some(l), Some(r)) => l.min(r).into(),
+            (Some(_), None) => local.clone(),
+            _ => remote.clone(),
+        };
+    }
     match (local, remote) {
         (Value::Object(l), Value::Object(r)) => {
             let empty = Map::new();
@@ -116,7 +135,8 @@ fn field(base: &Value, local: &Value, remote: &Value, path: &str, found: &mut Pa
             for key in keys {
                 let pick = |m: &Map<String, Value>| m.get(key).cloned().unwrap_or(Value::Null);
                 let value = field(&pick(b), &pick(l), &pick(r), &format!("{path}/{key}"), found);
-                if !value.is_null() || l.contains_key(key) || r.contains_key(key) {
+                // A field one side left out stays out when that side's value is taken.
+                if !value.is_null() || (l.contains_key(key) && r.contains_key(key)) {
                     merged.insert(key.clone(), value);
                 }
             }
@@ -156,5 +176,43 @@ mod tests {
         assert_eq!(merged["b"], 4);
         assert_eq!(merged["c"], json!([1, 3]));
         assert_eq!(merged[CONFLICTS], json!([{"path": "/a", "candidates": [2, 3]}]));
+    }
+
+    #[test]
+    fn two_deletions_keep_the_earlier_time_without_asking() {
+        let base = json!({"name": "x"});
+        let left = json!({"name": "x", "deleted": true, "deleted_at": 200});
+        let right = json!({"name": "x", "deleted": true, "deleted_at": 100});
+        for merged in [merge(&base, &left, &right), merge(&base, &right, &left)] {
+            assert_eq!(merged, right);
+        }
+    }
+
+    #[test]
+    fn a_new_deletion_time_on_one_side_wins_over_the_unchanged_older_one() {
+        let base = json!({"name": "x", "deleted": true, "deleted_at": 100});
+        let again = json!({"name": "x", "deleted": true, "deleted_at": 900});
+        assert_eq!(merge(&base, &base, &again), again);
+        assert_eq!(merge(&base, &again, &base), again);
+    }
+
+    #[test]
+    fn restoring_against_a_different_deletion_time_asks_nothing() {
+        let base = json!({"name": "x", "deleted": true, "deleted_at": 200});
+        let elsewhere = json!({"name": "x", "deleted": true, "deleted_at": 100});
+        let restored = json!({"name": "x"});
+        for merged in [merge(&base, &elsewhere, &restored), merge(&base, &restored, &elsewhere)] {
+            assert_eq!(merged, restored);
+        }
+    }
+
+    #[test]
+    fn restoring_while_another_device_purges_keeps_the_resource() {
+        let base = json!({"name": "x", "deleted": true, "deleted_at": 100});
+        let purged = json!({"name": "x", "deleted": true, "deleted_at": 100, "purged": true});
+        let restored = json!({"name": "x"});
+        for merged in [merge(&base, &purged, &restored), merge(&base, &restored, &purged)] {
+            assert_eq!(merged, restored);
+        }
     }
 }

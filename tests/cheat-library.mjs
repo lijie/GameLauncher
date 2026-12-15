@@ -151,3 +151,16 @@ test("favourite authors order resources and keep same-named authors apart", asyn
     .groups[0].items.map(i => i.id);
   assert.deepEqual(plain, ["A", "C", "B", "D"]);
 });
+
+test("the trash says which game each item belonged to and how long it has left", async () => {
+  const { trashSummary } = await import("../ui/cheat-library.ts");
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 11, 16, 12);
+  const trashed = (entry_id, expires) => ({
+    id: "X", entry_id, metadata: { name: "表", kind: "ct", author: "" },
+    deleted_unix_ms: now - day, expires_unix_ms: expires,
+  });
+  assert.equal(trashSummary(trashed("甲", now + 29 * day + 1), games, now), "CT · 甲 #0 · 30 天后永久删除");
+  assert.equal(trashSummary(trashed(null, now + 1), games, now), "CT · 未关联 · 1 天后永久删除");
+  assert.equal(trashSummary(trashed("已删游戏", now - 1), games, now), "CT · 未关联 · 下次同步或打开时永久删除");
+});

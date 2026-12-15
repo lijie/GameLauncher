@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { candidateVersions, compareVersions, compatibilityOf, compatibilityText, defaultVersion, describeConflict, downloaded, favouriteAuthor, filters, kinds, label, latestEdit, libraryView, sourceLabels, syncLabel, syncState, type Catalog, type Conflict, type Entry, type FavoriteAuthor, type Item, type Timing, type Version } from "./cheat-library";
+import { candidateVersions, compareVersions, compatibilityOf, compatibilityText, defaultVersion, describeConflict, downloaded, favouriteAuthor, filters, kinds, label, latestEdit, libraryView, sourceLabels, syncLabel, syncState, trashSummary, type Catalog, type Conflict, type Entry, type FavoriteAuthor, type Item, type Timing, type Version } from "./cheat-library";
 import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
@@ -18,6 +18,9 @@ type Change =
   | { kind: "timing"; resource: string; timing: Timing }
   | { kind: "notes"; version: string; instructions: string; features: Version["data"]["features"] }
   | { kind: "delete"; resource: string }
+  | { kind: "restore"; resource: string }
+  | { kind: "purge"; resource: string }
+  | { kind: "trash_days"; days: number }
   | { kind: "compatibility"; game: number; version: string; state: "verified" | "invalid" | null }
   | { kind: "resolve"; record: string; path: string; choice: number }
   | { kind: "favorite_author"; name: string; homepage: string }
@@ -257,6 +260,35 @@ function Authors({ catalog, save }: { catalog: Catalog; save: Save }) {
   </section>;
 }
 
+/** Deleted resources wait here for the shared retention period, then go for good. */
+function Trash({ catalog, save }: { catalog: Catalog; save: Save }) {
+  const trash = catalog.trash ?? [];
+  const [days, setDays] = useState(String(catalog.trash_days ?? 30));
+  return <section className="cheat-editor" role="group" aria-label="回收站">
+    <div className="cheat-row"><h3>回收站（{trash.length}）</h3></div>
+    <p>删除的资源在这里保留，到期后在所有设备上永久删除。恢复后关联的游戏和默认选择照常可用。永久删除只回收没有其他资源、金手指历史或待裁决项仍在使用的原件。</p>
+    <form className="cheat-row" onSubmit={event => {
+      event.preventDefault();
+      void save({ kind: "trash_days", days: Number(days) });
+    }}>
+      <label>保留 <input type="number" min={1} max={3650} required aria-label="回收站保留天数" value={days}
+        onChange={event => setDays(event.target.value)} /> 天</label>
+      <button className="action">保存</button>
+      <small>所有设备共用</small>
+    </form>
+    {!trash.length && <p role="status">回收站是空的。</p>}
+    {trash.map(item => <div className="cheat-row" key={item.id}>
+      <b>{item.metadata.name}</b>
+      <small>{trashSummary(item, catalog.games)} · 删除于 {new Date(item.deleted_unix_ms).toLocaleString()}</small>
+      <button className="action" onClick={() => save({ kind: "restore", resource: item.id })}>恢复</button>
+      <button className="action" onClick={() => {
+        if (confirm("永久删除「" + item.metadata.name + "」？所有设备同步后都无法恢复。金手指历史中用过的版本仍会保留。"))
+          void save({ kind: "purge", resource: item.id });
+      }}>永久删除</button>
+    </div>)}
+  </section>;
+}
+
 function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; catalog: Catalog; save: Save }) {
   const games = catalog.games;
   const { metadata: m, versions } = item;
@@ -312,7 +344,7 @@ function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; cat
       {game && <small>更换或解除关联会清除此资源在原游戏中的默认选择。</small>}
       <div className="cheat-row">
         <button className="action" onClick={() => {
-          if (confirm("删除「" + m.name + "」？所有设备同步后都会删除。若另一台设备同时修改了它，会保留修改并请你再选一次。"))
+          if (confirm("把「" + m.name + "」移到回收站？所有设备同步后都会移入，" + (catalog.trash_days ?? 30) + " 天内可恢复。若另一台设备同时修改了它，会保留修改并请你再选一次。"))
             void save({ kind: "delete", resource: item.id });
         }}>删除资源</button>
       </div>
@@ -330,7 +362,7 @@ function Page({ catalog, initial, close, refresh }: {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<"import" | "text" | "prompts" | "authors" | null>(null);
+  const [panel, setPanel] = useState<"import" | "text" | "prompts" | "authors" | "trash" | null>(null);
   const game = catalog.games.find(g => g.id === focus);
   const { counts, groups } = libraryView(catalog, filter, query);
   const visible = game ? groups.filter(g => g.game === game) : groups;
@@ -388,6 +420,7 @@ function Page({ catalog, initial, close, refresh }: {
     {panel === "import" && <Importer key={focus ?? "all"} catalog={catalog} game={game} refresh={refresh} close={() => setPanel(null)} />}
     {panel === "prompts" && <Prompts key={focus ?? "all"} catalog={catalog} game={game} close={() => setPanel(null)} />}
     {panel === "authors" && <fieldset disabled={busy}><Authors catalog={catalog} save={save} /></fieldset>}
+    {panel === "trash" && <fieldset disabled={busy}><Trash key={catalog.trash_days} catalog={catalog} save={save} /></fieldset>}
     {panel === "text" && <TextCheatForm key={focus ?? "all"} title={"新建文本秘籍" + (game ? " · " + label(game) : "（未关联）")}
       initial={{ name: game ? game.title + " 秘籍" : "", entries: [] }} cancel={() => setPanel(null)}
       save={(name, entries) => save({ kind: "new_text", game: game?.id ?? null, name, entries })} />}
@@ -429,9 +462,11 @@ function Page({ catalog, initial, close, refresh }: {
       {!game && <button className="action" aria-pressed={panel === "authors"}
         onClick={() => setPanel(panel === "authors" ? null : "authors")}>
         收藏作者（{catalog.authors?.length ?? 0}）</button>}
-      {!game && <button className="action" disabled>回收站</button>}
+      {!game && <button className="action" aria-pressed={panel === "trash"}
+        onClick={() => setPanel(panel === "trash" ? null : "trash")}>
+        回收站（{catalog.trash?.length ?? 0}）</button>}
     </div>
-    <p>在版本历史中设为默认后，可从游戏详情的「...」或右键菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。收藏作者只影响排序与提示词，不授信。{!game && "回收站将在后续版本提供。"}</p>
+    <p>在版本历史中设为默认后，可从游戏详情的「...」或右键菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。收藏作者只影响排序与提示词，不授信。删除的资源先进入回收站，到期或确认后才永久删除。</p>
   </>;
 }
 

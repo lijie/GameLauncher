@@ -83,7 +83,32 @@ export interface FavoriteAuthor {
   /** Resources from this author in the library. */
   count: number;
 }
-export interface Catalog { games: Entry[]; resources: Item[]; authors?: FavoriteAuthor[] }
+export interface Catalog {
+  games: Entry[]; resources: Item[]; authors?: FavoriteAuthor[];
+  /** Deleted resources, most recent first. */
+  trash?: TrashedItem[];
+  /** Days a deleted resource stays in the trash; shared by every device. */
+  trash_days?: number;
+}
+
+/** A resource in the trash. It can be restored until `expires_unix_ms`. */
+export interface TrashedItem {
+  id: string;
+  entry_id: string | null;
+  metadata: Metadata;
+  deleted_unix_ms: number;
+  expires_unix_ms: number;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Kind, former game and the days left before a trashed resource is deleted for good. */
+export function trashSummary(item: TrashedItem, games: Entry[], now = Date.now()) {
+  const game = games.find(g => g.entry_id === item.entry_id);
+  const left = Math.ceil((item.expires_unix_ms - now) / DAY_MS);
+  return [kinds[item.metadata.kind], game ? label(game) : "未关联",
+    left > 0 ? left + " 天后永久删除" : "下次同步或打开时永久删除"].join(" · ");
+}
 
 /** Whether a favourite claims this resource. Same name on another homepage is another author. */
 export function favouriteAuthor(authors: FavoriteAuthor[] | undefined, metadata: Metadata) {
