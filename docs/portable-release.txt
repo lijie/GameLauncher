@@ -10,3 +10,5 @@
 4. GitHub 发布版启动时后台检查正式版。可在「更多 → 关于与更新」手动检查、关闭自动更新或查看日志。请放在可写目录，更新时等待自动重启。
 
 5. 批量导入本地游戏时，将同目录的 import-local-games.md 交给 AI Agent，指定游戏目录，并告诉它使用同目录的 game-launcher.exe。例如「按 import-local-games.md 扫描 D:\Games，使用当前目录的 .\game-launcher.exe，预检后让我确认」。自动更新会替换提示词，请另存自定义副本。
+
+6. 查找、补全、更新、整理、翻译和核验金手指时，将同目录的六份提示词（find-game-cheats.md、find-missing-cheats.md、update-game-cheats.md、organize-local-cheats.md、translate-game-cheats.md、verify-cheat-sources.md）交给 AI Agent 之一。也可以在启动器的金手指页按「批量提示词」填好游戏信息后复制。提示词只读取你给的文件，不运行、不上传，也不会代替你确认信任或改变默认版本。

@@ -479,6 +479,7 @@ fn main() {
             games,
             library_overview,
             cheats::cheat_catalog,
+            cheats::cheat_prompts,
             cheats::change_cheat,
             cheats::inspect_cheat,
             cheats::preview_cheat,

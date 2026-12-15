@@ -72,6 +72,10 @@ $files = [ordered]@{
     'README.txt' = Join-Path $root 'docs/portable-release.txt'
     'import-local-games.md' = Join-Path $root 'docs/prompts/import-local-games.md'
 }
+# Every prompt template ships beside the binaries; src/update.rs FILES lists the same names.
+foreach ($prompt in Get-ChildItem (Join-Path $root 'docs/prompts') -Filter '*.md') {
+    $files[$prompt.Name] = $prompt.FullName
+}
 
 [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
 $zip = Join-Path $OutputDirectory "GameLauncher-$version-windows-x64.zip"

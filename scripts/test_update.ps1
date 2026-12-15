@@ -33,10 +33,12 @@ foreach ($version in '0.1.0','0.2.0') {
     $folder = if ($version -eq '0.1.0') {'old'} else {'new'}
     foreach ($file in $files) { Copy-Item "$bin/$file" $folder }
     Copy-Item "$root/docs/portable-release.txt" "$folder/README.txt"
-    Copy-Item "$root/docs/prompts/import-local-games.md" "$folder/import-local-games.md"
+    # Every prompt template ships in the archive, so the fixture carries the full set.
+    $prompts = @(Get-ChildItem "$root/docs/prompts" -Filter '*.md')
+    foreach ($prompt in $prompts) { Copy-Item $prompt.FullName $folder }
     if ($folder -eq 'old') { Add-Content "$folder/import-local-games.md" 'Old prompt fixture' }
 }
-$files += @('README.txt', 'import-local-games.md')
+$files += @('README.txt') + $prompts.Name
 foreach ($case in 'tamper','rollback') {
     $env:GAME_LAUNCHER_DATA_DIR = "$work/$case-data"
     $env:GAME_LAUNCHER_READY_FILE = "$work/$case-ready.json"

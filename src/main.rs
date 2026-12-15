@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use game_launcher::{
     CoverEdit, DirectoryEdit, GameEdit, Installation, InstallationChoice, LaunchChoice, Library,
@@ -199,6 +199,38 @@ enum CheatsAction {
         #[arg(long)]
         version: Option<String>,
     },
+    /// Fill the Agent templates for one game, or over the whole library. Nothing is imported.
+    Prompts {
+        /// Template ID without `.md`, e.g. find-game-cheats. Defaults to all six.
+        #[arg(long = "template")]
+        templates: Vec<String>,
+        /// Game ID the single-game templates describe.
+        #[arg(long)]
+        game: Option<i64>,
+        /// Folder the local-only template is limited to.
+        #[arg(long)]
+        directory: Option<PathBuf>,
+        /// Override a filled field, as `name=value`. Names: gameNameZh, gameName, channel,
+        /// platform, exeName, gameVersion, resources, preferences, missingGames.
+        #[arg(long = "field")]
+        fields: Vec<String>,
+        /// Write one Markdown file per template here. Nothing is written without it.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+/// `--field name=value` pairs, kept as given so an empty value clears a field.
+fn prompt_fields(values: &[String]) -> Result<Vec<(String, String)>> {
+    values
+        .iter()
+        .map(|pair| {
+            let (name, value) = pair
+                .split_once('=')
+                .with_context(|| format!("--field 需要 name=value 形式：{pair}"))?;
+            Ok((name.to_owned(), value.to_owned()))
+        })
+        .collect()
 }
 
 fn cheats(directory: &std::path::Path, command: CheatsAction) -> Result<agent::Report> {
@@ -216,6 +248,25 @@ fn cheats(directory: &std::path::Path, command: CheatsAction) -> Result<agent::R
             output,
             version,
         } => agent::export(&library, &id, version.as_deref(), &output),
+        CheatsAction::Prompts {
+            templates,
+            game,
+            directory: local,
+            fields,
+            out,
+        } => {
+            let mut typed = prompt_fields(&fields)?;
+            if let Some(local) = local {
+                // The flag wins over a `directory=` field given beside it.
+                typed.push(("directory".into(), local.display().to_string()));
+            }
+            let ids: Vec<&str> = templates.iter().map(String::as_str).collect();
+            let report = agent::prompts(&library, &ids, game, &typed)?;
+            if let Some(out) = out {
+                agent::write_prompts(&out, &report.items)?;
+            }
+            Ok(report)
+        }
     }
 }
 
@@ -225,7 +276,17 @@ fn report_cheats(report: &agent::Report, json: bool) -> Result<ExitCode> {
         println!("{}", serde_json::to_string(report)?);
     } else {
         for item in &report.items {
-            println!("{}", agent::line(item));
+            // A filled prompt prints as the Markdown an Agent reads, so it can be redirected.
+            if let Some(text) = item["text"].as_str() {
+                println!("{text}");
+            } else if item["status"] == "needs_game" {
+                println!(
+                    "{} · 请用 --game ID 选择游戏",
+                    item["template"].as_str().unwrap_or_default()
+                );
+            } else {
+                println!("{}", agent::line(item));
+            }
         }
     }
     for error in &report.errors {

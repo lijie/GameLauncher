@@ -1,6 +1,7 @@
 #![cfg(windows)]
 
 pub mod agent;
+pub mod prompts;
 pub mod update;
 mod drive;
 mod library;

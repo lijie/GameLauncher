@@ -4,6 +4,7 @@ import { defaultVersion, describeConflict, downloaded, filters, kinds, label, la
 import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
+import { Prompts } from "./cheat-prompts-ui";
 
 const release = (version: Version) => version.data.release || "未标版本 " + version.id.slice(0, 8);
 
@@ -203,7 +204,7 @@ function Page({ catalog, initial, close, refresh }: {
   const [filter, setFilter] = useState("全部");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<"import" | "text" | null>(null);
+  const [panel, setPanel] = useState<"import" | "text" | "prompts" | null>(null);
   const game = catalog.games.find(g => g.id === focus);
   const { counts, groups } = libraryView(catalog, filter, query);
   const visible = game ? groups.filter(g => g.game === game) : groups;
@@ -253,8 +254,11 @@ function Page({ catalog, initial, close, refresh }: {
       <button className="action" aria-pressed={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>导入</button>
       <button className="action" aria-pressed={panel === "text"} onClick={() => setPanel(panel === "text" ? null : "text")}>
         新建文本秘籍</button>
+      <button className="action" aria-pressed={panel === "prompts"} onClick={() => setPanel(panel === "prompts" ? null : "prompts")}>
+        批量提示词</button>
     </div>
     {panel === "import" && <Importer key={focus ?? "all"} catalog={catalog} game={game} refresh={refresh} close={() => setPanel(null)} />}
+    {panel === "prompts" && <Prompts key={focus ?? "all"} catalog={catalog} game={game} close={() => setPanel(null)} />}
     {panel === "text" && <TextCheatForm key={focus ?? "all"} title={"新建文本秘籍" + (game ? " · " + label(game) : "（未关联）")}
       initial={{ name: game ? game.title + " 秘籍" : "", entries: [] }} cancel={() => setPanel(null)}
       save={(name, entries) => save({ kind: "new_text", game: game?.id ?? null, name, entries })} />}

@@ -3,6 +3,7 @@
 use crate::Library;
 use crate::catalog::{Defaults, Kind, Resource, SourceStatus, Version};
 use crate::packages::{self, EntryRequired, Package, UnsupportedSchema};
+use crate::prompts::{self, Fields, Template};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -611,4 +612,169 @@ pub fn line(item: &Value) -> String {
         parts.push(format!("《{title}》#{}", item["game"]["id"]));
     }
     parts.join("  ")
+}
+
+/// The templates a game Agent can be asked to run. The two that cover a whole library read the
+/// missing list themselves, so they are not tied to one game.
+const BATCH_TEMPLATES: [&str; 2] = ["find-missing-cheats", "organize-local-cheats"];
+
+fn is_batch(id: &str) -> bool {
+    BATCH_TEMPLATES.contains(&id)
+}
+
+/// Fields the launcher can fill without asking: the chosen game, its executable, the resources it
+/// already has, and the games still waiting for one. The game version is left to the player, since
+/// a resource's target version is not evidence of the installed one.
+fn library_fields(library: &Library, catalog: &Catalog, game: Option<i64>) -> Result<Fields> {
+    let mut fields = Fields {
+        platform: "Windows".into(),
+        preferences: prompts::DEFAULT_PREFERENCES.into(),
+        ..Fields::default()
+    };
+    let entry = game.and_then(|id| catalog.games.iter().find(|g| g.id == id));
+    if let Some(entry) = entry {
+        let details = library.game_details(entry.id)?;
+        prompts::name_field(&mut fields, &details.title);
+        if let Some(exe) = details
+            .installation
+            .executable
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            fields.exe_name = exe.into();
+        }
+    }
+    let mut lines = Vec::new();
+    for resource in &catalog.resources {
+        if entry.is_some_and(|e| resource.entry_id.as_deref() != Some(&e.entry_id)) {
+            continue;
+        }
+        let view = View::new(library, catalog, resource)?;
+        lines.push(prompts::resource_line(&view.resource, view.current()));
+    }
+    fields.resources = if lines.is_empty() {
+        "未收录".into()
+    } else {
+        lines.join("；")
+    };
+    let uncollected: Vec<String> = catalog
+        .games
+        .iter()
+        .filter(|g| !g.archived)
+        .filter(|g| {
+            !catalog
+                .resources
+                .iter()
+                .any(|r| r.entry_id.as_deref() == Some(&g.entry_id))
+        })
+        .map(|g| format!("《{}》#{}", g.title, g.id))
+        .collect();
+    fields.missing_games = if uncollected.is_empty() {
+        "无未收录游戏".into()
+    } else {
+        uncollected.join("、")
+    };
+    Ok(fields)
+}
+
+/// Fills the requested templates for one game, or turns over the whole library for the batch
+/// ones. Typed values win over what the library provides. Nothing is imported or decided here.
+pub fn prompts(
+    library: &Library,
+    templates: &[&str],
+    game: Option<i64>,
+    overrides: &[(String, String)],
+) -> Result<Report> {
+    Ok(draft(library, templates, game, overrides)?.1)
+}
+
+/// The filled report and the fields it was built from, so the GUI can show what was filled in and
+/// let the player correct it before copying.
+pub fn draft(
+    library: &Library,
+    templates: &[&str],
+    game: Option<i64>,
+    overrides: &[(String, String)],
+) -> Result<(Fields, Report)> {
+    let mut report = Report::default();
+    let chosen: Vec<&Template> = if templates.is_empty() {
+        prompts::TEMPLATES.iter().collect()
+    } else {
+        let mut chosen = Vec::new();
+        for id in templates {
+            match prompts::find(id) {
+                Some(template) => chosen.push(template),
+                None => report.fail(
+                    "unknown_template",
+                    format!("没有模板 {id}，可用：{}", template_ids()),
+                    *id,
+                ),
+            }
+        }
+        chosen
+    };
+    let catalog = Catalog::load(library)?;
+    let mut fields = library_fields(library, &catalog, game)?;
+    // A name the caller did not provide keeps what the library filled.
+    if let Err(message) = fields.overlay(overrides) {
+        report.fail("invalid_field", message, Value::Null);
+        return Ok((fields, report));
+    }
+    if let Some(id) = game
+        && !catalog.games.iter().any(|g| g.id == id)
+    {
+        report.fail("game_not_found", format!("找不到游戏 {id}"), id);
+        return Ok((fields, report));
+    }
+    for template in chosen {
+        let mut item = json!({
+            "template": template.id,
+            "title": template.title(),
+            "file": template.file(),
+        });
+        if game.is_none() && !is_batch(template.id) {
+            item["status"] = json!("needs_game");
+            report.items.push(item);
+            continue;
+        }
+        if game.is_some() && is_batch(template.id) {
+            item["status"] = json!("library_wide");
+        } else {
+            item["status"] = json!("ready");
+        }
+        if let Some(id) = game {
+            item["game"] = json!(catalog.games.iter().find(|g| g.id == id).map(GameRow::json));
+        }
+        item["text"] = json!(prompts::fill(template, &fields));
+        report.items.push(item);
+    }
+    Ok((fields, report))
+}
+
+fn template_ids() -> String {
+    prompts::TEMPLATES
+        .iter()
+        .map(|t| t.id)
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// Writes each filled prompt under its own file name. Every target is checked before anything is
+/// written, so a refused run leaves the folder exactly as it was.
+pub fn write_prompts(output: &Path, items: &[Value]) -> Result<()> {
+    let pending: Vec<(std::path::PathBuf, &str)> = items
+        .iter()
+        .filter_map(|item| Some((output.join(item["file"].as_str()?), item["text"].as_str()?)))
+        .collect();
+    if let Some((file, _)) = pending.iter().find(|(file, _)| file.exists()) {
+        return Err(coded(
+            "output_exists",
+            format!("{} 已存在，请换一个输出目录", file.display()),
+        ));
+    }
+    std::fs::create_dir_all(output)?;
+    for (file, text) in pending {
+        std::fs::write(file, text)?;
+    }
+    Ok(())
 }

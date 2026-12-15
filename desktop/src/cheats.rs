@@ -1,6 +1,6 @@
 use super::Desktop;
 use game_launcher::{
-    Availability, Conflict, Library, ToolRequest, ToolStatus, open_tool_while_running,
+    Availability, Conflict, Library, ToolRequest, ToolStatus, agent, open_tool_while_running,
     catalog::{Defaults, Feature, Kind, Metadata, Scope, TextEntry, Version},
     packages::{self, Duplicate, EntryRequired, Package, Revision},
     tools::{self, CheatEngine, Timing},
@@ -311,6 +311,30 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
 pub(super) fn cheat_catalog(state: State<'_, Desktop>) -> Result<Catalog, String> {
     let library = state.library.lock().map_err(|e| e.to_string())?;
     catalog(&library).map_err(|e| format!("{e:#}"))
+}
+
+/// The filled prompts plus the fields they were built from, so the form shows what the launcher
+/// filled and the player can correct it before copying.
+#[derive(Serialize)]
+pub(super) struct Prompts {
+    fields: game_launcher::prompts::Fields,
+    report: agent::Report,
+}
+
+/// Fills the Agent templates. Provided fields win over what the library fills; the report is the
+/// same one `game-launcher cheats prompts --json` prints, so the copies match the CLI exactly.
+#[tauri::command]
+pub(super) fn cheat_prompts(
+    state: State<'_, Desktop>,
+    templates: Vec<String>,
+    game: Option<i64>,
+    fields: Vec<(String, String)>,
+) -> Result<Prompts, String> {
+    let library = state.library.lock().map_err(|e| e.to_string())?;
+    let ids: Vec<&str> = templates.iter().map(String::as_str).collect();
+    let (fields, report) =
+        agent::draft(&library, &ids, game, &fields).map_err(|e| format!("{e:#}"))?;
+    Ok(Prompts { fields, report })
 }
 
 #[tauri::command]
