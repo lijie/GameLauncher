@@ -410,3 +410,340 @@ fn a_bad_manifest_is_skipped_without_stopping_the_rest() -> Result<()> {
     assert_eq!(b.library.cheat_versions(&c.text)?.len(), 2);
     Ok(())
 }
+
+// ---- Ticket 12: concurrent changes and deletion markers ----
+
+/// Both devices hold the collection and agree on it.
+fn paired(dir: &TempDir) -> Result<(Device, Device, Collection)> {
+    let (mut a, mut b) = (device(dir.path(), "a")?, device(dir.path(), "b")?);
+    let c = collect(dir, &mut a)?;
+    a.sync()?;
+    transport(&a, &b, |_| true)?;
+    b.sync()?;
+    Ok((a, b, c))
+}
+
+/// Swap Drive folders and sync until neither side publishes. Returns the rounds needed.
+fn settle(a: &mut Device, b: &mut Device) -> Result<usize> {
+    for round in 1..=4 {
+        let published = a.sync()?.published + b.sync()?.published;
+        transport(a, b, |_| true)?;
+        transport(b, a, |_| true)?;
+        let received = a.sync()?.received + b.sync()?.received;
+        if published == 0 && received == 0 {
+            return Ok(round);
+        }
+    }
+    anyhow::bail!("the two devices did not converge")
+}
+
+fn resource(library: &Library, id: &str) -> game_launcher::catalog::Resource {
+    library.cheat_resources().unwrap().into_iter().find(|r| r.id == id).unwrap()
+}
+
+#[test]
+fn different_fields_edited_offline_on_two_devices_merge_on_both() -> Result<()> {
+    use game_launcher::tools::Timing;
+    let dir = tempdir()?;
+    let (mut a, mut b, c) = paired(&dir)?;
+    a.library.update_cheat_source(&c.trainer, "https://example.com/a")?;
+    b.library.set_trainer_timing(&c.trainer, Timing::Delay { seconds: 15 })?;
+    a.sync()?;
+    b.sync()?;
+
+    settle(&mut a, &mut b)?;
+    for device in [&a, &b] {
+        assert_eq!(resource(&device.library, &c.trainer).metadata.source_url, "https://example.com/a");
+        assert_eq!(device.library.trainer_timing(&c.trainer)?, Timing::Delay { seconds: 15 });
+        assert!(device.library.cheat_conflicts()?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn the_same_field_edited_on_both_devices_keeps_both_until_the_player_chooses() -> Result<()> {
+    let dir = tempdir()?;
+    let (mut a, mut b, c) = paired(&dir)?;
+    a.library.update_cheat_source(&c.trainer, "https://example.com/a")?;
+    b.library.update_cheat_source(&c.trainer, "https://example.com/b")?;
+
+    settle(&mut a, &mut b)?;
+    let record = format!("resource/{}", c.trainer);
+    for device in [&a, &b] {
+        let conflicts = device.library.cheat_conflicts()?;
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].record, record);
+        assert_eq!(conflicts[0].path, "/metadata/source_url");
+        assert_eq!(conflicts[0].candidates, ["https://example.com/a", "https://example.com/b"]);
+    }
+    assert_eq!(
+        resource(&a.library, &c.trainer).metadata,
+        resource(&b.library, &c.trainer).metadata,
+        "both show the same value while undecided"
+    );
+
+    b.library.resolve_cheat_conflict(&record, "/metadata/source_url", 1)?;
+    settle(&mut a, &mut b)?;
+    for device in [&a, &b] {
+        assert!(device.library.cheat_conflicts()?.is_empty());
+        assert_eq!(resource(&device.library, &c.trainer).metadata.source_url, "https://example.com/b");
+    }
+    Ok(())
+}
+
+/// A table with two features, imported on `a` before pairing.
+fn featured(dir: &TempDir, a: &mut Device, game: i64) -> Result<(String, String)> {
+    let folder = dir.path().join("in").join("带功能的表");
+    fs::create_dir_all(&folder)?;
+    fs::write(folder.join("t.CT"), b"<CheatTable features/>")?;
+    let feature = |original: &str, zh: &str, hotkey: &str| {
+        serde_json::json!({"original": original, "zh": zh, "hotkey": hotkey, "note": "", "source": ""})
+    };
+    fs::write(
+        folder.join("manifest.json"),
+        serde_json::json!({
+            "schemaVersion": 1, "name": "带功能的表", "type": "ct", "files": ["t.CT"], "entry": "t.CT",
+            "instructions": "先进入游戏",
+            "features": [feature("Infinite HP", "无限生命", "F1"), feature("Money", "金钱", "F2")],
+        })
+        .to_string(),
+    )?;
+    let mut package = validate_package(&folder, None)?;
+    package.retarget(Some(game), None);
+    let resource = a.library.import_package(&package)?;
+    let version = a.library.cheat_versions(&resource)?[0].id.clone();
+    Ok((resource, version))
+}
+
+#[test]
+fn instructions_and_hotkeys_edited_offline_on_two_devices_merge_into_the_version() -> Result<()> {
+    let dir = tempdir()?;
+    let (mut a, mut b) = (device(dir.path(), "a")?, device(dir.path(), "b")?);
+    let c = collect(&dir, &mut a)?;
+    let (resource, version) = featured(&dir, &mut a, c.game)?;
+    a.sync()?;
+    transport(&a, &b, |_| true)?;
+    b.sync()?;
+    let original = b.library.cheat_versions(&resource)?[0].data.clone();
+
+    a.library.edit_cheat_notes(&version, "先读档再开表", &original.features)?;
+    let mut features = original.features.clone();
+    features[1].hotkey = "Ctrl+F2".into();
+    b.library.edit_cheat_notes(&version, &original.instructions, &features)?;
+
+    settle(&mut a, &mut b)?;
+    for device in [&a, &b] {
+        let data = &device.library.cheat_versions(&resource)?[0].data;
+        assert_eq!(data.instructions, "先读档再开表");
+        assert_eq!(data.features[0].hotkey, "F1");
+        assert_eq!(data.features[1].hotkey, "Ctrl+F2");
+        assert!(device.library.cheat_conflicts()?.is_empty());
+    }
+    // Notes are not content: the manifest and local trust are untouched.
+    let review = |l: &Library| -> Result<String> {
+        let copy = l.create_runtime_copy(&resource, &version)?;
+        let fingerprint = l.review_copy(&copy)?.fingerprint;
+        copy.discard()?;
+        Ok(fingerprint)
+    };
+    assert_eq!(review(&a.library)?, review(&b.library)?);
+    Ok(())
+}
+
+#[test]
+fn a_deleted_resource_stays_deleted_on_devices_that_were_offline_with_old_records() -> Result<()> {
+    use game_launcher::catalog::Scope;
+    let dir = tempdir()?;
+    let (mut a, mut b, c) = paired(&dir)?;
+    let table_version = a.library.cheat_versions(&c.table)?[0].id.clone();
+    a.library.set_cheat_default(c.game, Scope::Shared, Some(&table_version))?;
+    a.sync()?;
+    transport(&a, &b, |_| true)?;
+    b.sync()?;
+    // B prefers the trainer on this device only.
+    b.library.set_cheat_default(c.game, Scope::Local, Some(&c.trainer_version))?;
+    // C restores an old copy of the Drive folder from before the deletion.
+    let mut old = device(dir.path(), "c")?;
+    transport(&a, &old, |_| true)?;
+
+    a.library.delete_cheat(&c.trainer)?;
+    assert!(a.library.cheat_resources()?.iter().all(|r| r.id != c.trainer));
+    settle(&mut a, &mut b)?;
+    assert!(b.library.cheat_resources()?.iter().all(|r| r.id != c.trainer));
+    let defaults = b.library.cheat_defaults(c.game)?;
+    assert_eq!(defaults.effective(), Some(table_version.as_str()), "the local override falls back");
+
+    // C first sees only the old records and has the trainer; then the marker reaches it.
+    old.sync()?;
+    assert!(old.library.cheat_resources()?.iter().any(|r| r.id == c.trainer));
+    transport(&a, &old, |_| true)?;
+    old.sync()?;
+    assert!(old.library.cheat_resources()?.iter().all(|r| r.id != c.trainer));
+    // C's files, old ones included, travel back without reviving it.
+    transport(&old, &a, |_| true)?;
+    transport(&old, &b, |_| true)?;
+    settle(&mut a, &mut b)?;
+    for device in [&a, &b] {
+        assert!(device.library.cheat_resources()?.iter().all(|r| r.id != c.trainer));
+        assert!(device.library.cheat_conflicts()?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn deleting_while_the_other_device_edits_keeps_the_edit_until_the_player_chooses() -> Result<()> {
+    let dir = tempdir()?;
+    let (mut a, mut b, c) = paired(&dir)?;
+    a.library.delete_cheat(&c.trainer)?;
+    b.library.update_cheat_source(&c.trainer, "https://example.com/edited")?;
+
+    settle(&mut a, &mut b)?;
+    let record = format!("resource/{}", c.trainer);
+    for device in [&a, &b] {
+        assert_eq!(resource(&device.library, &c.trainer).metadata.source_url, "https://example.com/edited");
+        let conflicts = device.library.cheat_conflicts()?;
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!((conflicts[0].record.as_str(), conflicts[0].path.as_str()), (record.as_str(), "/deleted"));
+        assert_eq!(conflicts[0].candidates, [false, true]);
+    }
+
+    a.library.resolve_cheat_conflict(&record, "/deleted", 1)?;
+    settle(&mut a, &mut b)?;
+    for device in [&a, &b] {
+        assert!(device.library.cheat_resources()?.iter().all(|r| r.id != c.trainer));
+        assert!(device.library.cheat_conflicts()?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn concurrent_versions_coexist_identical_ones_list_once_and_the_exchange_settles() -> Result<()> {
+    use game_launcher::catalog::Scope;
+    let dir = tempdir()?;
+    let (mut a, mut b, c) = paired(&dir)?;
+    let entry = |content: &str| game_launcher::catalog::TextEntry {
+        category: "金钱".into(),
+        name: "加钱".into(),
+        content: content.into(),
+        usage: "按 ~ 打开控制台".into(),
+    };
+    // Different edits of the same parent are both kept.
+    a.library.edit_text_version(&c.text, &c.text_edit, &[entry("money 1")])?;
+    b.library.edit_text_version(&c.text, &c.text_edit, &[entry("money 2")])?;
+    // The same release collected on both devices is the same content.
+    let same = |device: &mut Device| -> Result<String> {
+        let mut package = validate_package(&table(&dir, "示例 v3.CT", b"<CheatTable v3/>")?, None)?;
+        package.retarget(Some(c.game), Some(c.table.clone()));
+        device.library.import_package(&package)?;
+        Ok(device.library.cheat_versions(&c.table)?.last().unwrap().id.clone())
+    };
+    let (v3_a, v3_b) = (same(&mut a)?, same(&mut b)?);
+    assert_ne!(v3_a, v3_b);
+    b.library.set_cheat_default(c.game, Scope::Shared, Some(&v3_b))?;
+
+    let rounds = settle(&mut a, &mut b)?;
+    assert!(rounds <= 3, "settled after {rounds} rounds");
+    let listed = |l: &Library, r: &str| -> Vec<String> {
+        l.cheat_versions(r).unwrap().into_iter().map(|v| v.id).collect()
+    };
+    for device in [&a, &b] {
+        assert_eq!(listed(&device.library, &c.text).len(), 4, "two originals and both edits");
+        assert_eq!(listed(&device.library, &c.table).len(), 3, "v3 once");
+        assert_eq!(listed(&device.library, &c.text), listed(&a.library, &c.text));
+        assert_eq!(listed(&device.library, &c.table), listed(&a.library, &c.table));
+        let shared = device.library.cheat_defaults(c.game)?.shared.unwrap();
+        assert!(listed(&device.library, &c.table).contains(&shared), "the default names the listed copy");
+        assert!(device.library.cheat_conflicts()?.is_empty());
+    }
+    // Repeated exchange changes nothing more.
+    transport(&a, &b, |_| true)?;
+    transport(&b, &a, |_| true)?;
+    for device in [&mut a, &mut b] {
+        let again = device.sync()?;
+        assert_eq!((again.published, again.received), (0, 0));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_device_that_missed_several_changes_merges_each_against_its_own_base() -> Result<()> {
+    use game_launcher::tools::Timing;
+    let dir = tempdir()?;
+    let (mut a, mut b, c) = paired(&dir)?;
+    let mut late = device(dir.path(), "c")?;
+    transport(&a, &late, |_| true)?;
+    late.sync()?;
+
+    // A changes the source twice; B builds on A's first change and edits the timing.
+    a.library.update_cheat_source(&c.trainer, "https://example.com/1")?;
+    a.sync()?;
+    transport(&a, &b, |_| true)?;
+    b.sync()?;
+    b.library.set_trainer_timing(&c.trainer, Timing::Delay { seconds: 15 })?;
+    b.sync()?;
+    a.library.update_cheat_source(&c.trainer, "https://example.com/2")?;
+    a.sync()?;
+
+    transport(&a, &late, |_| true)?;
+    transport(&b, &late, |_| true)?;
+    late.sync()?;
+    assert!(late.library.cheat_conflicts()?.is_empty(), "{:?}", late.library.cheat_conflicts()?);
+    assert_eq!(resource(&late.library, &c.trainer).metadata.source_url, "https://example.com/2");
+    assert_eq!(late.library.trainer_timing(&c.trainer)?, Timing::Delay { seconds: 15 });
+    Ok(())
+}
+
+#[test]
+fn deleting_while_the_other_device_edits_notes_or_adds_a_version_keeps_them_until_chosen() -> Result<()> {
+    let dir = tempdir()?;
+    let (mut a, mut b) = (device(dir.path(), "a")?, device(dir.path(), "b")?);
+    let c = collect(&dir, &mut a)?;
+    let (resource_id, version) = featured(&dir, &mut a, c.game)?;
+    a.sync()?;
+    transport(&a, &b, |_| true)?;
+    b.sync()?;
+
+    a.library.delete_cheat(&resource_id)?;
+    a.library.delete_cheat(&c.table)?;
+    let features = b.library.cheat_versions(&resource_id)?[0].data.features.clone();
+    b.library.edit_cheat_notes(&version, "删除前补充的说明", &features)?;
+    let mut package = validate_package(&table(&dir, "示例 v9.CT", b"<CheatTable v9/>")?, None)?;
+    package.retarget(Some(c.game), Some(c.table.clone()));
+    b.library.import_package(&package)?;
+
+    settle(&mut a, &mut b)?;
+    for device in [&a, &b] {
+        for kept in [&resource_id, &c.table] {
+            assert!(device.library.cheat_resources()?.iter().any(|r| &r.id == kept));
+            let record = format!("resource/{kept}");
+            assert!(device.library.cheat_conflicts()?.iter().any(|x| x.record == record && x.path == "/deleted"));
+        }
+        assert_eq!(device.library.cheat_versions(&resource_id)?[0].data.instructions, "删除前补充的说明");
+        assert_eq!(device.library.cheat_versions(&c.table)?.len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_record_exchanged_before_merging_existed_still_takes_the_other_side_change() -> Result<()> {
+    let dir = tempdir()?;
+    let (mut a, mut b, c) = paired(&dir)?;
+    // B was last synced by a launcher that kept only hashes, and its old Drive files are gone.
+    rusqlite::Connection::open(dir.path().join("b").join("data").join("library.sqlite3"))?
+        .execute("UPDATE cheat_sync_records SET body = NULL", [])?;
+    let records = b.drive.join("Cheats/Resources").join(&c.trainer);
+    for file in fs::read_dir(&records)? {
+        let path = file?.path();
+        if path.is_file() {
+            fs::remove_file(path)?;
+        }
+    }
+    let before: Vec<_> = files(&a.drive);
+    a.library.update_cheat_source(&c.trainer, "https://example.com/new")?;
+    a.sync()?;
+    transport(&a, &b, |p| !before.iter().any(|f| f.to_string_lossy().replace('\\', "/") == p))?;
+    b.sync()?;
+    assert!(b.library.cheat_conflicts()?.is_empty(), "{:?}", b.library.cheat_conflicts()?);
+    assert_eq!(resource(&b.library, &c.trainer).metadata.source_url, "https://example.com/new");
+    Ok(())
+}

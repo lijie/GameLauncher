@@ -1,7 +1,7 @@
 use super::Desktop;
 use game_launcher::{
-    Availability, Library, ToolRequest, ToolStatus, open_tool_while_running,
-    catalog::{Defaults, Kind, Metadata, Scope, TextEntry, Version},
+    Availability, Conflict, Library, ToolRequest, ToolStatus, open_tool_while_running,
+    catalog::{Defaults, Feature, Kind, Metadata, Scope, TextEntry, Version},
     packages::{self, Duplicate, EntryRequired, Package, Revision},
     tools::{self, CheatEngine, Timing},
 };
@@ -22,6 +22,8 @@ struct Entry {
     archived: bool,
     entry_id: String,
     defaults: Defaults,
+    /// Pending choices for the shared default.
+    conflicts: Vec<Conflict>,
 }
 
 #[derive(Serialize)]
@@ -34,6 +36,8 @@ struct Item {
     availability: std::collections::BTreeMap<String, Availability>,
     /// Trainers only.
     timing: Option<Timing>,
+    /// Pending choices for this resource and the notes of its versions.
+    conflicts: Vec<Conflict>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +75,22 @@ pub(super) enum Change {
     Timing {
         resource: String,
         timing: Timing,
+    },
+    /// Edit a version's instructions and feature hotkeys; the originals stay as collected.
+    Notes {
+        version: String,
+        instructions: String,
+        features: Vec<Feature>,
+    },
+    /// Mark deleted on every device.
+    Delete {
+        resource: String,
+    },
+    /// Keep one candidate of a field two devices changed differently.
+    Resolve {
+        record: String,
+        path: String,
+        choice: usize,
     },
 }
 
@@ -179,14 +199,24 @@ fn import_loaded(library: &mut Library, loaded: Loaded, request: Import) -> anyh
 }
 
 fn catalog(library: &Library) -> anyhow::Result<Catalog> {
+    let conflicts = library.cheat_conflicts()?;
+    let pending = |records: &[String]| -> Vec<Conflict> {
+        conflicts
+            .iter()
+            .filter(|c| records.contains(&c.record))
+            .cloned()
+            .collect()
+    };
     let mut games = Vec::new();
     for archived in [false, true] {
         for game in library.browse(archived, false)? {
+            let entry_id = library.shared_entry_id(game.id)?;
             games.push(Entry {
                 id: game.id,
                 title: game.title,
                 archived,
-                entry_id: library.shared_entry_id(game.id)?,
+                conflicts: pending(&[format!("default/{entry_id}")]),
+                entry_id,
                 defaults: library.cheat_defaults(game.id)?,
             });
         }
@@ -198,7 +228,11 @@ fn catalog(library: &Library) -> anyhow::Result<Catalog> {
             .iter()
             .map(|v| Ok((v.id.clone(), library.cheat_availability(&v.id)?)))
             .collect::<anyhow::Result<_>>()?;
+        let records: Vec<String> = std::iter::once(format!("resource/{}", resource.id))
+            .chain(versions.iter().map(|v| format!("note/{}", v.id)))
+            .collect();
         resources.push(Item {
+            conflicts: pending(&records),
             versions,
             availability,
             timing: match resource.metadata.kind {
@@ -259,6 +293,17 @@ fn apply(library: &mut Library, change: Change) -> anyhow::Result<()> {
             library.import_package(&package).map(drop)
         }
         Change::Timing { resource, timing } => library.set_trainer_timing(&resource, timing),
+        Change::Notes {
+            version,
+            instructions,
+            features,
+        } => library.edit_cheat_notes(&version, &instructions, &features),
+        Change::Delete { resource } => library.delete_cheat(&resource),
+        Change::Resolve {
+            record,
+            path,
+            choice,
+        } => library.resolve_cheat_conflict(&record, &path, choice),
     }
 }
 
@@ -731,6 +776,48 @@ mod tests {
         assert_eq!(versions[0].data.text_entries, entries);
         assert_eq!(versions[1].data.text_entries, edited);
         assert_eq!(versions[1].data.parent_id, Some(parent));
+        Ok(())
+    }
+
+    #[test]
+    fn notes_deletion_and_choices_reach_the_library_and_the_catalog() -> anyhow::Result<()> {
+        use game_launcher::catalog::Feature;
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let resource = db.create_cheat(&Metadata { name: "表".into(), ..Default::default() }, None)?;
+        let feature = Feature {
+            original: "Infinite HP".into(),
+            zh: "无限生命".into(),
+            hotkey: "F1".into(),
+            note: String::new(),
+            source: String::new(),
+        };
+        let version = db.append_cheat_version(
+            &resource,
+            Kind::Link,
+            &VersionData { features: vec![feature.clone()], ..Default::default() },
+        )?;
+        apply(
+            &mut db,
+            Change::Notes {
+                version: version.clone(),
+                instructions: "先读档".into(),
+                features: vec![Feature { hotkey: "Ctrl+F1".into(), ..feature }],
+            },
+        )?;
+        let snapshot = catalog(&db)?;
+        let data = &snapshot.resources[0].versions[0].data;
+        assert_eq!((data.instructions.as_str(), data.features[0].hotkey.as_str()), ("先读档", "Ctrl+F1"));
+        assert!(snapshot.resources[0].conflicts.is_empty());
+        let unknown = Change::Resolve {
+            record: format!("resource/{resource}"),
+            path: "/metadata/name".into(),
+            choice: 0,
+        };
+        assert!(apply(&mut db, unknown).is_err(), "nothing is pending");
+
+        apply(&mut db, Change::Delete { resource })?;
+        assert!(catalog(&db)?.resources.is_empty());
         Ok(())
     }
 }

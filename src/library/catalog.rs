@@ -203,10 +203,18 @@ impl Library {
         Ok(())
     }
 
+    /// Defaults naming a deleted resource are passed over, so a local override falls back to
+    /// the shared default. A duplicate version resolves to the one `cheat_versions` lists.
     pub fn cheat_defaults(&self, game: i64) -> Result<Defaults> {
-        let mut query = self
-            .0
-            .prepare("SELECT local, version_id FROM cheat_defaults WHERE entry_id = ?1")?;
+        let mut query = self.0.prepare(
+            "SELECT d.local, (SELECT c.id FROM cheat_versions c
+                 WHERE c.resource_id = v.resource_id AND c.data = v.data
+                 ORDER BY c.sequence, c.id LIMIT 1)
+             FROM cheat_defaults d
+             JOIN cheat_versions v ON v.id = d.version_id
+             JOIN cheat_resources r ON r.id = v.resource_id
+             WHERE d.entry_id = ?1 AND r.deleted = 0",
+        )?;
         let mut rows = query.query([self.shared_entry_id(game)?])?;
         let mut defaults = Defaults::default();
         while let Some(row) = rows.next()? {
@@ -248,7 +256,7 @@ impl Library {
     pub fn cheat_resources(&self) -> Result<Vec<Resource>> {
         let mut query = self
             .0
-            .prepare("SELECT id, entry_id, metadata FROM cheat_resources ORDER BY rowid")?;
+            .prepare("SELECT id, entry_id, metadata FROM cheat_resources WHERE deleted = 0 ORDER BY rowid")?;
         let mut rows = query.query([])?;
         let mut resources = Vec::new();
         while let Some(row) = rows.next()? {
@@ -305,16 +313,28 @@ impl Library {
         Ok(version)
     }
 
+    /// History in shared creation order. Edited notes replace the collected instructions and
+    /// features. Identical versions made on two devices are listed once, as the earliest.
     pub fn cheat_versions(&self, resource: &str) -> Result<Vec<Version>> {
-        let mut query = self
-            .0
-            .prepare("SELECT id, data FROM cheat_versions WHERE resource_id = ?1 ORDER BY sequence, id")?;
+        let mut query = self.0.prepare(
+            "SELECT v.id, v.data, n.instructions, n.features FROM cheat_versions v
+             LEFT JOIN cheat_notes n ON n.version_id = v.id
+             WHERE v.resource_id = ?1 AND NOT EXISTS (
+                SELECT 1 FROM cheat_versions d WHERE d.resource_id = v.resource_id
+                AND d.data = v.data AND (d.sequence, d.id) < (v.sequence, v.id))
+             ORDER BY v.sequence, v.id",
+        )?;
         let mut rows = query.query([resource])?;
         let mut versions = Vec::new();
         while let Some(row) = rows.next()? {
+            let mut data: VersionData = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+            if let Some(instructions) = row.get::<_, Option<String>>(2)? {
+                data.instructions = instructions;
+                data.features = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
+            }
             versions.push(Version {
                 id: row.get(0)?,
-                data: serde_json::from_str(row.get_ref(1)?.as_str()?)?,
+                data,
             });
         }
         Ok(versions)

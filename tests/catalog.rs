@@ -131,7 +131,7 @@ fn same_title_games_keep_separate_defaults_across_uninstall_and_reassociation() 
     let other = library.append_cheat_version(&b, Kind::Ct, &release("GOG"))?;
     library.set_cheat_default(steam, Scope::Shared, Some(&first))?;
     library.set_cheat_default(gog, Scope::Shared, Some(&other))?;
-    let next = library.append_cheat_version(&a, Kind::Ct, &release("Steam"))?;
+    let next = library.append_cheat_version(&a, Kind::Ct, &VersionData { release: "1.3".into(), ..release("Steam") })?;
     assert_eq!(
         library.cheat_defaults(steam)?.effective(),
         Some(first.as_str())

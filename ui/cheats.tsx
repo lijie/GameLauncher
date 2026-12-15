@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { defaultVersion, downloaded, filters, kinds, label, latestEdit, libraryView, syncLabel, syncState, type Catalog, type Entry, type Item, type Timing, type Version } from "./cheat-library";
+import { defaultVersion, describeConflict, downloaded, filters, kinds, label, latestEdit, libraryView, syncLabel, syncState, type Catalog, type Conflict, type Entry, type Item, type Timing, type Version } from "./cheat-library";
 import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
@@ -14,7 +14,10 @@ type Change =
   | { kind: "add"; game: number | null; name: string; url: string }
   | { kind: "new_text"; game: number | null; name: string; entries: TextEntry[] }
   | { kind: "edit_text"; resource: string; parent: string; entries: TextEntry[] }
-  | { kind: "timing"; resource: string; timing: Timing };
+  | { kind: "timing"; resource: string; timing: Timing }
+  | { kind: "notes"; version: string; instructions: string; features: Version["data"]["features"] }
+  | { kind: "delete"; resource: string }
+  | { kind: "resolve"; record: string; path: string; choice: number };
 type Save = (change: Change) => Promise<boolean>;
 
 function LinkForm({ item, game, save }: { item?: Item; game?: Entry; save: Save }) {
@@ -35,6 +38,43 @@ function LinkForm({ item, game, save }: { item?: Item; game?: Entry; save: Save 
   </form>;
 }
 
+/** Fields two devices changed differently: both values are kept until the player picks one. */
+function Pending({ conflicts, catalog, save }: { conflicts: Conflict[]; catalog: Catalog; save: Save }) {
+  if (!conflicts.length) return null;
+  return <section className="cheat-version" role="group" aria-label="待裁决">
+    <b>待裁决 · 两台设备修改了同一项，选择要保留的内容</b>
+    {conflicts.map(conflict => {
+      const { field, options } = describeConflict(conflict, catalog);
+      return <div className="cheat-row" key={conflict.record + conflict.path}>
+        <span>{field}</span>
+        {options.map((option, choice) => <button key={choice} className="action"
+          onClick={() => save({ kind: "resolve", record: conflict.record, path: conflict.path, choice })}>
+          保留：{option}</button>)}
+      </div>;
+    })}
+  </section>;
+}
+
+function NotesForm({ version, save }: { version: Version; save: Save }) {
+  const [instructions, setInstructions] = useState(version.data.instructions);
+  const [hotkeys, setHotkeys] = useState(version.data.features.map(f => f.hotkey));
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const features = version.data.features.map((feature, i) => ({ ...feature, hotkey: hotkeys[i] }));
+    await save({ kind: "notes", version: version.id, instructions, features });
+  }
+  return <form onSubmit={submit}>
+    <textarea aria-label="说明" placeholder="说明" value={instructions} onChange={e => setInstructions(e.target.value)} />
+    {version.data.features.map((feature, i) => <label key={i} className="cheat-row">
+      {feature.zh || feature.original}
+      <input aria-label={(feature.zh || feature.original) + " 快捷键"} value={hotkeys[i]}
+        onChange={e => setHotkeys(hotkeys.map((h, j) => j === i ? e.target.value : h))} />
+    </label>)}
+    <button className="action">保存说明与快捷键</button>
+    <small>只改说明与快捷键，不改原件，也不影响本机信任。</small>
+  </form>;
+}
+
 function History({ item, game, save }: { item: Item; game?: Entry; save: Save }) {
   return <details>
     <summary>版本历史与默认选择（{item.versions.length}）</summary>
@@ -47,6 +87,10 @@ function History({ item, game, save }: { item: Item; game?: Entry; save: Save })
           d.imported_metadata?.source_url, d.instructions].filter(Boolean).join(" · ")}</p>
         {d.features.map((feature, i) => <p key={i}>{Object.values(feature).filter(Boolean).join(" · ")}</p>)}
         {d.entries.length > 0 && <TextEntries entries={d.entries} />}
+        {(d.instructions || d.features.length > 0) && <details>
+          <summary>编辑说明与快捷键</summary>
+          <NotesForm key={JSON.stringify([d.instructions, d.features])} version={v} save={save} />
+        </details>}
         {game && <div className="cheat-row">
           {(["shared", "local"] as const).map(scope => {
             const selected = game.defaults[scope] === v.id;
@@ -94,7 +138,8 @@ function Availability({ item, version, save }: { item: Item; version?: Version; 
   </>;
 }
 
-function Resource({ item, game, games, save }: { item: Item; game?: Entry; games: Entry[]; save: Save }) {
+function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; catalog: Catalog; save: Save }) {
+  const games = catalog.games;
   const { metadata: m, versions } = item;
   const chosen = defaultVersion(item, game);
   const current = chosen ?? versions.at(-1);
@@ -110,6 +155,7 @@ function Resource({ item, game, games, save }: { item: Item; game?: Entry; games
         ? release(current) + " · " + (current.data.features.length + current.data.entries.length) + " 项功能"
         : "暂无版本"}</small>
     </div>
+    <Pending conflicts={item.conflicts ?? []} catalog={catalog} save={save} />
     <Availability key={current?.id} item={item} version={current} save={save} />
     {m.notes && <p>{m.notes}</p>}
     {text && !editingText && <details>
@@ -138,6 +184,12 @@ function Resource({ item, game, games, save }: { item: Item; game?: Entry; games
         {game && <button className="action" onClick={() => save({ kind: "associate", game: null, resource: item.id })}>解除关联</button>}
       </div>
       {game && <small>更换或解除关联会清除此资源在原游戏中的默认选择。</small>}
+      <div className="cheat-row">
+        <button className="action" onClick={() => {
+          if (confirm("删除「" + m.name + "」？所有设备同步后都会删除。若另一台设备同时修改了它，会保留修改并请你再选一次。"))
+            void save({ kind: "delete", resource: item.id });
+        }}>删除资源</button>
+      </div>
       </>}
     </details>
   </article>;
@@ -222,7 +274,8 @@ function Page({ catalog, initial, close, refresh }: {
             <h3>{group.game ? label(group.game) : "未关联"} · {group.items.length ? group.items.length + " 份资源" : "未收录"}</h3>
             {!game && group.game && <button className="action" onClick={() => select(group.game?.id)}>管理</button>}
           </div>
-          {group.items.map(item => <Resource key={item.id} item={item} game={group.game} games={catalog.games} save={save} />)}
+          {group.game && <Pending conflicts={group.game.conflicts ?? []} catalog={catalog} save={save} />}
+          {group.items.map(item => <Resource key={item.id} item={item} game={group.game} catalog={catalog} save={save} />)}
         </section>)}
       </div>
     </fieldset>

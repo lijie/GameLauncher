@@ -704,7 +704,7 @@ impl Library {
             let data = serde_json::to_string(version.as_ref())?;
             let existing: Option<String> = tx.query_row(
                 "SELECT r.id FROM cheat_resources r LEFT JOIN cheat_versions v ON r.id=v.resource_id
-                 WHERE r.entry_id IS ?1 AND (v.data=?3 OR (v.id IS NULL AND ?4 AND r.metadata=?2))",
+                 WHERE r.entry_id IS ?1 AND r.deleted=0 AND (v.data=?3 OR (v.id IS NULL AND ?4 AND r.metadata=?2))",
                 params![entry,metadata,data,source_only], |r| r.get(0)).optional()?;
             if let Some(id) = existing {
                 return Ok(id);

@@ -66,3 +66,24 @@ test("a version whose originals are still syncing or damaged is listed as awaiti
   resource.availability.v = "complete";
   assert.deepEqual([count("待下载"), count("待验证")], [0, 1]);
 });
+
+test("pending choices name the field and each candidate in words, and count as needing attention", async () => {
+  const { describeConflict } = await import("../ui/cheat-library.ts");
+  const version = { id: "v1", data: { release: "1.2", entries: [], files: [], features: [] } };
+  const resource = { ...item("A", "甲", "Rose"), versions: [version], conflicts: [] };
+  const context = { games, resources: [resource] };
+  assert.deepEqual(describeConflict({ record: "resource/A", path: "/deleted", candidates: [false, true] }, context),
+    { field: "删除", options: ["保留（含另一台设备的修改）", "删除"] });
+  assert.deepEqual(describeConflict({ record: "note/v1", path: "/features/1/hotkey", candidates: ["F2", "Ctrl+F2"] }, context),
+    { field: "1.2 · 功能 2 快捷键", options: ["F2", "Ctrl+F2"] });
+  assert.deepEqual(describeConflict({ record: "default/甲", path: "/version_id", candidates: [null, "v1"] }, context),
+    { field: "共享默认", options: ["不设默认", "A · 1.2"] });
+  assert.deepEqual(describeConflict({ record: "resource/A", path: "/entry_id", candidates: ["乙", null] }, context),
+    { field: "关联游戏", options: ["乙 #1", "未关联"] });
+  assert.deepEqual(describeConflict({ record: "resource/A", path: "/metadata/source_url", candidates: ["", "x"] }, context),
+    { field: "来源链接", options: ["（空）", "x"] });
+
+  const pending = { ...resource, id: "P", conflicts: [{ record: "resource/P", path: "/deleted", candidates: [false, true] }] };
+  const ids = libraryView({ games, resources: [resource, pending] }, "待整理").groups.flatMap(g => g.items.map(i => i.id));
+  assert.deepEqual(ids, ["P"]);
+});
