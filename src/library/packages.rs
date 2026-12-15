@@ -64,6 +64,8 @@ struct Manifest {
     author_url: String,
     #[serde(default)]
     source_url: String,
+    #[serde(default, skip_serializing_if = "SourceStatus::is_unknown")]
+    source_status: SourceStatus,
     #[serde(default)]
     notes: String,
     #[serde(default)]
@@ -85,6 +87,29 @@ struct Manifest {
 }
 
 const MANIFEST_LIMIT: usize = 4 * 1024 * 1024;
+
+/// The manifest names a schema version this build does not read. Nothing was imported.
+#[derive(Debug)]
+pub struct UnsupportedSchema(pub serde_json::Value);
+
+impl std::fmt::Display for UnsupportedSchema {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "不支持的清单版本 {}，仅支持 1", self.0)
+    }
+}
+
+impl std::error::Error for UnsupportedSchema {}
+
+/// Checks the version before the fields, so a newer manifest is reported as such.
+fn parse_manifest(raw: &[u8]) -> Result<Manifest> {
+    ensure!(raw.len() <= MANIFEST_LIMIT, "清单超限");
+    let value: serde_json::Value = serde_json::from_slice(raw)?;
+    // A missing version is an invalid manifest, reported by the field check below.
+    if let Some(version) = value.get("schemaVersion").filter(|v| **v != 1) {
+        return Err(UnsupportedSchema(version.clone()).into());
+    }
+    Ok(serde_json::from_value(value)?)
+}
 
 fn entry_kind(path: &str) -> Option<Kind> {
     match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
@@ -223,8 +248,7 @@ pub fn validate_package(path: &Path, entry: Option<&str>) -> Result<Package> {
             .map(String::from_utf8)
             .transpose()?;
         if let Some(raw) = contents.remove("manifest.json") {
-            ensure!(raw.len() <= MANIFEST_LIMIT, "清单超限");
-            let m: Manifest = serde_json::from_slice(&raw)?;
+            let m = parse_manifest(&raw)?;
             ensure!(m.files.len() == contents.len(), "压缩包与清单不符");
             return build(m, readme, contents);
         }
@@ -244,7 +268,7 @@ pub fn validate_package(path: &Path, entry: Option<&str>) -> Result<Package> {
         name.eq_ignore_ascii_case("manifest.json")
     };
     let m = if explicit {
-        serde_json::from_slice::<Manifest>(&read_disk(&manifest, &mut (MANIFEST_LIMIT as u64))?)?
+        parse_manifest(&read_disk(&manifest, &mut (MANIFEST_LIMIT as u64))?)?
     } else if directory {
         infer(name, input::list(root)?, entry)?
     } else {
@@ -429,6 +453,7 @@ fn manifest(metadata: Metadata, data: VersionData) -> Manifest {
         author: metadata.author,
         author_url: metadata.author_url,
         source_url: metadata.source_url,
+        source_status: metadata.source_status,
         notes: metadata.notes,
         tags: metadata.tags,
         game: GameHint {
@@ -504,6 +529,7 @@ fn build(
             author: m.author,
             author_url: m.author_url,
             source_url: m.source_url,
+            source_status: m.source_status,
             notes: m.notes,
             tags: m.tags,
         },
@@ -527,7 +553,11 @@ fn build(
     };
     // Appending must not replace the resource's author or rename earlier releases.
     if package.metadata.kind != Kind::Link || package.data != VersionData::default() {
-        package.data.imported_metadata = Some(package.metadata.clone());
+        // The snapshot describes the release; whether its link still works changes later.
+        package.data.imported_metadata = Some(Metadata {
+            source_status: SourceStatus::Unknown,
+            ..package.metadata.clone()
+        });
     }
     Ok(package)
 }
@@ -550,6 +580,30 @@ impl Metadata {
             }
         }
     }
+}
+
+/// The result of importing one package.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Imported {
+    pub resource_id: String,
+    /// The version holding the package's content. None for a source link alone.
+    pub version_id: Option<String>,
+    pub created_resource: bool,
+    /// A version was appended. Defaults are unchanged, so on an existing resource it is a
+    /// candidate.
+    pub added_version: bool,
+}
+
+/// The result of refreshing a resource from a manifest.
+#[derive(Debug, Default, PartialEq)]
+pub struct Updated {
+    pub version_id: Option<String>,
+    pub added_version: bool,
+    /// What changed: `metadata`, `notes` or `version`.
+    pub changes: Vec<&'static str>,
+    /// Version fields the manifest gave differently for unchanged content. A collected
+    /// version is never rewritten, so these were left as they are.
+    pub ignored: Vec<&'static str>,
 }
 
 /// An existing resource the player should see before importing again.
@@ -660,20 +714,43 @@ impl Library {
     }
 
     pub fn import_package(&mut self, package: &Package) -> Result<String> {
+        Ok(self.import_cheat(package)?.resource_id)
+    }
+
+    /// Imports a package, reporting whether a resource or version was added. Importing the
+    /// same package again changes nothing.
+    pub fn import_cheat(&mut self, package: &Package) -> Result<Imported> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let entry = Self::cheat_entry(&tx, package.game_id)?;
+        let imported = Self::import_in(&tx, package)?;
+        tx.commit()?;
+        Ok(imported)
+    }
+
+    /// What `import_package` would do. The work is rolled back, so the library is unchanged.
+    pub fn check_import(&mut self, package: &Package) -> Result<Imported> {
+        let tx = self.0.transaction()?;
+        Self::import_in(&tx, package)
+        // Dropping the transaction rolls it back.
+    }
+
+    fn import_in(tx: &rusqlite::Transaction<'_>, package: &Package) -> Result<Imported> {
+        let entry = Self::cheat_entry(tx, package.game_id)?;
         let metadata = serde_json::to_string(&package.metadata)?;
         let mut version = std::borrow::Cow::Borrowed(&package.data);
         let source_only =
             package.metadata.kind == Kind::Link && package.data == VersionData::default();
+        let mut created = false;
         let id = if let Some(id) = &package.resource_id {
-            let (current, raw): (Option<String>, String) = tx.query_row(
-                "SELECT entry_id,metadata FROM cheat_resources WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let (current, raw): (Option<String>, String) = tx
+                .query_row(
+                    "SELECT entry_id,metadata FROM cheat_resources WHERE id=?1 AND deleted=0",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .context("找不到资源")?;
             ensure!(entry.is_none() || entry == current, "资源与游戏不匹配");
             let old: Metadata = serde_json::from_str(&raw)?;
             ensure!(
@@ -693,6 +770,9 @@ impl Library {
                 merged.kind = package.metadata.kind;
                 merged.original_name = package.metadata.original_name.clone();
                 merged.fill_missing(&package.metadata);
+                if merged.source_status.is_unknown() {
+                    merged.source_status = package.metadata.source_status;
+                }
                 tx.execute(
                     "UPDATE cheat_resources SET metadata=?2 WHERE id=?1",
                     params![id, serde_json::to_string(&merged)?],
@@ -702,30 +782,220 @@ impl Library {
         } else {
             // Version snapshots include the original metadata, even for explicit appends.
             let data = serde_json::to_string(version.as_ref())?;
-            let existing: Option<String> = tx.query_row(
-                "SELECT r.id FROM cheat_resources r LEFT JOIN cheat_versions v ON r.id=v.resource_id
-                 WHERE r.entry_id IS ?1 AND r.deleted=0 AND (v.data=?3 OR (v.id IS NULL AND ?4 AND r.metadata=?2))",
-                params![entry,metadata,data,source_only], |r| r.get(0)).optional()?;
-            if let Some(id) = existing {
-                return Ok(id);
+            let existing: Option<(String, Option<String>)> = tx.query_row(
+                "SELECT r.id, v.id FROM cheat_resources r LEFT JOIN cheat_versions v ON r.id=v.resource_id
+                 WHERE r.entry_id IS ?1 AND r.deleted=0 AND (v.data=?3 OR (v.id IS NULL AND ?4
+                    AND json_remove(r.metadata,'$.source_status')=json_remove(?2,'$.source_status')))
+                 ORDER BY v.sequence, v.id LIMIT 1",
+                params![entry,metadata,data,source_only], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            if let Some((resource_id, version_id)) = existing {
+                return Ok(Imported {
+                    resource_id,
+                    version_id,
+                    created_resource: false,
+                    added_version: false,
+                });
             }
+            created = true;
             tx.query_row(
                 "INSERT INTO cheat_resources(entry_id,metadata) VALUES(?1,?2) RETURNING id",
                 params![entry, metadata],
                 |r| r.get(0),
             )?
         };
-        store_objects(&tx, &version.files, &package.objects)?;
+        let mut imported = Imported {
+            resource_id: id,
+            version_id: None,
+            created_resource: created,
+            added_version: false,
+        };
+        if source_only {
+            return Ok(imported);
+        }
+        store_objects(tx, &version.files, &package.objects)?;
         let data = serde_json::to_string(version.as_ref())?;
-        if !source_only
-            && !tx
-                .prepare("SELECT 1 FROM cheat_versions WHERE resource_id=?1 AND data=?2")?
-                .exists(params![id, data])?
-        {
-            Self::insert_version(&tx, &id, package.metadata.kind, &version)?;
+        imported.version_id = tx
+            .query_row(
+                "SELECT id FROM cheat_versions WHERE resource_id=?1 AND data=?2
+                 ORDER BY sequence, id LIMIT 1",
+                params![imported.resource_id, data],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if imported.version_id.is_none() {
+            imported.version_id = Some(Self::insert_version(
+                tx,
+                &imported.resource_id,
+                package.metadata.kind,
+                &version,
+            )?);
+            imported.added_version = true;
+        }
+        Ok(imported)
+    }
+
+    /// Refreshes a resource from an Agent manifest. Author, links, source status and tags are
+    /// taken when given. The same content updates the version notes; new content is appended
+    /// as a candidate version. Originals, defaults and local trust are never changed.
+    pub fn update_cheat(&mut self, resource: &str, package: &Package) -> Result<Updated> {
+        ensure!(
+            package.resource_id.as_deref().is_none_or(|id| id == resource),
+            "清单中的资源与目标不符"
+        );
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (entry, raw): (Option<String>, String) = tx
+            .query_row(
+                "SELECT entry_id, metadata FROM cheat_resources WHERE id=?1 AND deleted=0",
+                [resource],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .context("找不到资源")?;
+        ensure!(
+            package.game_id.is_none() || Self::cheat_entry(&tx, package.game_id)? == entry,
+            "资源与游戏不匹配"
+        );
+        let old: Metadata = serde_json::from_str(&raw)?;
+        let new = &package.metadata;
+        let source_only = new.kind == Kind::Link && package.data == VersionData::default();
+        ensure!(
+            source_only || new.kind == old.kind || old.kind == Kind::Link,
+            "资源类型不符"
+        );
+        let mut updated = Updated::default();
+        let mut metadata = old.clone();
+        for (field, value) in [
+            (&mut metadata.author, &new.author),
+            (&mut metadata.author_url, &new.author_url),
+            (&mut metadata.source_url, &new.source_url),
+        ] {
+            if !value.is_empty() {
+                field.clone_from(value);
+            }
+        }
+        if !new.source_status.is_unknown() {
+            metadata.source_status = new.source_status;
+        }
+        for tag in &new.tags {
+            if !metadata.tags.contains(tag) {
+                metadata.tags.push(tag.clone());
+            }
+        }
+        if metadata != old {
+            tx.execute(
+                "UPDATE cheat_resources SET metadata=?2 WHERE id=?1",
+                params![resource, serde_json::to_string(&metadata)?],
+            )?;
+            updated.changes.push("metadata");
+        }
+        if source_only {
+            tx.commit()?;
+            return Ok(updated);
+        }
+        let d = &package.data;
+        let same = Self::versions_in(&tx, resource)?.into_iter().find(|(_, raw, _)| {
+            raw.files == d.files && raw.entry_path == d.entry_path && raw.text_entries == d.text_entries
+        });
+        match same {
+            // Same content: only the notes can change, and only for the features it already has.
+            // A value replaces the current note only where it differs from what was collected,
+            // so resending the original manifest keeps the player's edits.
+            Some((id, raw, v)) => {
+                ensure!(
+                    d.features.is_empty() || d.features.len() == raw.features.len(),
+                    "内容相同但功能数量不同，请保持与已收藏版本一致的功能列表"
+                );
+                for (name, theirs, ours) in [
+                    ("release", &d.release, &raw.release),
+                    ("gameVersion", &d.game_version, &raw.game_version),
+                    ("channel", &d.channel, &raw.channel),
+                    ("evidence", &d.evidence, &raw.evidence),
+                ] {
+                    if !theirs.is_empty() && theirs != ours {
+                        updated.ignored.push(name);
+                    }
+                }
+                if d.readme.is_some() && d.readme != raw.readme {
+                    updated.ignored.push("readme");
+                }
+                let changed = |theirs: &String, collected: &String, current: &String| {
+                    if theirs.is_empty() || theirs == collected {
+                        current.clone()
+                    } else {
+                        theirs.clone()
+                    }
+                };
+                let instructions = changed(&d.instructions, &raw.instructions, &v.instructions);
+                let mut features = v.features.clone();
+                for ((feature, collected), theirs) in
+                    features.iter_mut().zip(&raw.features).zip(&d.features)
+                {
+                    for (field, original, new) in [
+                        (&mut feature.original, &collected.original, &theirs.original),
+                        (&mut feature.zh, &collected.zh, &theirs.zh),
+                        (&mut feature.hotkey, &collected.hotkey, &theirs.hotkey),
+                        (&mut feature.note, &collected.note, &theirs.note),
+                        (&mut feature.source, &collected.source, &theirs.source),
+                    ] {
+                        *field = changed(new, original, field);
+                    }
+                }
+                if instructions != v.instructions || features != v.features {
+                    tx.execute(
+                        "INSERT INTO cheat_notes VALUES (?1, ?2, ?3)
+                         ON CONFLICT(version_id) DO UPDATE SET
+                             instructions = excluded.instructions, features = excluded.features",
+                        params![id, instructions, serde_json::to_string(&features)?],
+                    )?;
+                    updated.changes.push("notes");
+                }
+                updated.version_id = Some(id);
+            }
+            _ => {
+                let mut append = Package {
+                    metadata: package.metadata.clone(),
+                    data: package.data.clone(),
+                    objects: package.objects.clone(),
+                    game_id: None,
+                    resource_id: Some(resource.into()),
+                };
+                append.metadata.source_status = metadata.source_status;
+                let imported = Self::import_in(&tx, &append)?;
+                if imported.added_version {
+                    updated.changes.push("version");
+                    updated.added_version = true;
+                }
+                updated.version_id = imported.version_id;
+            }
         }
         tx.commit()?;
-        Ok(id)
+        Ok(updated)
+    }
+
+    /// Every version of a resource in history order: as collected, and with edited notes applied.
+    fn versions_in(
+        tx: &rusqlite::Transaction<'_>,
+        resource: &str,
+    ) -> Result<Vec<(String, VersionData, VersionData)>> {
+        let mut query = tx.prepare(
+            "SELECT v.id, v.data, n.instructions, n.features FROM cheat_versions v
+             LEFT JOIN cheat_notes n ON n.version_id = v.id
+             WHERE v.resource_id = ?1 ORDER BY v.sequence, v.id",
+        )?;
+        let mut rows = query.query([resource])?;
+        let mut versions = Vec::new();
+        while let Some(row) = rows.next()? {
+            let raw: VersionData = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+            let mut data = raw.clone();
+            if let Some(instructions) = row.get::<_, Option<String>>(2)? {
+                data.instructions = instructions;
+                data.features = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
+            }
+            versions.push((row.get(0)?, raw, data));
+        }
+        Ok(versions)
     }
 
     fn read_original(&self, file: &FileRef) -> Result<Vec<u8>> {

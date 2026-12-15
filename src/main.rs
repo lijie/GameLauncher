@@ -6,7 +6,9 @@ use game_launcher::{
     ToolRequest, launch_with_tool, list_save_versions, open_tool_while_running,
     restore_and_launch, save_status, snapshot_game, sync_drive, track, track_tool,
 };
+use game_launcher::agent;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(about = "Windows 游戏启动器原型")]
@@ -146,10 +148,97 @@ enum Action {
     Sessions { id: i64 },
     /// Show first played, last played, and total time for completed and interrupted sessions.
     Stats { id: i64 },
+    /// Read and refresh cheat resources for an external Agent. It can never trust, run,
+    /// delete or choose a default.
+    Cheats {
+        #[command(subcommand)]
+        command: CheatsAction,
+        /// Print one JSON object: {"schemaVersion":1,"items":[],"errors":[]}.
+        #[arg(long, global = true)]
+        json: bool,
+    },
     #[command(hide = true)]
     Track { id: i64, receipt: PathBuf },
     #[command(hide = true)]
     TrackTool { id: i64, receipt: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum CheatsAction {
+    /// Resources with their game, versions, availability and compatibility.
+    List,
+    /// One resource in full.
+    Info { id: String },
+    /// Games with no resource, and resources lacking files or fields.
+    Missing,
+    /// Resources whose source failed, or with candidates newer than the default.
+    Outdated,
+    /// Report what importing would do, without writing anything.
+    Validate {
+        /// manifest.json, a package directory holding one, or a ZIP. Repeat for more.
+        #[arg(long, required = true)]
+        manifest: Vec<PathBuf>,
+    },
+    /// Import each package. Importing the same package again changes nothing.
+    Import {
+        /// manifest.json, a package directory holding one, or a ZIP. Repeat for more.
+        #[arg(long, required = true)]
+        manifest: Vec<PathBuf>,
+    },
+    /// Refresh notes and source status, or append a candidate version. Defaults stay.
+    Update {
+        id: String,
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+    /// Write a portable package of the default version, or of `--version`.
+    Export {
+        id: String,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        version: Option<String>,
+    },
+}
+
+fn cheats(directory: &std::path::Path, command: CheatsAction) -> Result<agent::Report> {
+    let mut library = Library::open(directory)?;
+    match command {
+        CheatsAction::List => agent::list(&library),
+        CheatsAction::Info { id } => agent::info(&library, &id),
+        CheatsAction::Missing => agent::missing(&library),
+        CheatsAction::Outdated => agent::outdated(&library),
+        CheatsAction::Validate { manifest } => agent::import(&mut library, &manifest, false),
+        CheatsAction::Import { manifest } => agent::import(&mut library, &manifest, true),
+        CheatsAction::Update { id, manifest } => agent::update(&mut library, &id, &manifest),
+        CheatsAction::Export {
+            id,
+            output,
+            version,
+        } => agent::export(&library, &id, version.as_deref(), &output),
+    }
+}
+
+/// Items go to stdout; errors are repeated on stderr. Any error makes the exit code nonzero.
+fn report_cheats(report: &agent::Report, json: bool) -> Result<ExitCode> {
+    if json {
+        println!("{}", serde_json::to_string(report)?);
+    } else {
+        for item in &report.items {
+            println!("{}", agent::line(item));
+        }
+    }
+    for error in &report.errors {
+        match error.item.as_str() {
+            Some(item) => eprintln!("{} · {} · {}", error.code, item, error.message),
+            None => eprintln!("{} · {}", error.code, error.message),
+        }
+    }
+    Ok(if report.failed() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 #[derive(Subcommand)]
@@ -214,7 +303,7 @@ fn save_source(backup: bool, local: bool) -> SaveSource {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let directory = data_dir()?;
     let _usage = game_launcher::update::usage(&directory)?;
     let command = Cli::parse().command;
@@ -492,8 +581,13 @@ fn main() -> Result<()> {
                 anyhow::bail!("{}", status.message.as_deref().unwrap_or("工具未能打开"));
             }
         }
+        Action::Cheats { command, json } => {
+            let report =
+                cheats(&directory, command).unwrap_or_else(|e| agent::Report::failure(&e));
+            return report_cheats(&report, json);
+        }
         Action::Track { id, receipt } => track(&std::env::current_dir()?, id, &receipt)?,
         Action::TrackTool { id, receipt } => track_tool(&std::env::current_dir()?, id, &receipt)?,
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }

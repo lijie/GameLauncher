@@ -131,7 +131,7 @@ export function syncLabel(item: Item, version: Version) {
 const fields: Record<string, string> = {
   "/deleted": "删除", "/entry_id": "关联游戏", "/timing": "启动顺序", "/version_id": "共享默认",
   "/instructions": "说明", "/metadata/name": "名称", "/metadata/kind": "类型", "/metadata/author": "作者",
-  "/metadata/author_url": "作者主页", "/metadata/source_url": "来源链接", "/metadata/original_name": "原始名称",
+  "/metadata/author_url": "作者主页", "/metadata/source_url": "来源链接", "/metadata/source_status": "来源有效性", "/metadata/original_name": "原始名称",
   "/metadata/notes": "个人备注", "/metadata/tags": "标签",
 };
 const featureFields: Record<string, string> = { original: "原文", zh: "中文", hotkey: "快捷键", note: "备注", source: "来源" };

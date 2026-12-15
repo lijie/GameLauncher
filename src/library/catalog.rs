@@ -50,6 +50,26 @@ pub enum Kind {
     Link,
 }
 
+/// Whether the source link still leads to the resource, as last reported by the player or an
+/// Agent. Says nothing about compatibility.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceStatus {
+    #[default]
+    Unknown,
+    Reachable,
+    LoginRequired,
+    /// Temporarily unreachable.
+    Unreachable,
+    Dead,
+}
+
+impl SourceStatus {
+    pub fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
     pub name: String,
@@ -57,6 +77,9 @@ pub struct Metadata {
     pub author: String,
     pub author_url: String,
     pub source_url: String,
+    /// Omitted while unknown, so records written before it existed keep their bytes.
+    #[serde(default, skip_serializing_if = "SourceStatus::is_unknown")]
+    pub source_status: SourceStatus,
     pub original_name: String,
     pub notes: String,
     pub tags: Vec<String>,
