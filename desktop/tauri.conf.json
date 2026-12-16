@@ -1,6 +1,6 @@
 {
   "productName": "游戏启动器",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "com.game-launcher.prototype",
   "build": {
     "frontendDist": "../ui/dist"
