@@ -153,6 +153,11 @@ fn idle() -> View {
 /// Fills one game's prompt, prepares its run directory and shows the command line that would run,
 /// without starting anything. A run already in progress is left alone and returned as it is.
 pub fn prepare(data_dir: &Path, game: i64) -> View {
+    prepare_within(data_dir, game, timeout())
+}
+
+/// [`prepare`] with a run that is ended after `limit` rather than the default timeout.
+pub fn prepare_within(data_dir: &Path, game: i64, limit: Duration) -> View {
     let mut slot = held();
     if let Some(held @ Held::Running { .. }) = slot.as_ref() {
         return held.view().clone();
@@ -185,7 +190,7 @@ pub fn prepare(data_dir: &Path, game: i64) -> View {
         game,
         command: &template.command,
         prompt: &filled,
-        timeout: timeout(),
+        timeout: limit,
         env: Vec::new(),
         headless: true,
         cancel: cancel.clone(),
@@ -207,10 +212,13 @@ pub fn prepare(data_dir: &Path, game: i64) -> View {
     view.prompt_path = Some(invocation.prompt_path.clone());
     view.log_path = Some(prepared.log_path());
     view.run_dir = Some(prepared.dir().to_owned());
-    view.hint = format!(
-        "点「运行」即确认，最多等待 {} 分钟，期间可以取消。",
-        timeout().as_secs() / 60
-    );
+    view.timeout_ms = limit.as_millis() as u64;
+    let wait = if limit < Duration::from_secs(60) {
+        format!("{} 秒", limit.as_secs().max(1))
+    } else {
+        format!("{} 分钟", limit.as_secs().div_ceil(60))
+    };
+    view.hint = format!("点「运行」即确认，最多等待 {wait}，期间可以取消。");
     if template.example {
         view.notice = Some("命令模板是随附的示例，未经验证；可在设置里填写你的 Agent。".into());
     }
@@ -436,6 +444,10 @@ fn hint(status: &str, errors: &[super::Problem]) -> String {
         "succeeded" => {
             "校验通过。可以带入导入预览，导入仍要你在面板里确认；复制提示词路径同样可用。".into()
         }
+        "rejected" => {
+            "资源包没有通过校验，不能导入。看校验结果里逐项的问题和日志末尾，修好后重新运行；复制提示词路径同样可用。"
+                .into()
+        }
         "cancelled" => "已取消，进程树已结束。可以重新运行，或复制提示词在终端里跑。".into(),
         "timeout" => {
             "运行超时，进程树已结束。日志末尾是它做到哪里；可以复制提示词在终端里跑完，或检查 Agent 是否卡在提问。"
@@ -548,6 +560,7 @@ mod tests {
     fn every_ending_gets_a_sentence_and_an_agent_that_never_started_says_so_first() {
         for status in [
             "succeeded",
+            "rejected",
             "failed",
             "cancelled",
             "timeout",
