@@ -801,6 +801,76 @@ pub(super) async fn import_cheat_export(
     .map_err(|e| e.to_string())?
 }
 
+/// The command template this device would run. Never saved by reading it.
+#[tauri::command]
+pub(super) fn agent_settings(state: State<'_, Desktop>) -> game_launcher::agent_run::CommandTemplate {
+    game_launcher::agent_run::load_template(&state.directory)
+}
+
+/// Stores the player's command template in `agent.json`. Only the player writes it.
+#[tauri::command]
+pub(super) fn save_agent_settings(
+    state: State<'_, Desktop>,
+    command: String,
+) -> Result<game_launcher::agent_run::CommandTemplate, String> {
+    game_launcher::agent_run::save_command(&state.directory, &command)
+        .map_err(|e| format!("{e:#}"))?;
+    Ok(game_launcher::agent_run::load_template(&state.directory))
+}
+
+/// Agent CLIs found on this device, offered as suggestions. Never chosen or run here.
+#[tauri::command]
+pub(super) async fn detect_agents() -> Result<Vec<game_launcher::agent_run::Suggestion>, String> {
+    tauri::async_runtime::spawn_blocking(game_launcher::agent_run::detect)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Fills the prompt and shows the command line for one game, without starting anything.
+#[tauri::command]
+pub(super) fn agent_prepare(
+    state: State<'_, Desktop>,
+    game: i64,
+) -> Result<agent::session::View, String> {
+    Ok(agent::session::prepare(&state.directory, game))
+}
+
+/// What the run is doing now, including the log tail while it runs and the summary after.
+#[tauri::command]
+pub(super) fn agent_view() -> agent::session::View {
+    agent::session::view()
+}
+
+/// Starts the prepared run in the background. The page polls `agent_view` for the end.
+#[tauri::command]
+pub(super) fn agent_start() -> agent::session::View {
+    agent::session::start()
+}
+
+/// Ends the run's whole process tree, or gives up a preparation.
+#[tauri::command]
+pub(super) fn agent_cancel() -> agent::session::View {
+    agent::session::cancel();
+    agent::session::view()
+}
+
+/// Forgets a finished run and removes its directory.
+#[tauri::command]
+pub(super) fn agent_discard() -> agent::session::View {
+    agent::session::discard();
+    agent::session::view()
+}
+
+/// Opens a run's directory in Explorer. The page passes the directory it was shown, so nothing is
+/// opened that the player was not already told about.
+#[tauri::command]
+pub(super) fn agent_open(directory: Option<PathBuf>) -> Result<(), String> {
+    match directory {
+        Some(directory) => super::logs::reveal(&directory),
+        None => Err("还没有运行目录".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

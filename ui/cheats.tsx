@@ -5,6 +5,8 @@ import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
 import { Prompts } from "./cheat-prompts-ui";
+import { AgentSettings, RunPanel, useRun } from "./agent-run-ui";
+import { busyGame, type RunView } from "./agent-run";
 
 const release = (version: Version) => version.data.release || "未标版本 " + version.id.slice(0, 8);
 
@@ -370,7 +372,13 @@ function Page({ catalog, initial, close, refresh }: {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<"import" | "text" | "prompts" | "authors" | "trash" | null>(null);
+  const [panel, setPanel] = useState<"import" | "text" | "prompts" | "authors" | "trash" | "run" | null>(null);
+  // The package a finished run brought into the import preview, if any.
+  const [seeded, setSeeded] = useState<string[] | null>(null);
+  // The game whose import entry is greyed out while its Agent runs; the rest stays usable.
+  const run = useRun();
+  // Only while the Agent runs does that game's import entry stop responding.
+  const grey = run.view ? busyGame(run.view) : null;
   const game = catalog.games.find(g => g.id === focus);
   const { counts, groups } = libraryView(catalog, filter, query);
   const visible = game ? groups.filter(g => g.game === game) : groups;
@@ -453,6 +461,7 @@ function Page({ catalog, initial, close, refresh }: {
         · {counts.resources} 份资源 · {orphans.length} 份未关联</strong>
       <p>含归档游戏和仅链接收藏。待整理指未关联或缺少作者、来源。</p>
       <CeSettings />
+      <AgentSettings />
     </>}
     <div className="cheat-row">
       <input type="search" aria-label="搜索金手指" placeholder="搜索游戏、作者、功能、秘籍…" value={query} onChange={e => setQuery(e.target.value)} />
@@ -463,15 +472,26 @@ function Page({ catalog, initial, close, refresh }: {
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <div className="cheat-row">
-      <button className="action" aria-pressed={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>导入</button>
+      {/* Only the running game's import entry is greyed out; the rest of the page stays usable. */}
+      <button className="action" disabled={grey !== null && grey === game?.id}
+        title={grey !== null && grey === game?.id ? "这款游戏的 Agent 正在运行，结束后即可导入" : undefined}
+        aria-pressed={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>导入</button>
       <button className="action" disabled={busy} onClick={() => void importMigration()}>导入迁移包</button>
       <button className="action" aria-pressed={panel === "text"} onClick={() => setPanel(panel === "text" ? null : "text")}>
         新建文本秘籍</button>
       <button className="action" aria-pressed={panel === "prompts"} onClick={() => setPanel(panel === "prompts" ? null : "prompts")}>
         批量提示词</button>
+      {game && <button className="action" aria-pressed={panel === "run"} onClick={() => setPanel(panel === "run" ? null : "run")}>
+        代跑</button>}
     </div>
-    {panel === "import" && <Importer key={focus ?? "all"} catalog={catalog} game={game} refresh={refresh} close={() => setPanel(null)} />}
-    {panel === "prompts" && <Prompts key={focus ?? "all"} catalog={catalog} game={game} close={() => setPanel(null)} />}
+    {panel === "import" && <Importer key={(focus ?? "all") + (seeded ? ":run" : "")} catalog={catalog} game={game}
+      refresh={refresh} initial={seeded ?? undefined}
+      close={() => { setSeeded(null); setPanel(null); }} />}
+    {panel === "prompts" && <Prompts key={focus ?? "all"} catalog={catalog} game={game} close={() => setPanel(null)}
+      onRun={game ? () => setPanel("run") : undefined} />}
+    {panel === "run" && <RunPanel key={focus ?? "all"} game={game} view={run.view} read={run.read}
+      close={() => setPanel(null)}
+      onImport={manifest => { setSeeded([manifest]); setPanel("import"); }} />}
     {panel === "authors" && <fieldset disabled={busy}><Authors catalog={catalog} save={save} /></fieldset>}
     {panel === "trash" && <fieldset disabled={busy}><Trash key={catalog.trash_days} catalog={catalog} save={save} /></fieldset>}
     {panel === "text" && <TextCheatForm key={focus ?? "all"} title={"新建文本秘籍" + (game ? " · " + label(game) : "（未关联）")}

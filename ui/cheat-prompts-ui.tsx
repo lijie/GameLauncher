@@ -26,7 +26,9 @@ async function copy(text: string, done: (message: string) => void) {
  * The form starts from what the library filled, and only the fields the player actually edits are
  * sent back, so clearing one is respected instead of being refilled from the library.
  */
-export function Prompts({ game, close }: { catalog: Catalog; game?: Entry; close: () => void }) {
+export function Prompts({ game, close, onRun }: {
+  catalog: Catalog; game?: Entry; close: () => void; onRun?: () => void;
+}) {
   const [fields, setFields] = useState<Fields>(blankFields);
   const [edited, setEdited] = useState<Fields>(blankFields);
   const [items, setItems] = useState<PromptItem[]>([]);
@@ -78,6 +80,10 @@ export function Prompts({ game, close }: { catalog: Catalog; game?: Entry; close
       <button className="action" onClick={close}>关闭</button>
     </div>
     <p>选择模板并补充字段，然后复制交给外部 Agent。启动器不内置模型，也不会上传这些内容。</p>
+    {game && onRun && <div className="cheat-row">
+      <button className="action" onClick={onRun}>运行…</button>
+      <small>启动器用设置里的命令模板代为运行这一款游戏的 {templates[0]}，运行前会显示将执行的完整命令行。</small>
+    </div>}
     <div className="cheat-row">
       {templates.map(template => <button key={template} className="action" aria-pressed={chosen.includes(template)}
         onClick={() => toggle(template)}>

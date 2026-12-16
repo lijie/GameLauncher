@@ -1,11 +1,12 @@
 //! A harmless stand-in for an Agent CLI, used only by tests.
 //!
 //! `--manifest <file>` names a package to leave in the run directory: its text is copied to
-//! `manifest.json`, as an Agent finishing its task would. `--mode <mode>` or `FAKE_AGENT_MODE`
-//! picks the behaviour:
+//! `manifest.json`, as an Agent finishing its task would. `--exit <code>` sets the return code for
+//! this one copy, which keeps a test's process environment untouched. `--mode <mode>` or
+//! `FAKE_AGENT_MODE` picks the behaviour:
 //!
 //! - `echo` (default): copies `--manifest`, prints its arguments and stdin to stdout, a line to
-//!   stderr, then exits with `FAKE_AGENT_EXIT` (default 0).
+//!   stderr, then exits with `--exit`, else `FAKE_AGENT_EXIT` (default 0).
 //! - `two-manifests`: copies `--manifest` to `a/manifest.json` and `b/manifest.json`, as an Agent
 //!   that could not decide where its package goes.
 //! - `sleep`: waits ten minutes, long past any test timeout.
@@ -55,7 +56,9 @@ fn main() {
             }
             writeln!(out, "stdin: {stdin}").unwrap();
             eprintln!("stderr: fake agent");
-            let code = env::var("FAKE_AGENT_EXIT").map_or(0, |code| code.parse().unwrap());
+            let code = flag("--exit")
+                .or_else(|| env::var("FAKE_AGENT_EXIT").ok())
+                .map_or(0, |code| code.parse().unwrap());
             process::exit(code);
         }
     }

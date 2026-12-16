@@ -105,7 +105,7 @@ pub(super) fn ui_log(level: String, message: String) {
     log::log!(target: "ui", level, "{message}");
 }
 
-fn reveal(folder: &Path) -> Result<(), String> {
+pub(super) fn reveal(folder: &Path) -> Result<(), String> {
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     std::process::Command::new("explorer.exe")
         .arg(folder)

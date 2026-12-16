@@ -238,10 +238,13 @@ function Ready({ preview, source, catalog, game, done, cancel, changeEntry }: {
 }
 
 /** Drop or choose CT, EXE, ZIP, folders, TXT, manifest.json or .url shortcuts; paste links. */
-export function Importer({ catalog, game, refresh, close }: {
+export function Importer({ catalog, game, refresh, close, initial }: {
   catalog: Catalog; game?: Entry; refresh: () => Promise<void>; close: () => void;
+  /** Sources to preview at once, such as the package a launcher-run Agent just left. */
+  initial?: string[];
 }) {
-  const [queue, setQueue] = useState<Source[]>([]);
+  const [queue, setQueue] = useState<Source[]>(
+    () => (initial ?? []).map(path => ({ path, url: null, entry: null })));
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");

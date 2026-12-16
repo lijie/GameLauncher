@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod session;
+
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// One JSON object on stdout. Items and errors are reported per entry.
@@ -983,6 +985,28 @@ pub struct RunOptions<'a> {
 /// directory, so they stay a copied prompt.
 pub const RUNNABLE: &str = "find-game-cheats";
 
+/// What filling a prompt for a run produced: the text and its game, or the refusal to report.
+pub enum Filled {
+    Ready { text: String, game: Value },
+    /// The library refused, such as a game ID that does not exist. Reported as it is.
+    Refused(Report),
+}
+
+/// Fills the runnable template for one game, with the library closed before this returns. Shared by
+/// the CLI run and the desktop run so both are refused for the same reasons.
+pub fn fill_run(data_dir: &Path, game: i64) -> Result<Filled> {
+    let library = Library::open(data_dir)?;
+    let (_, report) = draft(&library, &[RUNNABLE], Some(game), &[])?;
+    if report.failed() {
+        return Ok(Filled::Refused(report));
+    }
+    let item = report.items.first().cloned().unwrap_or(Value::Null);
+    Ok(Filled::Ready {
+        text: item["text"].as_str().unwrap_or_default().to_owned(),
+        game: item["game"].clone(),
+    })
+}
+
 /// Prepares the prompt, runs the Agent under the run lock, then reports the package it left as
 /// `cheats validate` would. The library is open only to fill the prompt and to validate the
 /// package, never while the Agent runs. Nothing is imported and no template is saved.
@@ -1003,20 +1027,10 @@ pub fn run(options: &RunOptions) -> Result<Report> {
         );
         return Ok(report);
     }
-    let (filled, game) = {
-        let library = Library::open(options.data_dir)?;
-        let (_, report) = draft(&library, &[template.id], Some(options.game), &[])?;
+    let (filled, game) = match fill_run(options.data_dir, options.game)? {
+        Filled::Ready { text, game } => (text, game),
         // A game that does not exist is refused before a run directory is made.
-        if report.failed() {
-            return Ok(report);
-        }
-        match report.items.first() {
-            Some(item) => (
-                item["text"].as_str().unwrap_or_default().to_owned(),
-                item["game"].clone(),
-            ),
-            None => (String::new(), Value::Null),
-        }
+        Filled::Refused(report) => return Ok(report),
     };
     let command = match &options.command {
         Some(command) => command.clone(),

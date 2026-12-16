@@ -194,37 +194,53 @@ impl Drop for Lock {
     }
 }
 
-/// Takes the run lock, creates the run directory, writes `prompt.md` and starts the Agent with
-/// its output going to `agent.log`. Fails with `Busy` while another run holds the lock. Once the
-/// run directory exists every failure, including an Agent that cannot be started, is reported
-/// by `wait` and written to the log.
-pub fn start(request: RunRequest) -> Result<Run> {
+/// A run made ready but not started: its own directory, the `prompt.md` the Agent is given, and
+/// exactly the command that would be started. Preparing takes no lock, so a page may show the same
+/// command line for as long as the player likes; the lock is taken when the run starts.
+pub struct Prepared {
+    runs: PathBuf,
+    dir: PathBuf,
+    log: File,
+    invocation: Invocation,
+    env: Vec<(OsString, OsString)>,
+    timeout: Duration,
+    cancel: Canceller,
+}
+
+impl Prepared {
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn log_path(&self) -> PathBuf {
+        self.dir.join(LOG)
+    }
+
+    pub fn invocation(&self) -> &Invocation {
+        &self.invocation
+    }
+}
+
+/// Creates one run's directory, writes `prompt.md` and works out the command without starting
+/// anything or taking the run lock. A preparation that fails removes the directory it made.
+pub fn prepare(request: RunRequest) -> Result<Prepared> {
     let runs = request.data_dir.join(RUNS);
     fs::create_dir_all(&runs)?;
-    let lock = acquire(&runs)?;
     let dir = create_run_dir(&runs, request.game)?;
-    let _ = fs::write(
-        &lock.active,
-        serde_json::to_vec(&Active {
-            pid: std::process::id(),
-            run_dir: dir.clone(),
-        })?,
-    );
     prune(&runs, &dir, SystemTime::now());
-    let mut log = File::options()
-        .append(true)
-        .create(true)
-        .open(dir.join(LOG))?;
-    let mut env = request.env;
-    // A headless run is told where the package goes and given the environment that makes the
-    // section's promises true; both come from one plan, made once the directory exists. Once the
-    // directory exists every failure, including one here, is carried to `wait` and logged.
-    let spawned = (|| -> Result<Tree> {
+    let ready = (|dir: &Path| -> Result<Prepared> {
+        let log = File::options()
+            .append(true)
+            .create(true)
+            .open(dir.join(LOG))?;
+        let mut env = request.env;
+        // A headless run is told where the package goes and given the environment that makes the
+        // section's promises true; both come from one plan, made once the directory exists.
         if request.headless {
             let plan = super::plan(
                 request.prompt,
                 &super::RunContext {
-                    run_dir: &dir,
+                    run_dir: dir,
                     data_dir: request.data_dir,
                     launcher_dir: &super::launcher_dir()?,
                 },
@@ -235,26 +251,78 @@ pub fn start(request: RunRequest) -> Result<Run> {
         } else {
             fs::write(dir.join(PROMPT), request.prompt)?;
         }
-        let invocation = invocation(request.command, &dir)?;
-        note(&mut log, &describe(&invocation));
-        Ok(spawn(&invocation, &dir, &log, &env)?)
-    })();
-    let process = spawned.map_err(|error| {
+        let invocation = invocation(request.command, dir)?;
+        Ok(Prepared {
+            runs: runs.clone(),
+            dir: dir.to_owned(),
+            log,
+            invocation,
+            env,
+            timeout: request.timeout,
+            cancel: request.cancel,
+        })
+    })(&dir);
+    if ready.is_err() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    ready
+}
+
+/// Takes the run lock and starts the prepared Agent with its output going to `agent.log`. Fails
+/// with `Busy` while another run holds the lock, and removes the prepared directory first: a run
+/// that never started should leave nothing behind for `prune` to count. Once started, every
+/// failure, including an Agent that cannot be started, is reported by `wait` and written to the log.
+pub fn spawn_prepared(mut prepared: Prepared) -> Result<Run> {
+    let lock = match acquire(&prepared.runs) {
+        Ok(lock) => lock,
+        // A refused start never ran, so its directory would only be litter.
+        Err(error) => {
+            let _ = fs::remove_dir_all(&prepared.dir);
+            return Err(error);
+        }
+    };
+    let _ = fs::write(
+        &lock.active,
+        serde_json::to_vec(&Active {
+            pid: std::process::id(),
+            run_dir: prepared.dir.clone(),
+        })?,
+    );
+    note(&mut prepared.log, &describe(&prepared.invocation));
+    let started = spawn(
+        &prepared.invocation,
+        &prepared.dir,
+        &prepared.log,
+        &prepared.env,
+    );
+    let process = started.map_err(|error| {
         let message = format!("无法启动 Agent：{error:#}");
-        note(&mut log, &message);
-        log::warn!(target: "agent", "{message} run={}", dir.display());
+        note(&mut prepared.log, &message);
+        log::warn!(target: "agent", "{message} run={}", prepared.dir.display());
         message
     });
-    log::info!(target: "agent", "代跑开始 run={}", dir.display());
+    log::info!(target: "agent", "代跑开始 run={}", prepared.dir.display());
+    let Prepared {
+        dir,
+        log,
+        timeout,
+        cancel,
+        ..
+    } = prepared;
     Ok(Run {
         dir,
         log,
         process,
         started: Instant::now(),
-        timeout: request.timeout,
-        cancel: request.cancel,
+        timeout,
+        cancel,
         _lock: lock,
     })
+}
+
+/// Prepares and starts one run at once. Fails with `Busy` while another run holds the lock.
+pub fn start(request: RunRequest) -> Result<Run> {
+    spawn_prepared(prepare(request)?)
 }
 
 impl Run {

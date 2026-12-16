@@ -279,3 +279,44 @@ fn the_library_stays_free_for_other_commands_during_a_run() {
     run.canceller().cancel();
     assert_eq!(run.wait().status, Status::Cancelled);
 }
+
+#[test]
+fn what_the_command_line_previews_is_what_the_agent_actually_receives() {
+    let data = tempfile::tempdir().unwrap();
+    // The prompt goes by path; the preview is built the way the page builds it.
+    let command = format!("\"{FAKE_AGENT}\" --file {{prompt}}");
+    let prepared = agent_run::prepare(request(data.path(), &command, "echo")).unwrap();
+    let line = prepared.invocation();
+    let preview = game_launcher::agent::session::command_line(&line.program, &line.args);
+    // The run directory, and therefore the prompt path, is decided before starting.
+    let prompt = prepared.dir().join("prompt.md");
+    // Only a word with a space is quoted, so the preview is the command line itself, not a form.
+    assert_eq!(preview, format!("{FAKE_AGENT} --file {}", prompt.display()));
+    assert!(!preview.contains('"'));
+    let dir = prepared.dir().to_owned();
+
+    let ended = agent_run::spawn_prepared(prepared).unwrap().wait();
+    assert_eq!(ended.status, Status::Succeeded);
+    let log = fs::read_to_string(dir.join("agent.log")).unwrap();
+    // Every word of the preview arrived, in order, as one argument each.
+    assert!(log.contains("arg: --file"), "{log}");
+    assert!(
+        log.contains(&format!("arg: {}", prompt.display())),
+        "{log}"
+    );
+}
+
+#[test]
+fn preparing_alone_takes_no_run_lock_and_writes_nothing_but_the_directory() {
+    let data = tempfile::tempdir().unwrap();
+    let command = agent("-");
+    let prepared = agent_run::prepare(request(data.path(), &command, "echo")).unwrap();
+    // Nothing runs, so no lock file is held and no Agent process exists.
+    assert!(agent_pids(prepared.dir()).is_empty());
+    // Another preparation may be made while one waits: the lock is taken only on start.
+    let second = agent_run::prepare(request(data.path(), &command, "echo")).unwrap();
+    assert_ne!(prepared.dir(), second.dir());
+    // The prompt is already on disk, so the page can show what the Agent will be told.
+    let prompt = fs::read_to_string(prepared.dir().join("prompt.md")).unwrap();
+    assert_eq!(prompt, "找金手指");
+}
