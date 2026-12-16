@@ -1,6 +1,7 @@
 //! The `cheats` command contract for external Agents. Every command builds one report; nothing
 //! here can grant trust, run a file, delete a resource or change a default.
 use crate::Library;
+use crate::agent_run::{self, Located};
 use crate::authors::{self, FavoriteAuthor};
 use crate::catalog::{Defaults, Kind, Resource, SourceStatus, Version};
 use crate::compatibility::{Compatibility, CompatibilityState, GameBuild};
@@ -519,6 +520,75 @@ fn target(catalog: &Catalog, package: &Package) -> Result<Option<Vec<Value>>> {
         .map(GameRow::json)
         .collect();
     Ok((!matches.is_empty()).then_some(matches))
+}
+
+/// Finds the package an Agent left in its run directory and reports it as `cheats validate` would,
+/// with the package it validated. Nothing is imported. No package, or more than one, is an error
+/// saying where one was expected and what was found instead.
+pub fn validate_run(
+    library: &mut Library,
+    run_dir: &Path,
+) -> Result<(Option<PathBuf>, Report)> {
+    /// Enough of a stray tree to say what the Agent did instead, without burying the summary.
+    const SHOWN: usize = 20;
+    let mut report = Report::default();
+    match agent_run::locate_manifest(run_dir) {
+        Located::Found(manifest) => return Ok((Some(manifest.clone()), import(library, &[manifest], false)?)),
+        Located::Unreadable { expected, reason } => {
+            report.fail(
+                "unreadable_run_dir",
+                format!(
+                    "运行目录无法读取，资源包预期在 {}：{reason}",
+                    expected.display()
+                ),
+                expected.display().to_string(),
+            );
+        }
+        Located::NoManifest { expected, seen } => {
+            // The scan stops two levels down and skips the launcher's own files, so say only
+            // what it actually looked at.
+            let found = if seen.is_empty() {
+                "运行目录两层以内没有 Agent 留下的文件".to_owned()
+            } else {
+                let listed: Vec<String> = seen
+                    .iter()
+                    .take(SHOWN)
+                    .map(|p| p.display().to_string())
+                    .collect();
+                let more = match seen.len() {
+                    len if len > SHOWN => format!("，另有 {} 项未列出", len - SHOWN),
+                    _ => String::new(),
+                };
+                format!("运行目录两层以内只有：{}{more}", listed.join("、"))
+            };
+            report.fail(
+                "no_manifest",
+                format!(
+                    "没有找到资源包：预期在 {}，运行目录两层以内也没有 manifest.json。{found}",
+                    expected.display()
+                ),
+                expected.display().to_string(),
+            );
+        }
+        Located::Ambiguous {
+            expected,
+            candidates,
+        } => {
+            let listed: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+            report.fail(
+                "ambiguous_manifest",
+                format!(
+                    "找到 {} 个资源包，无法确定是哪一个：预期只在 {}，实际有 {}",
+                    listed.len(),
+                    expected.display(),
+                    listed.join("、")
+                ),
+                // A path, like every other `item`, so one shape renders everywhere.
+                expected.display().to_string(),
+            );
+        }
+    }
+    Ok((None, report))
 }
 
 /// Imports each manifest atomically, or with `write` off only reports what would happen.

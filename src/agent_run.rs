@@ -1,9 +1,20 @@
-//! Launcher-run external Agents: the local command template and where Agents are installed.
-//! Nothing here starts a process.
+//! Launcher-run external Agents: the local command template, where Agents are installed, and
+//! (in `run`) one run's lifecycle. Only `run` starts a process.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
+
+mod headless;
+pub use headless::{
+    Located, MANIFEST, RunContext, RunPlan, launcher_dir, locate_manifest, plan,
+};
+
+mod run;
+pub use run::{
+    Busy, CANCELLED_EXIT_CODE, Canceller, DEFAULT_TIMEOUT, Ended, Run, RunRequest, Status,
+    TIMEOUT_EXIT_CODE, start,
+};
 
 const SETTINGS: &str = "agent.json";
 const PROMPT: &str = "prompt.md";
