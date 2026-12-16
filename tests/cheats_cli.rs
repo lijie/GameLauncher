@@ -8,6 +8,8 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const CLI: &str = env!("CARGO_BIN_EXE_game-launcher");
+/// A harmless stand-in for the player's Agent CLI, shipped only for tests.
+const FAKE_AGENT: &str = env!("CARGO_BIN_EXE_game-launcher-fake-agent");
 
 fn invoke(data: &Path, args: &[&str]) -> Output {
     Command::new(CLI)
@@ -17,18 +19,28 @@ fn invoke(data: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Runs `cheats` in JSON mode with extra environment for the Agent the run starts.
+fn run_with_env(data: &Path, args: &[&str], env: &[(&str, &str)]) -> Answer {
+    let mut all = vec!["cheats"];
+    all.extend_from_slice(args);
+    all.push("--json");
+    let output = Command::new(CLI)
+        .env("GAME_LAUNCHER_DATA_DIR", data)
+        .envs(env.iter().copied())
+        .args(&all)
+        .output()
+        .unwrap();
+    answer(output)
+}
+
 struct Answer {
     code: i32,
     body: Value,
     stderr: String,
 }
 
-/// Runs a cheats command in JSON mode. Stdout must be exactly one JSON object.
-fn cheats(data: &Path, args: &[&str]) -> Answer {
-    let mut all = vec!["cheats"];
-    all.extend_from_slice(args);
-    all.push("--json");
-    let output = invoke(data, &all);
+/// Parses one cheats answer: stdout must be exactly one JSON object with the report shape.
+fn answer(output: Output) -> Answer {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let body: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{e}: {stdout}"));
     assert_eq!(stdout.trim().lines().count(), 1, "{stdout}");
@@ -39,6 +51,14 @@ fn cheats(data: &Path, args: &[&str]) -> Answer {
         body,
         stderr: String::from_utf8(output.stderr).unwrap(),
     }
+}
+
+/// Runs a cheats command in JSON mode. Stdout must be exactly one JSON object.
+fn cheats(data: &Path, args: &[&str]) -> Answer {
+    let mut all = vec!["cheats"];
+    all.extend_from_slice(args);
+    all.push("--json");
+    answer(invoke(data, &all))
 }
 
 /// A successful command: exit 0, no errors, nothing on stderr.
@@ -514,4 +534,390 @@ fn migration_exports_of_a_game_or_the_library_import_offline_with_their_history(
     let rejected = cheats(other.path(), &["import", "--manifest", all.to_str().unwrap()]);
     assert_eq!(rejected.code, 1);
     assert_eq!(rejected.body["errors"][0]["code"], "unsupported_schema_version");
+}
+
+/// The command template for the fake Agent, which copies `package` into its run directory and
+/// exits with `FAKE_AGENT_EXIT` (default 0). The package is passed as a file so parallel tests
+/// never share process state; it is written outside the library directory.
+fn fake_agent(root: &Path, package: &str) -> String {
+    let file = root.join("package.json");
+    std::fs::write(&file, package).unwrap();
+    format!("\"{FAKE_AGENT}\" --manifest \"{}\"", file.display())
+}
+
+/// A `link`-type manifest for `game`, the smallest package validation accepts.
+fn link_manifest(game: i64) -> String {
+    json!({
+        "schemaVersion": 1,
+        "gameId": game,
+        "game": {"name": "Example Game"},
+        "name": "Example Link",
+        "type": "link",
+        "files": [],
+        "sourceUrl": "https://example.com/table",
+    })
+    .to_string()
+}
+
+#[test]
+fn a_run_reports_the_package_it_validated_and_writes_nothing_to_the_library() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let manifest = link_manifest(game);
+    let command = fake_agent(packages.path(), &manifest);
+    let before = files_snapshot(data.path());
+
+    let answer = cheats(data.path(), &["run", "--game", &game.to_string(), "--command", &command]);
+    assert_eq!(answer.code, 0, "{} {}", answer.body, answer.stderr);
+    assert_eq!(answer.stderr, "");
+    let item = &answer.body["items"][0];
+    assert_eq!(item["template"], "find-game-cheats");
+    assert_eq!(item["game"]["id"], game);
+    assert_eq!(item["status"], "succeeded");
+    assert_eq!(item["exitCode"], 0);
+    assert!(item["durationMs"].as_u64().is_some(), "{item}");
+    let run_dir = PathBuf::from(item["runDir"].as_str().unwrap());
+    assert!(run_dir.starts_with(data.path().join("agent-runs")), "{run_dir:?}");
+    assert_eq!(PathBuf::from(item["logPath"].as_str().unwrap()), run_dir.join("agent.log"));
+    let manifest_path = PathBuf::from(item["manifestPath"].as_str().unwrap());
+    assert_eq!(manifest_path, run_dir.join("manifest.json"));
+    // The validation result, shaped as `cheats validate` reports it.
+    let validation = &item["validation"];
+    assert_eq!(validation["schemaVersion"], 1);
+    assert_eq!(validation["items"][0]["status"], "new");
+    assert_eq!(validation["errors"], json!([]));
+    assert!(run_dir.join("prompt.md").is_file());
+    assert!(run_dir.join("agent.log").is_file());
+
+    // `--command` is for this run only.
+    assert!(!data.path().join("agent.json").exists());
+    // A run never imports: the library is exactly as it was.
+    assert_eq!(ok(data.path(), &["list"])["items"], json!([]));
+    assert_eq!(files_snapshot(data.path()), before, "a run must not write the library");
+}
+
+/// Only one run may exist on this device at a time, so tests that start one take this in turn.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[test]
+fn only_the_single_game_template_can_be_run() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let command = fake_agent(packages.path(), &link_manifest(game));
+
+    for template in ["find-missing-cheats", "update-game-cheats", "translate-game-cheats"] {
+        let answer = cheats(
+            data.path(),
+            &["run", "--template", template, "--game", &game.to_string(), "--command", &command],
+        );
+        assert_eq!(answer.code, 1, "{template}");
+        assert_eq!(answer.body["items"], json!([]), "{template}");
+        assert_eq!(answer.body["errors"][0]["code"], "unsupported_template", "{template}");
+        assert!(
+            answer.body["errors"][0]["message"].as_str().unwrap().contains(template),
+            "{template}: {}", answer.body["errors"][0]
+        );
+    }
+    let unknown = cheats(
+        data.path(),
+        &["run", "--template", "nope", "--game", &game.to_string(), "--command", &command],
+    );
+    assert_eq!(unknown.code, 1);
+    assert_eq!(unknown.body["errors"][0]["code"], "unknown_template");
+    // A refused template starts nothing.
+    assert!(!data.path().join("agent-runs").exists());
+}
+
+#[test]
+fn a_run_past_its_timeout_reports_timeout_and_keeps_the_log() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    // The Agent that never finishes proves the whole tree is ended, and says so.
+    let command = format!("\"{FAKE_AGENT}\" --mode sleep");
+    let answer = cheats(
+        data.path(),
+        &[
+            "run",
+            "--game",
+            &game.to_string(),
+            "--command",
+            &command,
+            "--timeout",
+            "0.01",
+        ],
+    );
+    assert_eq!(answer.code, 1, "{} {}", answer.body, answer.stderr);
+    let item = &answer.body["items"][0];
+    assert_eq!(item["status"], "timeout");
+    assert_eq!(item["exitCode"], 1460);
+    assert_eq!(item["manifestPath"], Value::Null);
+    assert!(item["durationMs"].as_u64().unwrap() >= 500, "{item}");
+    let log = std::fs::read_to_string(item["logPath"].as_str().unwrap()).unwrap();
+    assert!(log.contains("运行超时"), "{log}");
+}
+
+#[test]
+fn a_nonzero_exit_is_a_failure_with_its_code_and_no_package() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let command = fake_agent(packages.path(), &link_manifest(game));
+    let answer = run_with_env(
+        data.path(),
+        &["run", "--game", &game.to_string(), "--command", &command],
+        &[("FAKE_AGENT_EXIT", "3")],
+    );
+    assert_eq!(answer.code, 1, "{} {}", answer.body, answer.stderr);
+    let item = &answer.body["items"][0];
+    assert_eq!(item["status"], "failed");
+    assert_eq!(item["exitCode"], 3);
+    // The Agent died before printing, so it left no package to validate.
+    assert_eq!(answer.body["errors"][0]["code"], "agent_failed");
+    assert!(answer.stderr.contains("agent_failed"), "{}", answer.stderr);
+}
+
+#[test]
+fn no_package_at_all_is_reported_as_no_manifest_and_imports_nothing() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let command = format!("\"{FAKE_AGENT}\" -");
+    let before = files_snapshot(data.path());
+    let answer = cheats(data.path(), &["run", "--game", &game.to_string(), "--command", &command]);
+    assert_eq!(answer.code, 1, "{} {}", answer.body, answer.stderr);
+    let item = &answer.body["items"][0];
+    assert_eq!(item["status"], "no_manifest");
+    assert_eq!(item["exitCode"], 0, "the Agent itself finished");
+    assert_eq!(item["manifestPath"], Value::Null);
+    assert_eq!(answer.body["errors"][0]["code"], "no_manifest");
+    assert!(item["validation"].is_null(), "{item}");
+    assert_eq!(ok(data.path(), &["list"])["items"], json!([]));
+    assert_eq!(files_snapshot(data.path()), before);
+}
+
+#[test]
+fn more_than_one_package_is_refused_rather_than_guessed() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let file = packages.path().join("package.json");
+    std::fs::write(&file, link_manifest(game)).unwrap();
+    let command = format!("\"{FAKE_AGENT}\" --mode two-manifests --manifest \"{}\"", file.display());
+    let answer = cheats(data.path(), &["run", "--game", &game.to_string(), "--command", &command]);
+    assert_eq!(answer.code, 1, "{} {}", answer.body, answer.stderr);
+    assert_eq!(answer.body["items"][0]["status"], "ambiguous_manifest");
+    assert_eq!(answer.body["errors"][0]["code"], "ambiguous_manifest");
+    assert_eq!(ok(data.path(), &["list"])["items"], json!([]), "nothing is imported");
+}
+
+#[test]
+fn an_invalid_package_is_reported_and_still_not_imported() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let mut bad: Value = serde_json::from_str(&link_manifest(game)).unwrap();
+    bad["trusted"] = json!(true);
+    let command = fake_agent(packages.path(), &bad.to_string());
+    let answer = cheats(data.path(), &["run", "--game", &game.to_string(), "--command", &command]);
+    // The run itself finished; the package it left failed validation, so the command fails too.
+    assert_eq!(answer.code, 1, "{} {}", answer.body, answer.stderr);
+    assert_eq!(answer.body["items"][0]["status"], "succeeded");
+    let validation = &answer.body["items"][0]["validation"];
+    assert_eq!(validation["items"], json!([]));
+    assert_eq!(validation["errors"][0]["code"], "invalid_manifest");
+    assert!(
+        validation["errors"][0]["message"].as_str().unwrap().contains("trusted"),
+        "{}",
+        validation["errors"][0]
+    );
+    assert_eq!(ok(data.path(), &["list"])["items"], json!([]));
+}
+
+#[test]
+fn a_missing_agent_executable_fails_without_a_package() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let command = format!("\"{}\" -", data.path().join("no-such-agent.exe").display());
+    let answer = cheats(data.path(), &["run", "--game", &game.to_string(), "--command", &command]);
+    assert_eq!(answer.code, 1, "{} {}", answer.body, answer.stderr);
+    let item = &answer.body["items"][0];
+    assert_eq!(item["status"], "failed");
+    assert_eq!(item["exitCode"], Value::Null);
+    assert_eq!(answer.body["errors"][0]["code"], "agent_not_started");
+    let log = std::fs::read_to_string(item["logPath"].as_str().unwrap()).unwrap();
+    assert!(log.contains("无法启动 Agent"), "{log}");
+}
+
+#[test]
+fn ctrl_c_cancels_the_run_and_reports_it_cancelled() {
+    use std::os::windows::process::CommandExt;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+    use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let command = format!("\"{FAKE_AGENT}\" --mode tree");
+    let child = Command::new(CLI)
+        .env("GAME_LAUNCHER_DATA_DIR", data.path())
+        .args(["cheats", "run", "--game", &game.to_string(), "--command", &command, "--json"])
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Wait until the Agent's tree is running, then send Ctrl+Break to the launcher's group.
+    let runs = data.path().join("agent-runs");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let started = std::fs::read_dir(&runs).into_iter().flatten().flatten().any(|run| {
+            std::fs::read_dir(run.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("pid-"))
+                .count()
+                >= 2
+        });
+        if started {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the Agent's tree never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // SAFETY: the group exists for as long as the child is running.
+    unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) };
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let body: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| panic!("{e}: {stdout}"));
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert_eq!(body["items"][0]["status"], "cancelled", "{body}");
+    assert_eq!(body["errors"][0]["code"], "cancelled");
+    let log = std::fs::read_to_string(body["items"][0]["logPath"].as_str().unwrap()).unwrap();
+    assert!(log.contains("已取消"), "{log}");
+}
+
+#[test]
+fn plain_output_prints_a_summary_line_and_the_log_tail() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let command = fake_agent(packages.path(), &link_manifest(game));
+    let output = invoke(
+        data.path(),
+        &["cheats", "run", "--game", &game.to_string(), "--command", &command],
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let first = lines[0];
+    assert!(first.starts_with("succeeded"), "{first}");
+    assert!(first.contains("《Example Game》#"), "{first}");
+    assert!(first.contains("返回码 0"), "{first}");
+    assert!(first.contains("日志 "), "{first}");
+    // The Agent's own output and the launcher's closing note are in the log tail.
+    assert!(stdout.contains("stderr: fake agent"), "{stdout}");
+    assert!(stdout.contains("[启动器] 运行成功"), "{stdout}");
+    assert!(lines.len() <= 21, "one summary line and at most twenty log lines: {stdout}");
+    assert_eq!(stderr, "", "{stderr}");
+}
+
+#[test]
+fn without_command_the_saved_template_in_agent_json_is_used() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    std::fs::write(
+        data.path().join("agent.json"),
+        json!({"command": fake_agent(packages.path(), &link_manifest(game))}).to_string(),
+    )
+    .unwrap();
+    let answer = cheats(data.path(), &["run", "--game", &game.to_string()]);
+    assert_eq!(answer.code, 0, "{} {}", answer.body, answer.stderr);
+    assert_eq!(answer.body["items"][0]["status"], "succeeded");
+    // The saved template is left exactly as the player wrote it.
+    assert_eq!(
+        std::fs::read_to_string(data.path().join("agent.json")).unwrap(),
+        json!({"command": fake_agent(packages.path(), &link_manifest(game))}).to_string(),
+    );
+}
+
+#[test]
+fn the_prompt_file_carries_the_headless_section_and_library_location() {
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let command = fake_agent(packages.path(), &link_manifest(game));
+    let answer = cheats(data.path(), &["run", "--game", &game.to_string(), "--command", &command]);
+    assert_eq!(answer.code, 0, "{} {}", answer.body, answer.stderr);
+    let run_dir = PathBuf::from(answer.body["items"][0]["runDir"].as_str().unwrap());
+    let prompt = std::fs::read_to_string(run_dir.join("prompt.md")).unwrap();
+    assert!(prompt.contains("## 代跑模式"), "{prompt}");
+    assert!(prompt.contains("以本节为准"), "{prompt}");
+    assert!(prompt.contains(&run_dir.join("manifest.json").display().to_string()), "{prompt}");
+    assert!(prompt.contains(&data.path().display().to_string()), "{prompt}");
+    // The filled game name from the library is in the prompt, as the copied one would be.
+    assert!(prompt.contains("Example Game"), "{prompt}");
+}
+
+#[test]
+fn a_second_run_is_refused_while_the_first_is_still_going() {
+    use std::os::windows::process::CommandExt;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+    use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+
+    let _serial = serial();
+    let data = TempDir::new().unwrap();
+    let game = add_game(data.path(), "Example Game");
+    let command = format!("\"{FAKE_AGENT}\" --mode sleep");
+    let first = Command::new(CLI)
+        .env("GAME_LAUNCHER_DATA_DIR", data.path())
+        .args(["cheats", "run", "--game", &game.to_string(), "--command", &command, "--json"])
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let runs = data.path().join("agent-runs");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !runs.join("active.json").is_file() {
+        assert!(Instant::now() < deadline, "the first run never took the lock");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let second = cheats(data.path(), &["run", "--game", &game.to_string(), "--command", &command]);
+    // SAFETY: the group exists for as long as the first launcher is running.
+    unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, first.id()) };
+    let out = first.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout.clone()).unwrap().is_empty(), false, "first run reported");
+
+    assert_eq!(second.code, 1, "{} {}", second.body, second.stderr);
+    assert_eq!(second.body["errors"][0]["code"], "busy");
+    assert_eq!(second.body["items"], json!([]));
+    let message = second.body["errors"][0]["message"].as_str().unwrap();
+    assert!(message.contains("另一个代跑正在进行"), "{message}");
+    // Only the first run's directory exists; the refused one made none.
+    let dirs = std::fs::read_dir(&runs)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .count();
+    assert_eq!(dirs, 1);
 }

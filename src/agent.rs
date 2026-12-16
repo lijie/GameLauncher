@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -48,12 +49,22 @@ impl Report {
         !self.errors.is_empty()
     }
 
-    fn fail(&mut self, code: &'static str, message: impl Into<String>, item: impl Into<Value>) {
+    pub(crate) fn fail(
+        &mut self,
+        code: &'static str,
+        message: impl Into<String>,
+        item: impl Into<Value>,
+    ) {
         self.errors.push(Problem {
             code,
             message: message.into(),
             item: item.into(),
         });
+    }
+
+    /// A failure with a stable code, reported as the command's one item.
+    pub(crate) fn coded(&mut self, code: &'static str, message: impl Into<String>) {
+        self.fail(code, message, Value::Null);
     }
 
     /// A failure of the whole command, such as an unreadable or busy library.
@@ -525,15 +536,25 @@ fn target(catalog: &Catalog, package: &Package) -> Result<Option<Vec<Value>>> {
 /// Finds the package an Agent left in its run directory and reports it as `cheats validate` would,
 /// with the package it validated. Nothing is imported. No package, or more than one, is an error
 /// saying where one was expected and what was found instead.
-pub fn validate_run(
-    library: &mut Library,
-    run_dir: &Path,
-) -> Result<(Option<PathBuf>, Report)> {
+pub fn validate_run(library: &mut Library, run_dir: &Path) -> Result<(Option<PathBuf>, Report)> {
+    let (manifest, report) = locate_run_manifest(run_dir);
+    match manifest {
+        Some(path) => {
+            let validation = import(library, std::slice::from_ref(&path), false)?;
+            Ok((Some(path), validation))
+        }
+        None => Ok((None, report)),
+    }
+}
+
+/// Where the package is, or an error report saying why there is none. Kept apart from validation
+/// so a caller holding no library connection can say what is wrong with a run directory.
+pub fn locate_run_manifest(run_dir: &Path) -> (Option<PathBuf>, Report) {
     /// Enough of a stray tree to say what the Agent did instead, without burying the summary.
     const SHOWN: usize = 20;
     let mut report = Report::default();
     match agent_run::locate_manifest(run_dir) {
-        Located::Found(manifest) => return Ok((Some(manifest.clone()), import(library, &[manifest], false)?)),
+        Located::Found(manifest) => return (Some(manifest), report),
         Located::Unreadable { expected, reason } => {
             report.fail(
                 "unreadable_run_dir",
@@ -588,7 +609,7 @@ pub fn validate_run(
             );
         }
     }
-    Ok((None, report))
+    (None, report)
 }
 
 /// Imports each manifest atomically, or with `write` off only reports what would happen.
@@ -829,6 +850,37 @@ pub fn line(item: &Value) -> String {
     parts.join("  ")
 }
 
+/// The one summary line for a run item: how it ended, the exit code, how long it took and where
+/// the log is. `None` for any other kind of item.
+pub fn run_line(item: &Value) -> Option<String> {
+    let log = item["logPath"].as_str()?;
+    let status = item["status"].as_str().unwrap_or_default();
+    let game = match (item["game"]["title"].as_str(), item["game"]["id"].as_i64()) {
+        (Some(title), Some(id)) => format!("《{title}》#{id}"),
+        _ => String::new(),
+    };
+    let code = match &item["exitCode"] {
+        Value::Null => "无返回码".to_owned(),
+        code => format!("返回码 {code}"),
+    };
+    let secs = item["durationMs"].as_u64().unwrap_or(0) as f64 / 1000.0;
+    let line = format!("{status}  {game}  {code}  {secs:.1} 秒  日志 {log}");
+    Some(line.trim_start().to_owned())
+}
+
+/// The last `lines` lines of a text file, for showing the end of a run log.
+pub fn log_tail(path: &Path, lines: usize) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..]
+        .iter()
+        .map(|line| line.to_string())
+        .collect()
+}
+
 /// The templates a game Agent can be asked to run. The two that cover a whole library read the
 /// missing list themselves, so they are not tied to one game.
 const BATCH_TEMPLATES: [&str; 2] = ["find-missing-cheats", "organize-local-cheats"];
@@ -912,6 +964,187 @@ pub fn prompts(
     overrides: &[(String, String)],
 ) -> Result<Report> {
     Ok(draft(library, templates, game, overrides)?.1)
+}
+
+/// What one launcher-run Agent is asked to do.
+pub struct RunOptions<'a> {
+    pub data_dir: &'a Path,
+    /// The template ID. Only `find-game-cheats` is run for the player in this version.
+    pub template: &'a str,
+    pub game: i64,
+    /// A command template for this run only. `None` reads the player's `agent.json`.
+    pub command: Option<String>,
+    pub timeout: Duration,
+    /// A way to end the run from elsewhere, such as a Ctrl+C handler.
+    pub cancel: agent_run::Canceller,
+}
+
+/// The one template the launcher runs. The others cover a whole library or write outside the run
+/// directory, so they stay a copied prompt.
+pub const RUNNABLE: &str = "find-game-cheats";
+
+/// Prepares the prompt, runs the Agent under the run lock, then reports the package it left as
+/// `cheats validate` would. The library is open only to fill the prompt and to validate the
+/// package, never while the Agent runs. Nothing is imported and no template is saved.
+pub fn run(options: &RunOptions) -> Result<Report> {
+    let Some(template) = prompts::find(options.template) else {
+        let mut report = Report::default();
+        report.coded(
+            "unknown_template",
+            format!("没有模板 {}，可用：{}", options.template, template_ids()),
+        );
+        return Ok(report);
+    };
+    if template.id != RUNNABLE {
+        let mut report = Report::default();
+        report.coded(
+            "unsupported_template",
+            format!("暂时只有 {RUNNABLE} 可以代跑，{} 请照旧复制提示词", template.id),
+        );
+        return Ok(report);
+    }
+    let (filled, game) = {
+        let library = Library::open(options.data_dir)?;
+        let (_, report) = draft(&library, &[template.id], Some(options.game), &[])?;
+        // A game that does not exist is refused before a run directory is made.
+        if report.failed() {
+            return Ok(report);
+        }
+        match report.items.first() {
+            Some(item) => (
+                item["text"].as_str().unwrap_or_default().to_owned(),
+                item["game"].clone(),
+            ),
+            None => (String::new(), Value::Null),
+        }
+    };
+    let command = match &options.command {
+        Some(command) => command.clone(),
+        None => agent_run::load_template(options.data_dir).command,
+    };
+    // The run directory must exist before the plan can name the paths it describes, so the filled
+    // prompt is written here and replaced with the plan by `Run::write_prompt` before the Agent
+    // starts.
+    let started = agent_run::start(agent_run::RunRequest {
+        data_dir: options.data_dir,
+        game: options.game,
+        command: &command,
+        prompt: &filled,
+        timeout: options.timeout,
+        env: Vec::new(),
+        headless: true,
+        cancel: options.cancel.clone(),
+    });
+    let run = match started {
+        Ok(run) => run,
+        Err(error) if error.is::<agent_run::Busy>() => {
+            let mut report = Report::default();
+            report.coded("busy", format!("{error:#}"));
+            return Ok(report);
+        }
+        Err(error) => return Err(error),
+    };
+    let run_dir = run.dir().to_owned();
+    let log_path = run.log_path();
+    let ended = run.wait();
+    Ok(run_report(
+        options.data_dir,
+        template.id,
+        game,
+        &run_dir,
+        &log_path,
+        &ended,
+    ))
+}
+
+/// One run as an item: how it ended and where, then the package it left validated like
+/// `cheats validate`. A run with no package, or with more than one, reports that as the status
+/// and keeps the explanation with the item.
+fn run_report(
+    data_dir: &Path,
+    template: &str,
+    game: Value,
+    run_dir: &Path,
+    log_path: &Path,
+    ended: &agent_run::Ended,
+) -> Report {
+    let mut report = Report::default();
+    let item_path = run_dir.display().to_string();
+    let (manifest, located) = locate_run_manifest(run_dir);
+    let location_code = located.errors.first().map(|problem| problem.code);
+    let status = if let Some(error) = &ended.error {
+        // An Agent that never started reports the command's failure, not a run that failed.
+        report.fail("agent_not_started", error.clone(), item_path.clone());
+        "failed"
+    } else {
+        match ended.status {
+            agent_run::Status::Succeeded => match location_code {
+                None => "succeeded",
+                Some("ambiguous_manifest") => {
+                    report.errors.extend(located.errors);
+                    "ambiguous_manifest"
+                }
+                Some(code) => {
+                    report.errors.extend(located.errors);
+                    if code == "unreadable_run_dir" {
+                        "failed"
+                    } else {
+                        "no_manifest"
+                    }
+                }
+            },
+            agent_run::Status::Failed => {
+                report.fail(
+                    "agent_failed",
+                    "Agent 返回非零，详情见日志",
+                    item_path.clone(),
+                );
+                "failed"
+            }
+            agent_run::Status::Cancelled => {
+                report.fail("cancelled", "已取消", item_path.clone());
+                "cancelled"
+            }
+            agent_run::Status::Timeout => {
+                report.fail("timeout", "运行超时", item_path.clone());
+                "timeout"
+            }
+        }
+    };
+    let mut item = json!({
+        "template": template,
+        "game": game,
+        "status": status,
+        "exitCode": ended.exit_code,
+        "durationMs": ended.duration.as_millis() as u64,
+        "runDir": run_dir.display().to_string(),
+        "logPath": log_path.display().to_string(),
+        "manifestPath": manifest.as_ref().map(|path| path.display().to_string()),
+        "validation": Value::Null,
+    });
+    if let Some(manifest) = &manifest {
+        match Library::open(data_dir) {
+            Ok(mut library) => match import(&mut library, std::slice::from_ref(manifest), false) {
+                Ok(validation) => {
+                    // A package that fails validation is a failed command as well: the exit
+                    // code and stderr say so without anyone having to open the item.
+                    for problem in &validation.errors {
+                        report.fail(problem.code, problem.message.clone(), problem.item.clone());
+                    }
+                    item["validation"] =
+                        serde_json::to_value(validation).unwrap_or(Value::Null);
+                }
+                Err(error) => {
+                    report.fail(code(&error), format!("{error:#}"), item_path.clone());
+                }
+            },
+            Err(error) => {
+                report.fail(code(&error), format!("{error:#}"), item_path.clone());
+            }
+        }
+    }
+    report.items.push(item);
+    report
 }
 
 /// The filled report and the fields it was built from, so the GUI can show what was filled in and

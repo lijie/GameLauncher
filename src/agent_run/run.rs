@@ -58,6 +58,11 @@ pub struct RunRequest<'a> {
     pub timeout: Duration,
     /// Set for the Agent on top of the launcher's own environment.
     pub env: Vec<(OsString, OsString)>,
+    /// True when the launcher runs the Agent unattended: the 「代跑模式」 section is appended to
+    /// `prompt` and the run is given the library location and a `PATH` that reaches the launcher.
+    pub headless: bool,
+    /// A way to end this run from elsewhere, such as a Ctrl+C handler. The default never fires.
+    pub cancel: Canceller,
 }
 
 /// How a run ended.
@@ -100,6 +105,39 @@ impl fmt::Display for Busy {
 }
 
 impl std::error::Error for Busy {}
+
+/// The process-wide canceller a Ctrl+C or Ctrl+Break handler flips.
+static CTRL_CANCEL: std::sync::OnceLock<Canceller> = std::sync::OnceLock::new();
+
+impl Canceller {
+    /// Returns the one canceller for this process, creating it on first call, so a Ctrl+C handler
+    /// registered with [`install_ctrl_c`] can be shared with the run that is waiting.
+    pub fn shared() -> Self {
+        CTRL_CANCEL.get_or_init(Self::default).clone()
+    }
+}
+
+/// Makes Ctrl+C and Ctrl+Break cancel the run made with [`Canceller::shared`] instead of ending
+/// the launcher immediately, so the run still gets its log line and its report. A second Ctrl+C
+/// before the run is done is left to the default handler, which ends the launcher at once.
+pub fn install_ctrl_c() {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    unsafe extern "system" fn handler(event: u32) -> i32 {
+        if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
+            return 0;
+        }
+        match CTRL_CANCEL.get() {
+            Some(cancel) if !ONCE.swap(true, Ordering::SeqCst) => {
+                cancel.cancel();
+                1
+            }
+            _ => 0,
+        }
+    }
+    // SAFETY: the handler is a plain `extern "system"` function that only flips atomic flags.
+    unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(handler), 1) };
+}
 
 /// Who holds the run lock, for the message another entry point shows.
 #[derive(Serialize, Deserialize)]
@@ -173,22 +211,40 @@ pub fn start(request: RunRequest) -> Result<Run> {
         })?,
     );
     prune(&runs, &dir, SystemTime::now());
-    fs::write(dir.join(PROMPT), request.prompt)?;
     let mut log = File::options()
         .append(true)
         .create(true)
         .open(dir.join(LOG))?;
-    let process = invocation(request.command, &dir)
-        .and_then(|invocation| {
-            note(&mut log, &describe(&invocation));
-            Ok(spawn(&invocation, &dir, &log, &request.env)?)
-        })
-        .map_err(|error| {
-            let message = format!("无法启动 Agent：{error:#}");
-            note(&mut log, &message);
-            log::warn!(target: "agent", "{message} run={}", dir.display());
-            message
-        });
+    let mut env = request.env;
+    // A headless run is told where the package goes and given the environment that makes the
+    // section's promises true; both come from one plan, made once the directory exists. Once the
+    // directory exists every failure, including one here, is carried to `wait` and logged.
+    let spawned = (|| -> Result<Tree> {
+        if request.headless {
+            let plan = super::plan(
+                request.prompt,
+                &super::RunContext {
+                    run_dir: &dir,
+                    data_dir: request.data_dir,
+                    launcher_dir: &super::launcher_dir()?,
+                },
+                std::env::var_os("PATH").as_deref(),
+            )?;
+            env.extend(plan.env);
+            fs::write(dir.join(PROMPT), &plan.prompt)?;
+        } else {
+            fs::write(dir.join(PROMPT), request.prompt)?;
+        }
+        let invocation = invocation(request.command, &dir)?;
+        note(&mut log, &describe(&invocation));
+        Ok(spawn(&invocation, &dir, &log, &env)?)
+    })();
+    let process = spawned.map_err(|error| {
+        let message = format!("无法启动 Agent：{error:#}");
+        note(&mut log, &message);
+        log::warn!(target: "agent", "{message} run={}", dir.display());
+        message
+    });
     log::info!(target: "agent", "代跑开始 run={}", dir.display());
     Ok(Run {
         dir,
@@ -196,7 +252,7 @@ pub fn start(request: RunRequest) -> Result<Run> {
         process,
         started: Instant::now(),
         timeout: request.timeout,
-        cancel: Canceller::default(),
+        cancel: request.cancel,
         _lock: lock,
     })
 }

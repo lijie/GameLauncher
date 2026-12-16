@@ -1,6 +1,6 @@
 # 02 运行目录、全局锁与进程生命周期
 
-Status: ready-for-agent
+Status: claimed
 Type: implementation
 Blocked by: 01
 
@@ -24,3 +24,4 @@ Blocked by: 01
 ## Comments
 
 - 来自 01：`agent_run::invocation` 按 2008 年后 MSVC C 运行库规则拆分，`&`、`|`、`>`、`%VAR%` 保持原样，但这只对 `.exe` 成立。「检测安装位置」会建议 npm 的 `codex.cmd` 等 `.cmd` 垫片，Windows 会经 `cmd.exe` 运行它们：Rust `Command` 会转义参数（无法安全转义时报错），但 `%VAR%` 展开等 cmd 语义仍然生效。拉起进程时请决定：优先提示 `.exe`、对 `.cmd` 目标在运行前的命令行预览里标明，或拒绝含 `%` 的参数。
+- 02 对 `.cmd` 的决定：不拒绝、不特殊处理，按原文传入。已用探针验证：Rust `Command` 在目标是 `.cmd`/`.bat` 时自行给参数加引号并转义 `%`，`%PATH%`、`a&b`、含空格参数原样到达批处理（输出 `["%PATH%"] ["a&b"] ["x y"]`）。因此 cmd 语义不会改写参数，无需在 01 的检测里优先 `.exe` 或拒绝 `%`。运行前的命令行预览已在 `agent.log` 里写明「批处理文件经 cmd.exe 运行，参数按原文传入」，留给 05 在界面预览中沿用。

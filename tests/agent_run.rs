@@ -17,6 +17,8 @@ fn request<'a>(data: &'a Path, command: &'a str, mode: &str) -> RunRequest<'a> {
         prompt: "找金手指",
         timeout: Duration::from_secs(60),
         env: vec![(OsString::from("FAKE_AGENT_MODE"), OsString::from(mode))],
+        headless: false,
+        cancel: Default::default(),
     }
 }
 

@@ -7,6 +7,7 @@ use game_launcher::{
     restore_and_launch, save_status, snapshot_game, sync_drive, track, track_tool,
 };
 use game_launcher::agent;
+use game_launcher::agent_run::DEFAULT_TIMEOUT;
 use game_launcher::packages::migration::ExportScope;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -240,6 +241,35 @@ enum CheatsAction {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Run the Agent on one game's filled prompt and report the package it leaves. Nothing is
+    /// imported; review the report, then import with `cheats import`.
+    Run {
+        /// Template to run. Only find-game-cheats can be run for the player in this version.
+        #[arg(long, default_value = "find-game-cheats")]
+        template: String,
+        /// Game ID to find cheats for.
+        #[arg(long)]
+        game: i64,
+        /// Command template for this run only. Never saved to agent.json.
+        #[arg(long)]
+        command: Option<String>,
+        /// Minutes the Agent may run before its process tree is ended. Fractions are allowed.
+        #[arg(long, default_value_t = DEFAULT_TIMEOUT.as_secs_f64() / 60.0, value_parser = parse_timeout_minutes)]
+        timeout: f64,
+    },
+}
+
+/// `--timeout` in minutes, refused unless it is a finite number that fits in a `Duration`.
+fn parse_timeout_minutes(text: &str) -> Result<f64, String> {
+    let minutes: f64 = text
+        .parse()
+        .map_err(|_| format!("--timeout 需要以分钟为单位的数字：{text}"))?;
+    if !minutes.is_finite() || minutes < 0.0 {
+        return Err(format!("--timeout 需要不小于 0 的分钟数：{text}"));
+    }
+    std::time::Duration::try_from_secs_f64(minutes * 60.0)
+        .map_err(|_| format!("--timeout 太大：{text}"))?;
+    Ok(minutes)
 }
 
 /// `--field name=value` pairs, kept as given so an empty value clears a field.
@@ -256,6 +286,28 @@ fn prompt_fields(values: &[String]) -> Result<Vec<(String, String)>> {
 }
 
 fn cheats(directory: &std::path::Path, command: CheatsAction) -> Result<agent::Report> {
+    // A run opens the library only to fill the prompt and to validate the package, so it keeps
+    // its own path instead of going through the shared `Library::open` below.
+    if let CheatsAction::Run {
+        template,
+        game,
+        command,
+        timeout,
+    } = command
+    {
+        let cancel = game_launcher::agent_run::Canceller::shared();
+        game_launcher::agent_run::install_ctrl_c();
+        let options = agent::RunOptions {
+            data_dir: directory,
+            template: &template,
+            game,
+            command,
+            timeout: std::time::Duration::try_from_secs_f64(timeout * 60.0)
+                .unwrap_or(DEFAULT_TIMEOUT),
+            cancel,
+        };
+        return agent::run(&options);
+    }
     let mut library = Library::open(directory)?;
     match command {
         CheatsAction::List => agent::list(&library),
@@ -302,6 +354,7 @@ fn cheats(directory: &std::path::Path, command: CheatsAction) -> Result<agent::R
             }
             Ok(report)
         }
+        CheatsAction::Run { .. } => unreachable!("the run branch returns above"),
     }
 }
 
@@ -319,6 +372,15 @@ fn report_cheats(report: &agent::Report, json: bool) -> Result<ExitCode> {
                     "{} · 请用 --game ID 选择游戏",
                     item["template"].as_str().unwrap_or_default()
                 );
+            } else if let Some(line) = agent::run_line(&item) {
+                // A run prints its summary line, then the last of its log, which is what the
+                // player needs to see why it ended as it did.
+                println!("{line}");
+                if let Some(log) = item["logPath"].as_str() {
+                    for tail in agent::log_tail(std::path::Path::new(log), 20) {
+                        println!("  {tail}");
+                    }
+                }
             } else {
                 println!("{}", agent::line(item));
             }
@@ -707,8 +769,7 @@ fn dispatch(command: Action, directory: PathBuf) -> Result<ExitCode> {
             }
         }
         Action::Cheats { command, json } => {
-            let report =
-                cheats(&directory, command).unwrap_or_else(|e| agent::Report::failure(&e));
+            let report = cheats(&directory, command).unwrap_or_else(|e| agent::Report::failure(&e));
             return report_cheats(&report, json);
         }
         Action::Track { id, receipt } => track(&std::env::current_dir()?, id, &receipt)?,

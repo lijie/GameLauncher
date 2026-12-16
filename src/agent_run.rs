@@ -13,7 +13,7 @@ pub use headless::{
 mod run;
 pub use run::{
     Busy, CANCELLED_EXIT_CODE, Canceller, DEFAULT_TIMEOUT, Ended, Run, RunRequest, Status,
-    TIMEOUT_EXIT_CODE, start,
+    TIMEOUT_EXIT_CODE, install_ctrl_c, start,
 };
 
 const SETTINGS: &str = "agent.json";
