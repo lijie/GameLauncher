@@ -199,9 +199,21 @@ fn spawn_worker(cli: &Path, directory: &Path, action: &str, receipt: &Path) -> R
     let wide = |value: &OsStr| value.encode_wide().chain([0]).collect::<Vec<u16>>();
     let exe = wide(cli.as_os_str());
     let cwd = wide(directory.as_os_str());
+    // The worker records its own play session, so it gets its own log file.
+    let log = crate::logging::path(directory, "cli");
+    let level = crate::logging::configured_level(directory);
     let mut command = OsString::from(format!("game-launcher {action} \""));
     command.push(receipt);
-    command.push("\"");
+    command.push("\" --log-file \"");
+    command.push(log.as_os_str());
+    command.push("\" --log-level ");
+    command.push(level.label());
+    log::info!(
+        target: "session",
+        "启动工作进程 action={action} receipt={} log={}",
+        receipt.display(),
+        log.display()
+    );
     let mut command = wide(&command);
     let startup = STARTUPINFOW {
         cb: mem::size_of::<STARTUPINFOW>() as u32,
@@ -263,6 +275,7 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
         Ok(Some(started)) => started,
         Ok(None) => return Ok(()),
         Err(error) => {
+            log::error!(target: "session", "启动失败 game={id} · {error:#}");
             let _ = send_receipt::<LaunchOutcome>(receipt_file, Err(format!("{error:#}")));
             // A tool opened before a game that failed to start belongs to this launch.
             tool_session::request_close(owned).settle(Library::open(directory).ok().as_ref());
@@ -272,6 +285,10 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
 
     // Once the session is saved, even an exited caller must not prevent recording.
     let _ = send_receipt(receipt_file, Ok(LaunchOutcome::Launched(receipt)));
+    log::info!(
+        target: "session",
+        "会话开始 game={id} session={session_id} game_pid={game_pid}"
+    );
     let screenshots = crate::screenshots::listen(directory, id, game_pid);
     let mut next_checkpoint = Instant::now() + CHECKPOINT_INTERVAL;
     let exited = loop {
@@ -305,7 +322,16 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
         listener.stop();
     }
     let finished = exited.and_then(|(ended_unix_ms, duration_ms, exit_code)| {
-        library.finish_session(session_id, ended_unix_ms, duration_ms, exit_code)
+        match library.finish_session(session_id, ended_unix_ms, duration_ms, exit_code) {
+            Ok(()) => {
+                log::info!(
+                    target: "session",
+                    "会话结束 game={id} session={session_id} exit_code={exit_code:?} duration_ms={duration_ms}"
+                );
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     });
     if let Err(error) = finished {
         // Whether the game is still running is unknown: leave its tools open, keep their copies.

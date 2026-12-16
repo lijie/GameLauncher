@@ -135,6 +135,7 @@ async fn read(
 
 async fn download(updates: &Updates, data: &Path) -> Result<Option<String>> {
     ensure!(KEY.is_some(), "Updates disabled");
+    log::info!(target: "updates", "检查更新");
     updates.progress.store(0, Ordering::Relaxed);
     let client = reqwest::Client::builder()
         .https_only(true)
@@ -169,6 +170,7 @@ async fn download(updates: &Updates, data: &Path) -> Result<Option<String>> {
     fs::write(stage.path().join("latest.json"), raw)?;
     fs::write(stage.path().join("download.zip"), bytes)?;
     fs::copy(dir.join(FILES[2]), stage.path().join("worker.exe"))?;
+    log::info!(target: "updates", "更新已就绪 version={}", manifest.version);
     *updates.pending.lock().unwrap() = Some(stage);
     Ok(Some(manifest.version))
 }
@@ -176,7 +178,9 @@ async fn download(updates: &Updates, data: &Path) -> Result<Option<String>> {
 pub async fn check_update(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let data = &app.state::<Desktop>().directory;
     download(&app.state::<Updates>(), data).await.map_err(|e| {
-        let _ = fs::write(data.join("update-check.log"), format!("{e:#}"));
+        let text = format!("{e:#}");
+        log::warn!(target: "updates", "检查更新失败 · {text}");
+        let _ = fs::write(data.join("update-check.log"), &text);
         e.to_string()
     })
 }
@@ -192,6 +196,7 @@ pub fn install_update(
     desktop: State<Desktop>,
 ) -> Result<bool, String> {
     let mut pending = state.pending.lock().unwrap();
+    log::info!(target: "updates", "安装更新");
     let stage = pending.as_ref().ok_or("没有待安装的更新")?;
     let mut guard = state.guard.lock().unwrap();
     let file = guard.as_mut().ok_or("正在更新")?;
@@ -206,6 +211,7 @@ pub fn install_update(
         .env("GAME_LAUNCHER_DATA_DIR", &desktop.directory)
         .spawn()
     {
+        log::error!(target: "updates", "无法启动更新程序 · {e}");
         let _ = file.unlock();
         let _ = file.lock_shared();
         return Err(e.to_string());

@@ -14,6 +14,12 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(about = "Windows 游戏启动器原型")]
 struct Cli {
+    /// Write records to this log file. The launcher passes one to the workers it starts.
+    #[arg(long, global = true)]
+    log_file: Option<PathBuf>,
+    /// Log level: off, error, warn, info or debug.
+    #[arg(long, global = true, default_value = "info")]
+    log_level: String,
     #[command(subcommand)]
     command: Action,
 }
@@ -394,9 +400,38 @@ fn save_source(backup: bool, local: bool) -> SaveSource {
 }
 
 fn main() -> Result<ExitCode> {
+    let cli = Cli::parse();
     let directory = data_dir()?;
     let _usage = game_launcher::update::usage(&directory)?;
-    let command = Cli::parse().command;
+    install_logging(&cli);
+    log::info!(
+        target: "cli",
+        "启动 pid={} 参数={:?}",
+        std::process::id(),
+        std::env::args().collect::<Vec<_>>()
+    );
+    match dispatch(cli.command, directory) {
+        Ok(code) => Ok(code),
+        Err(error) => {
+            log::error!(target: "cli", "命令失败 · {error:#}");
+            Err(error)
+        }
+    }
+}
+
+fn install_logging(cli: &Cli) {
+    let Some(file) = cli.log_file.clone().or_else(game_launcher::logging::env_file) else {
+        return;
+    };
+    let level = game_launcher::logging::Level::parse(&cli.log_level)
+        .or_else(game_launcher::logging::env_level)
+        .unwrap_or(game_launcher::logging::Level::Info);
+    if let Err(error) = game_launcher::logging::install(&file, level) {
+        eprintln!("日志不可用 · {error:#}");
+    }
+}
+
+fn dispatch(command: Action, directory: PathBuf) -> Result<ExitCode> {
     match command {
         Action::Add {
             title,

@@ -433,7 +433,7 @@ pub(super) fn cheat_catalog(state: State<'_, Desktop>) -> Result<Catalog, String
     // A resource that cannot be reclaimed stays in the trash and is tried again; the
     // library still opens.
     if let Err(error) = library.purge_expired_cheats(now) {
-        eprintln!("回收站到期清理 · {error:#}");
+        log::warn!(target: "cheats", "回收站到期清理失败 · {error:#}");
     }
     catalog(&library).map_err(|e| format!("{e:#}"))
 }
@@ -559,22 +559,36 @@ fn check_tool(library: &Library, resource: &str, version: &str, clues: &tools::C
 }
 
 async fn blocking<T: Send + 'static>(
+    command: &'static str,
     state: &State<'_, Desktop>,
     operation: impl FnOnce(&Library) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, String> {
     let directory = state.directory.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        Library::open(&directory)
-            .and_then(|db| operation(&db))
-            .map_err(|e| format!("{e:#}"))
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        Library::open(&directory).and_then(|db| operation(&db))
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await;
+    match result {
+        Ok(Ok(value)) => {
+            log::debug!(target: "desktop", "命令 {command} 完成");
+            Ok(value)
+        }
+        Ok(Err(error)) => {
+            let text = format!("{error:#}");
+            log::error!(target: "desktop", "命令 {command} 失败 · {text}");
+            Err(text)
+        }
+        Err(error) => {
+            let text = error.to_string();
+            log::error!(target: "desktop", "命令 {command} 中断 · {text}");
+            Err(text)
+        }
+    }
 }
 
 #[tauri::command]
 pub(super) async fn cheat_engine_status(state: State<'_, Desktop>) -> Result<CheatEngine, String> {
-    blocking(&state, |db| db.cheat_engine(&tools::system_clues())).await
+    blocking("cheat_engine_status", &state, |db| db.cheat_engine(&tools::system_clues())).await
 }
 
 /// `None` returns to automatic discovery. The path stays on this device.
@@ -583,7 +597,7 @@ pub(super) async fn choose_cheat_engine(
     state: State<'_, Desktop>,
     path: Option<PathBuf>,
 ) -> Result<CheatEngine, String> {
-    blocking(&state, move |db| {
+    blocking("choose_cheat_engine", &state, move |db| {
         db.choose_cheat_engine(path.as_deref())?;
         db.cheat_engine(&tools::system_clues())
     })
@@ -602,7 +616,7 @@ pub(super) async fn review_cheat_trust(
     resource: String,
     version: String,
 ) -> Result<TrustReview, String> {
-    blocking(&state, move |db| review_trust(db, &resource, &version)).await
+    blocking("review_cheat_trust", &state, move |db| review_trust(db, &resource, &version)).await
 }
 
 #[tauri::command]
@@ -612,7 +626,7 @@ pub(super) async fn confirm_cheat_trust(
     version: String,
     fingerprint: String,
 ) -> Result<(), String> {
-    blocking(&state, move |db| confirm_trust(db, &resource, &version, &fingerprint)).await
+    blocking("confirm_cheat_trust", &state, move |db| confirm_trust(db, &resource, &version, &fingerprint)).await
 }
 
 #[tauri::command]
@@ -620,7 +634,7 @@ pub(super) async fn revoke_cheat_trust(
     state: State<'_, Desktop>,
     fingerprint: String,
 ) -> Result<(), String> {
-    blocking(&state, move |db| db.revoke_trust(&fingerprint)).await
+    blocking("revoke_cheat_trust", &state, move |db| db.revoke_trust(&fingerprint)).await
 }
 
 #[tauri::command]
@@ -629,12 +643,12 @@ pub(super) async fn check_cheat_tool(
     resource: String,
     version: String,
 ) -> Result<ToolCheck, String> {
-    blocking(&state, move |db| check_tool(db, &resource, &version, &tools::system_clues())).await
+    blocking("check_cheat_tool", &state, move |db| check_tool(db, &resource, &version, &tools::system_clues())).await
 }
 
 #[tauri::command]
 pub(super) async fn cheat_plan(state: State<'_, Desktop>, id: i64) -> Result<tools::CheatPlan, String> {
-    blocking(&state, move |db| db.cheat_plan(id)).await
+    blocking("cheat_plan", &state, move |db| db.cheat_plan(id)).await
 }
 
 /// Only an explicit choice by the player changes this; launches never do.
@@ -644,7 +658,7 @@ pub(super) async fn set_cheat_preference(
     id: i64,
     always: bool,
 ) -> Result<tools::CheatPlan, String> {
-    blocking(&state, move |db| {
+    blocking("set_cheat_preference", &state, move |db| {
         db.set_cheat_preference(id, always)?;
         db.cheat_plan(id)
     })
@@ -672,7 +686,7 @@ pub(super) async fn cheat_history(
     state: State<'_, Desktop>,
     id: i64,
 ) -> Result<Vec<tools::CheatSession>, String> {
-    blocking(&state, move |db| db.cheat_history(id)).await
+    blocking("cheat_history", &state, move |db| db.cheat_history(id)).await
 }
 
 #[tauri::command]
@@ -767,7 +781,7 @@ pub(super) async fn export_cheats(
     scope: ExportScope,
     folder: PathBuf,
 ) -> Result<ExportDone, String> {
-    blocking(&state, move |db| export_into(db, &scope, &folder)).await
+    blocking("export_cheats", &state, move |db| export_into(db, &scope, &folder)).await
 }
 
 /// Imports a migration export, or with `write` off reports what importing would do.

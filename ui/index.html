@@ -22,10 +22,10 @@
       <div class="toolbar-material" aria-hidden="true"></div>
       <h1>游戏库</h1>
       <div class="toolbar-actions">
-        <button id="open-cheats" class="action" type="button" data-tauri-drag-region="false">金手指</button>
+        <input id="search" type="search" aria-label="搜索游戏" placeholder="搜索游戏" data-tauri-drag-region="false" disabled>
         <button id="toolbar-more" class="action game-more" type="button" aria-label="游戏库的更多操作" aria-expanded="false" aria-controls="toolbar-options">...</button>
         <div id="toolbar-options" role="group" aria-label="游戏库的更多操作" data-tauri-drag-region="false" hidden>
-          <input id="search" type="search" aria-label="搜索游戏" placeholder="搜索游戏" disabled>
+          <button id="open-cheats" class="action" type="button">金手指</button>
           <button id="show-archive" class="action" type="button" aria-pressed="false">已归档</button>
           <button id="sync-library" class="action" type="button">Drive 设置</button>
           <button id="online-cover-settings" class="action" type="button">在线封面设置</button>
@@ -54,10 +54,10 @@
         <h2 id="selected-title"></h2>
         <div id="selected-actions" class="selected-actions">
           <button id="play-game" class="action primary" type="button" aria-describedby="play-reason">PlayGame</button>
-          <button id="game-cheats" class="action" type="button">金手指</button>
           <div class="game-more-control">
             <button id="game-more" class="action game-more" type="button" aria-label="当前游戏的更多操作" aria-controls="game-actions" aria-expanded="false">...</button>
             <div id="game-actions" class="game-actions" role="group" aria-label="当前游戏的操作" hidden></div>
+            <div id="game-cheat-menu" class="game-actions game-cheat-menu" role="group" aria-label="当前游戏的金手指" hidden></div>
           </div>
         </div>
         <p id="play-reason" hidden></p>
@@ -76,7 +76,13 @@
     <dialog id="updates" aria-labelledby="update-heading">
       <form method="dialog">
         <h2 id="update-heading">游戏启动器</h2>
-        <label><input type="checkbox"> 自动检查并安装更新</label>
+        <label><input id="automatic-updates" type="checkbox"> 自动检查并安装更新</label>
+        <fieldset id="log-fields">
+          <legend>日志</legend>
+          <label><input id="verbose-logging" type="checkbox"> 记录详细日志，排查问题时使用</label>
+          <output id="log-folder" aria-live="polite"></output>
+          <button type="button" class="action" id="open-logs">打开日志文件夹</button>
+        </fieldset>
         <output aria-live="polite"></output>
         <div>
           <button type="button" class="action" id="release-page">更新日志与下载</button>

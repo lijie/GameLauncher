@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod cheats;
+mod logs;
 mod online_covers;
 mod reference;
 mod updates;
@@ -102,7 +103,7 @@ async fn add_game(
             Ok(selection) => selection,
             Err(result) => return Ok(result),
         };
-    let game = run_operation(state.directory.clone(), move |directory| {
+    let game = run_operation("add_game", state.directory.clone(), move |directory| {
         Library::open(directory)?.add_with_cover(title, installation, cover)
     })
     .await?;
@@ -134,7 +135,7 @@ async fn edit_game(
         Err(result) => return Ok(result),
     };
     edit.cover = cover;
-    let game = run_operation(state.directory.clone(), move |directory| {
+    let game = run_operation("edit_game", state.directory.clone(), move |directory| {
         Library::open(directory)?.edit(id, edit)
     })
     .await?;
@@ -146,7 +147,7 @@ async fn edit_game(
 
 #[tauri::command]
 async fn set_archived(state: State<'_, Desktop>, id: i64, archived: bool) -> Result<(), String> {
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("set_archived", state.directory.clone(), move |directory| {
         Library::open(directory)?.set_archived(id, archived)
     })
     .await
@@ -220,7 +221,7 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
 
 #[tauri::command]
 async fn screenshot_settings(state: State<'_, Desktop>) -> Result<screenshots::Settings, String> {
-    run_operation(state.directory.clone(), screenshots::Settings::load).await
+    run_operation("screenshot_settings", state.directory.clone(), screenshots::Settings::load).await
 }
 
 #[tauri::command]
@@ -228,12 +229,12 @@ async fn save_screenshot_settings(
     state: State<'_, Desktop>,
     settings: screenshots::Settings,
 ) -> Result<(), String> {
-    run_operation(state.directory.clone(), move |data| settings.save(data)).await
+    run_operation("save_screenshot_settings", state.directory.clone(), move |data| settings.save(data)).await
 }
 
 #[tauri::command]
 async fn open_screenshots(state: State<'_, Desktop>, id: i64) -> Result<(), String> {
-    run_operation(state.directory.clone(), move |data| -> anyhow::Result<()> {
+    run_operation("open_screenshots", state.directory.clone(), move |data| -> anyhow::Result<()> {
         let folder = screenshots::folder(data, id)?;
         std::process::Command::new("explorer.exe").arg(folder).spawn()?;
         Ok(())
@@ -242,7 +243,7 @@ async fn open_screenshots(state: State<'_, Desktop>, id: i64) -> Result<(), Stri
 
 #[tauri::command]
 async fn drive_settings(state: State<'_, Desktop>) -> Result<DriveSettings, String> {
-    run_operation(state.directory.clone(), |directory| {
+    run_operation("drive_settings", state.directory.clone(), |directory| {
         Library::open(directory)?.drive_settings()
     })
     .await
@@ -253,7 +254,7 @@ async fn drive_configure(
     state: State<'_, Desktop>,
     root: Option<PathBuf>,
 ) -> Result<DriveSync, String> {
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("drive_configure", state.directory.clone(), move |directory| {
         Library::open(directory)?.configure_drive(root)?;
         sync_drive(directory)
     })
@@ -262,7 +263,7 @@ async fn drive_configure(
 
 #[tauri::command]
 async fn drive_sync(state: State<'_, Desktop>) -> Result<DriveSync, String> {
-    run_operation(state.directory.clone(), sync_drive).await
+    run_operation("drive_sync", state.directory.clone(), sync_drive).await
 }
 
 #[tauri::command]
@@ -272,7 +273,7 @@ async fn link_game(
     target: i64,
     choice: Option<InstallationChoice>,
 ) -> Result<DriveSync, String> {
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("link_game", state.directory.clone(), move |directory| {
         associate_game(directory, source, target, choice)?;
         sync_drive(directory)
     })
@@ -287,7 +288,7 @@ async fn launch_game(
     tool: Option<ToolRequest>,
 ) -> Result<LaunchOutcome, String> {
     let cli = state.cli.clone();
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("launch_game", state.directory.clone(), move |directory| {
         launch_with_tool(
             &cli,
             directory,
@@ -299,20 +300,33 @@ async fn launch_game(
     .await
 }
 
-async fn run_operation<T: Send + 'static, E: std::fmt::Display>(
+async fn run_operation<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
+    command: &'static str,
     directory: PathBuf,
     operation: impl FnOnce(&Path) -> Result<T, E> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        operation(&directory).map_err(|error| format!("{error:#}"))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    let result = tauri::async_runtime::spawn_blocking(move || operation(&directory)).await;
+    match result {
+        Ok(Ok(value)) => {
+            log::debug!(target: "desktop", "命令 {command} 完成");
+            Ok(value)
+        }
+        Ok(Err(error)) => {
+            let text = format!("{error:#}");
+            log::error!(target: "desktop", "命令 {command} 失败 · {text}");
+            Err(text)
+        }
+        Err(error) => {
+            let text = error.to_string();
+            log::error!(target: "desktop", "命令 {command} 中断 · {text}");
+            Err(text)
+        }
+    }
 }
 
 #[tauri::command]
 async fn save_status(state: State<'_, Desktop>, id: i64) -> Result<SaveStatus, String> {
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("save_status", state.directory.clone(), move |directory| {
         read_save_status(directory, id)
     })
     .await
@@ -324,7 +338,7 @@ async fn save_legacy_folder(
     id: i64,
     folder: PathBuf,
 ) -> Result<DriveSync, String> {
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("save_legacy_folder", state.directory.clone(), move |directory| {
         configure_save_sync(directory, id, Some(folder))?;
         sync_drive(directory)
     })
@@ -337,7 +351,7 @@ async fn save_versions(
     id: i64,
     source: SaveSource,
 ) -> Result<Vec<SaveVersion>, String> {
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("save_versions", state.directory.clone(), move |directory| {
         list_save_versions(directory, id, source)
     })
     .await
@@ -345,7 +359,7 @@ async fn save_versions(
 
 #[tauri::command]
 async fn save_snapshot(state: State<'_, Desktop>, id: i64) -> Result<SaveVersion, String> {
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("save_snapshot", state.directory.clone(), move |directory| {
         snapshot_game(directory, id)
     })
     .await
@@ -358,7 +372,7 @@ async fn save_restore_launch(
     selection: RestoreSelection,
 ) -> Result<(), String> {
     let cli = state.cli.clone();
-    run_operation(state.directory.clone(), move |directory| {
+    run_operation("save_restore_launch", state.directory.clone(), move |directory| {
         restore_and_launch(&cli, directory, id, &selection).map(|_| ())
     })
     .await
@@ -424,7 +438,9 @@ fn set_window_corner_preference(window: &WebviewWindow) {
 
 fn main() {
     let started = Instant::now();
+    logs::hook();
     let directory = data_dir().expect("Find the game library directory");
+    logs::init(&directory);
     let updates = updates::Updates::open(&directory).expect("Acquire launcher lock");
     let library = Library::open(&directory).expect("Open the game library");
     let database_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -551,15 +567,22 @@ fn main() {
             updates::update_progress,
             updates::install_update,
             updates::release_page,
+            logs::log_settings,
+            logs::save_log_level,
+            logs::open_logs,
+            logs::ui_log,
             library_ready
         ])
         .build(tauri::generate_context!())
         .expect("Build the desktop game launcher")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Some(reference) = app.try_state::<reference::Reference>()
-            {
-                let _ = reference.persist();
+            if let tauri::RunEvent::Exit = event {
+                log::info!(target: "desktop", "退出");
+                if let Some(reference) = app.try_state::<reference::Reference>()
+                    && let Err(error) = reference.persist()
+                {
+                    log::warn!(target: "reference", "速查窗口状态未保存 · {error:#}");
+                }
             }
         });
 }

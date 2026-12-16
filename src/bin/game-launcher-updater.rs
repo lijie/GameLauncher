@@ -157,7 +157,19 @@ fn main() -> Result<()> {
         "Invalid staging directory"
     );
     let data = data_dir()?;
+    let _ = game_launcher::logging::install(
+        &game_launcher::logging::path(&data, "updater"),
+        game_launcher::logging::configured_level(&data),
+    );
+    log::info!(
+        target: "updater",
+        "启动 root={} stage={} data={}",
+        root.display(),
+        stage.display(),
+        data.display()
+    );
     if let Err(e) = run(&root, stage, &data) {
+        log::error!(target: "updater", "更新失败 · {e:#}");
         fs::write(data.join("update-error.log"), format!("{e:#}\n{stage:?}"))?;
         if !stage.join("replacing").exists() || stage.join("restored").exists() {
             Command::new(root.join(FILES[0]))

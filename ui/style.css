@@ -250,7 +250,7 @@ option { background: var(--panel); color: var(--ink); }
   box-shadow: inset 0 1px var(--rim), 0 10px 24px var(--shadow);
 }
 
-#toolbar-options .liquid-field { margin-bottom: 4px; }
+.toolbar-actions > .liquid-field:has(> #search) { width: clamp(160px, 24vw, 280px); }
 
 #toolbar-options > .action {
   border-color: transparent;
@@ -512,6 +512,11 @@ main { padding-bottom: clamp(24px, 5vw, 64px); }
 }
 
 .game-actions.opens-up { top: auto; bottom: calc(100% + 8px); }
+.game-cheat-menu { z-index: 2; top: auto; right: auto; }
+.cheat-trigger { display: flex; align-items: center; gap: 6px; }
+.cheat-trigger[aria-expanded="true"] { background: var(--control-raised); }
+.cheat-mark { color: var(--accent); font-size: .75rem; }
+.cheat-arrow { margin-inline-start: auto; padding-inline-start: 12px; color: var(--muted); }
 
 .game-action {
   min-height: 36px;

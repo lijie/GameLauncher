@@ -5,7 +5,10 @@ export async function startUpdates(isBusy: () => boolean): Promise<void> {
   const [version, enabled, result] = await invoke<[string, boolean, string]>("update_start");
   const dialog = document.querySelector<HTMLDialogElement>("#updates")!;
   const check = dialog.querySelector<HTMLButtonElement>("#check-update")!;
-  const toggle = dialog.querySelector<HTMLInputElement>("input")!;
+  const toggle = dialog.querySelector<HTMLInputElement>("#automatic-updates")!;
+  const verbose = dialog.querySelector<HTMLInputElement>("#verbose-logging")!;
+  const logFolder = dialog.querySelector<HTMLElement>("#log-folder")!;
+  const openLogs = dialog.querySelector<HTMLButtonElement>("#open-logs")!;
   const info = dialog.querySelector<HTMLElement>("output")!;
   const notice = document.querySelector<HTMLButtonElement>("#update-notice")!;
   const key = "automatic-updates";
@@ -18,6 +21,20 @@ export async function startUpdates(isBusy: () => boolean): Promise<void> {
     catch { show("无法保存更新偏好", false); }
   };
   dialog.querySelector("h2")!.textContent = "游戏启动器 v" + version;
+  const log = await invoke<{ level: string; folder: string }>("log_settings");
+  verbose.checked = log.level === "debug";
+  logFolder.textContent = log.folder;
+  verbose.onchange = async () => {
+    try {
+      const level = await invoke<string>("save_log_level", { level: verbose.checked ? "debug" : "info" });
+      verbose.checked = level === "debug";
+      show(level === "debug" ? "已开启详细日志" : "已恢复常规日志", false);
+    } catch (error) {
+      verbose.checked = !verbose.checked;
+      show("无法保存日志设置 · " + String(error), false);
+    }
+  };
+  openLogs.onclick = () => void invoke("open_logs");
   document.querySelector<HTMLButtonElement>("#about-updates")!.onclick = () => dialog.showModal();
   dialog.querySelector<HTMLButtonElement>("#release-page")!.onclick = () => void invoke("release_page");
   notice.onclick = () => { notice.hidden = true; dialog.showModal(); };

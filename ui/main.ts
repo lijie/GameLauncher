@@ -132,7 +132,25 @@ declare global {
   }
 }
 
-const { invoke } = window.__TAURI__.core;
+// Tauri freezes the objects it exposes, so the wrapper goes on a fresh global instead of
+// replacing `core.invoke` in place.
+const tauri = window.__TAURI__;
+const rawInvoke = tauri.core.invoke.bind(tauri.core) as <T>(command: string, args?: object) => Promise<T>;
+// Anything the page cannot show itself goes to the same log the desktop writes, so a failed
+// button press leaves a trace even when no form is open.
+const report = (level: string, message: string): void => {
+  void rawInvoke("ui_log", { level, message }).catch(() => {});
+};
+const invoke = <T,>(command: string, args?: object): Promise<T> =>
+  rawInvoke<T>(command, args).catch((error: unknown) => {
+    report("error", "命令 " + command + " 失败 · " + String(error));
+    throw error;
+  });
+window.__TAURI__ = { ...tauri, core: { ...tauri.core, invoke } };
+window.addEventListener("error", event =>
+  report("error", "页面异常 · " + event.message + " @ " + event.filename + ":" + event.lineno));
+window.addEventListener("unhandledrejection", event =>
+  report("error", "未处理的 Promise 拒绝 · " + String(event.reason)));
 mountScreenshots();
 const library = document.querySelector<HTMLDivElement>("#library")!;
 const search = document.querySelector<HTMLInputElement>("#search")!;
@@ -149,7 +167,6 @@ function setToolbarOptionsOpen(open: boolean): void {
 toolbarMore.addEventListener("click", () => {
   const open = toolbarOptions.hidden;
   setToolbarOptionsOpen(open);
-  if (open) search.focus();
 });
 toolbarOptions.addEventListener("click", event => {
   if (!(event.target instanceof Element) || !event.target.closest("button")) return;
@@ -192,6 +209,7 @@ const playGame = document.querySelector<HTMLButtonElement>("#play-game")!;
 const playReason = document.querySelector<HTMLParagraphElement>("#play-reason")!;
 const moreActions = document.querySelector<HTMLButtonElement>("#game-more")!;
 const gameActions = document.querySelector<HTMLDivElement>("#game-actions")!;
+const cheatMenu = document.querySelector<HTMLDivElement>("#game-cheat-menu")!;
 const gameAdded = document.querySelector("#game-added")!;
 const gameLastPlayed = document.querySelector("#game-last-played")!;
 const gameTotalPlayed = document.querySelector("#game-total-played")!;
@@ -719,13 +737,12 @@ function gameAction(game: Game, label: string, onClick: () => void): HTMLButtonE
   return button;
 }
 
-const gameCheats = document.querySelector<HTMLButtonElement>("#game-cheats")!;
 const cheats = mountCheats(() => {
   for (const card of library.querySelectorAll<HTMLElement>(".game")) {
     cheats.decorate(card.querySelector(".game-entry")!, Number(card.dataset.gameId));
   }
   if (selectedGame) {
-    gameCheats.title = cheats.summary(selectedGame.id);
+    labelCheatTrigger(selectedGame);
     void refreshCheatPlan(selectedGame);
   }
 });
@@ -737,7 +754,7 @@ function showCheatPlan(game: Game): void {
   playGame.setAttribute("aria-label", (always ? "使用金手指启动 " : "正常启动 ") + game.title);
   playGame.title = always ? "本机设置为始终使用金手指启动" : "";
   setSaveNotice(cheatLaunchNote, !plan?.always || playGame.disabled ? ""
-    : plan.tool ? "本机设置为始终使用金手指启动 · " + plan.tool.name + "。可在「...」中单次正常启动。"
+    : plan.tool ? "本机设置为始终使用金手指启动 · " + plan.tool.name + "。可在「...」›「金手指」中单次正常启动。"
       : "本机设置为始终使用金手指启动，但" + (plan.reason ?? "默认金手指不可用") + "，将正常启动。");
 }
 
@@ -774,7 +791,6 @@ async function openToolWhileRunning(game: Game, tool: ToolRequest & { name: stri
     status.textContent = "未能打开金手指 · " + String(error);
   }
 }
-gameCheats.onclick = () => { if (selectedGame) cheats.open(selectedGame.id); };
 
 function gameCard(game: GameOverview): HTMLElement {
   const card = document.createElement("article");
@@ -816,6 +832,7 @@ function gameCard(game: GameOverview): HTMLElement {
 }
 
 function setGameActionsOpen(open: boolean): void {
+  setCheatMenuOpen(false);
   gameActions.hidden = !open;
   moreActions.setAttribute("aria-expanded", String(open));
   if (open) positionGameActions();
@@ -831,8 +848,110 @@ function positionGameActions(): void {
   gameActions.style.maxHeight = Math.max(0, opensUp ? above : below) + "px";
 }
 
+/** Opens the cheat submenu beside the game menu; it is a sibling so the menu's scrolling never clips it. */
+const cheatTrigger = document.createElement("button");
+cheatTrigger.className = "game-action cheat-trigger";
+cheatTrigger.type = "button";
+cheatTrigger.setAttribute("aria-controls", cheatMenu.id);
+cheatTrigger.setAttribute("aria-expanded", "false");
+const cheatTriggerMark = document.createElement("span");
+cheatTriggerMark.className = "cheat-mark";
+cheatTriggerMark.textContent = "✦";
+cheatTriggerMark.setAttribute("aria-hidden", "true");
+const cheatTriggerArrow = document.createElement("span");
+cheatTriggerArrow.className = "cheat-arrow";
+cheatTriggerArrow.textContent = "›";
+cheatTriggerArrow.setAttribute("aria-hidden", "true");
+cheatTrigger.append("金手指", cheatTriggerMark, cheatTriggerArrow);
+let cheatMenuTimer = 0;
+let cheatMenuHoverOpenedAt = 0;
+
+function labelCheatTrigger(game: Game): void {
+  const summary = cheats.summary(game.id);
+  cheatTrigger.title = summary;
+  cheatTriggerMark.hidden = !summary;
+  cheatTrigger.setAttribute("aria-label", game.title + " · 金手指" + (summary ? " · " + summary : ""));
+}
+
+function setCheatMenuOpen(open: boolean, focusFirst = false): void {
+  window.clearTimeout(cheatMenuTimer);
+  if (open && gameActions.hidden) open = false;
+  cheatMenu.hidden = !open;
+  cheatTrigger.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  positionCheatMenu();
+  if (focusFirst) cheatMenu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+}
+
+/** Prefers the left of the game menu, which is anchored to the right, and flips right when there is no room. */
+function positionCheatMenu(): void {
+  if (cheatMenu.hidden) return;
+  const margin = 8;
+  const gap = 4;
+  cheatMenu.style.maxHeight = Math.max(0, window.innerHeight - margin * 2) + "px";
+  const host = (cheatMenu.offsetParent ?? document.body).getBoundingClientRect();
+  const menu = gameActions.getBoundingClientRect();
+  const anchor = cheatTrigger.getBoundingClientRect();
+  const width = cheatMenu.offsetWidth;
+  const height = cheatMenu.offsetHeight;
+  const leftRoom = menu.left - gap - margin;
+  const rightRoom = window.innerWidth - margin - menu.right - gap;
+  const left = width <= leftRoom || leftRoom >= rightRoom
+    ? Math.max(margin, menu.left - gap - width)
+    : Math.min(menu.right + gap, window.innerWidth - margin - width);
+  const top = Math.max(margin, Math.min(anchor.top - 5, window.innerHeight - margin - height));
+  cheatMenu.style.left = left - host.left + "px";
+  cheatMenu.style.top = top - host.top + "px";
+}
+
+cheatTrigger.addEventListener("click", event => {
+  // A mouse click right after hover opened the submenu should not immediately close it again.
+  if (!cheatMenu.hidden && event.detail > 0 && performance.now() - cheatMenuHoverOpenedAt < 500) return;
+  const open = cheatMenu.hidden;
+  setCheatMenuOpen(open, open && event.detail === 0);
+});
+cheatTrigger.addEventListener("keydown", event => {
+  if (event.key !== "ArrowRight" || event.isComposing) return;
+  event.preventDefault();
+  setCheatMenuOpen(true, true);
+});
+cheatTrigger.addEventListener("pointerenter", event => {
+  if (event.pointerType !== "mouse") return;
+  window.clearTimeout(cheatMenuTimer);
+  if (!cheatMenu.hidden) return;
+  cheatMenuTimer = window.setTimeout(() => {
+    cheatMenuHoverOpenedAt = performance.now();
+    setCheatMenuOpen(true);
+  }, 150);
+});
+cheatTrigger.addEventListener("pointerleave", () => {
+  if (cheatMenu.hidden) window.clearTimeout(cheatMenuTimer);
+});
+// Moving to another item closes the submenu after a grace period, so a diagonal path toward it survives.
+gameActions.addEventListener("pointerover", event => {
+  if (cheatMenu.hidden || !(event.target instanceof Element)) return;
+  const item = event.target.closest(".game-action");
+  if (!item || item === cheatTrigger) return;
+  window.clearTimeout(cheatMenuTimer);
+  cheatMenuTimer = window.setTimeout(() => setCheatMenuOpen(false), 300);
+});
+cheatMenu.addEventListener("pointerenter", () => window.clearTimeout(cheatMenuTimer));
+gameActions.addEventListener("focusin", event => {
+  if (event.target !== cheatTrigger) setCheatMenuOpen(false);
+});
+gameActions.addEventListener("scroll", positionCheatMenu);
+cheatMenu.addEventListener("keydown", event => {
+  if ((event.key !== "ArrowLeft" && event.key !== "Escape") || event.isComposing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  setCheatMenuOpen(false);
+  cheatTrigger.focus();
+});
+
 function renderGameActions(game: Game): void {
-  const actions = [gameAction(game, "游玩记录", () => { void showPlayHistory(game); })];
+  labelCheatTrigger(game);
+  const actions = [cheatTrigger, gameAction(game, "游玩记录", () => { void showPlayHistory(game); })];
+  const cheatActions = [gameAction(game, "管理金手指", () => cheats.open(game.id))];
   const plan = cheatPlans.get(game.id);
   const tool = plan?.tool ?? null;
   const blocked = showingArchive ? "游戏已归档" : !game.installed ? "未配置本机安装" : "";
@@ -849,10 +968,10 @@ function renderGameActions(game: Game): void {
   const launch = (with_tool: boolean) => () => {
     if (!launchingSelected && !playGame.disabled) void launchSelected(game, with_tool ? tool : null);
   };
-  actions.push(plan?.always && tool
+  cheatActions.push(plan?.always && tool
     ? guarded("本次正常启动", blocked, launch(false))
     : guarded("本次使用金手指启动" + (tool ? " · " + tool.name : ""), toolReason, launch(true)));
-  actions.push(guarded("打开金手指（游戏运行中）", toolReason, () => {
+  cheatActions.push(guarded("打开金手指（游戏运行中）", toolReason, () => {
     if (tool) void openToolWhileRunning(game, tool);
   }));
   const always = guarded(plan?.always ? "取消始终使用金手指（本机）" : "始终使用金手指启动（本机）", blocked, () => {
@@ -867,9 +986,8 @@ function renderGameActions(game: Game): void {
     }, error => { status.textContent = "无法保存启动偏好 · " + String(error); });
   });
   always.setAttribute("aria-pressed", String(Boolean(plan?.always)));
-  actions.push(always);
-  actions.push(gameAction(game, "管理金手指", () => cheats.open(game.id)));
-  actions.push(gameAction(game, "金手指速查", () => {
+  cheatActions.push(always);
+  cheatActions.push(gameAction(game, "金手指速查", () => {
     void invoke("reference_open", { game: game.id }).catch(error => {
       status.textContent = "无法打开金手指速查 · " + String(error);
     });
@@ -881,7 +999,7 @@ function renderGameActions(game: Game): void {
     button.disabled = true;
     button.title = reason;
     button.setAttribute("aria-label", label + " · " + reason);
-    actions.push(button);
+    cheatActions.push(button);
   }
   actions.push(gameAction(game, "打开截图文件夹", () => {
     void invoke("open_screenshots", { id: game.id }).catch(error => {
@@ -905,6 +1023,8 @@ function renderGameActions(game: Game): void {
     void changeArchiveStatus(game, archiveEntry, archiveAction);
   }));
   gameActions.replaceChildren(...actions);
+  cheatMenu.replaceChildren(...cheatActions);
+  positionCheatMenu();
 }
 
 function gameCardButton(id: number | undefined): HTMLButtonElement | null {
@@ -953,7 +1073,7 @@ function selectGame(game: GameOverview | undefined): void {
     return;
   }
   selectedTitle.textContent = game.title;
-  gameCheats.title = cheats.summary(game.id);
+  labelCheatTrigger(game);
   gameAdded.textContent = game.added_unix_ms === null ? "未知" : playedDate.format(game.added_unix_ms);
   const reason = showingArchive ? "游戏已归档" : game.installed ? "" : "未配置本机安装";
   playGame.disabled = Boolean(reason);
@@ -974,7 +1094,10 @@ function selectGame(game: GameOverview | undefined): void {
 }
 
 moreActions.addEventListener("click", () => setGameActionsOpen(gameActions.hidden));
-window.addEventListener("resize", positionGameActions);
+window.addEventListener("resize", () => {
+  positionGameActions();
+  positionCheatMenu();
+});
 selectedActions.addEventListener("keydown", event => {
   if (event.key !== "Escape" || gameActions.hidden) return;
   event.preventDefault();
@@ -1153,7 +1276,6 @@ search.addEventListener("input", () => { renderLibrary(); });
 search.addEventListener("keydown", event => {
   if (event.key !== "Enter" || event.isComposing) return;
   event.preventDefault();
-  setToolbarOptionsOpen(false);
   (gameCardButton(selectedGame?.id) ?? toolbarMore).focus();
 });
 window.setInterval(() => { void checkLibraryActivity(); }, 2000);

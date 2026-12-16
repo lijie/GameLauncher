@@ -114,7 +114,10 @@ pub(crate) fn configure_cover_key(key: Option<String>) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn open_cover_key_page() -> Result<(), String> {
     open_fixed_page("https://www.steamgriddb.com/profile/preferences/api")
-        .map_err(|_| "无法打开 SteamGridDB API 设置页".into())
+        .map_err(|_| {
+            log::warn!(target: "covers", "无法打开 SteamGridDB API 设置页");
+            "无法打开 SteamGridDB API 设置页".to_owned()
+        })
 }
 
 /// Open a fixed, compiled-in web page in the default browser.
@@ -148,7 +151,10 @@ fn client() -> Result<&'static Client, LookupError> {
                 .build()
         })
         .as_ref()
-        .map_err(|_| LookupError::request("无法初始化在线封面连接"))
+        .map_err(|error| {
+            log::warn!(target: "covers", "无法初始化在线封面连接 · {error}");
+            LookupError::request("无法初始化在线封面连接")
+        })
 }
 
 async fn read_body(mut response: Response, limit: usize) -> Result<Vec<u8>, LookupError> {
@@ -156,7 +162,10 @@ async fn read_body(mut response: Response, limit: usize) -> Result<Vec<u8>, Look
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| LookupError::request("无法读取 SteamGridDB 响应"))?
+        .map_err(|error| {
+            log::warn!(target: "covers", "无法读取 SteamGridDB 响应 · {error}");
+            LookupError::request("无法读取 SteamGridDB 响应")
+        })?
     {
         if chunk.len() > limit - body.len() {
             return Err(LookupError::request("SteamGridDB 响应过大"));
@@ -174,14 +183,20 @@ struct ApiResponse<T> {
 
 async fn api_list<T: DeserializeOwned>(url: Url) -> Result<Vec<T>, LookupError> {
     let key = api_key()
-        .map_err(|_| LookupError::configuration("无法读取本机 API Key"))?
+        .map_err(|error| {
+            log::warn!(target: "covers", "无法读取本机 API Key · {error}");
+            LookupError::configuration("无法读取本机 API Key")
+        })?
         .ok_or_else(|| LookupError::configuration("请先配置 SteamGridDB API Key"))?;
     let response = client()?
         .get(url)
         .bearer_auth(key)
         .send()
         .await
-        .map_err(|_| LookupError::request("无法连接 SteamGridDB，请重试"))?;
+        .map_err(|error| {
+            log::warn!(target: "covers", "无法连接 SteamGridDB，请重试 · {error}");
+            LookupError::request("无法连接 SteamGridDB，请重试")
+        })?;
     match response.status() {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             return Err(LookupError::configuration(
@@ -196,7 +211,10 @@ async fn api_list<T: DeserializeOwned>(url: Url) -> Result<Vec<T>, LookupError> 
     }
     let body = read_body(response, 1024 * 1024).await?;
     let result: ApiResponse<T> = serde_json::from_slice(&body)
-        .map_err(|_| LookupError::request("无法解析 SteamGridDB 的查找结果"))?;
+        .map_err(|error| {
+            log::warn!(target: "covers", "无法解析 SteamGridDB 的查找结果 · {error}");
+            LookupError::request("无法解析 SteamGridDB 的查找结果")
+        })?;
     if !result.success {
         return Err(LookupError::request("SteamGridDB 暂时无法完成查找，请重试"));
     }
@@ -290,15 +308,24 @@ async fn download_cover(url: Url) -> Result<CoverImage, LookupError> {
         .get(url)
         .send()
         .await
-        .map_err(|_| LookupError::request("无法下载在线封面"))?;
+        .map_err(|error| {
+            log::warn!(target: "covers", "无法下载在线封面 · {error}");
+            LookupError::request("无法下载在线封面")
+        })?;
     if !response.status().is_success() {
         return Err(LookupError::request("无法下载在线封面"));
     }
     let bytes = read_body(response, MAX_IMAGE).await?;
     tauri::async_runtime::spawn_blocking(move || CoverImage::from_bytes(bytes))
         .await
-        .map_err(|_| LookupError::request("无法读取在线封面"))?
-        .map_err(|_| LookupError::request("在线封面不是可用的 JPEG 或 PNG 图片"))
+        .map_err(|error| {
+            log::warn!(target: "covers", "无法读取在线封面 · {error}");
+            LookupError::request("无法读取在线封面")
+        })?
+        .map_err(|error| {
+            log::warn!(target: "covers", "在线封面不是可用的 JPEG 或 PNG 图片 · {error}");
+            LookupError::request("在线封面不是可用的 JPEG 或 PNG 图片")
+        })
 }
 
 pub(crate) async fn resolve_selection(

@@ -68,7 +68,9 @@ pub(super) fn setup(app: &AppHandle, data: PathBuf) {
     let hotkey = Hotkey::spawn(move || {
         let handle = handle.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _ = toggle(&handle);
+            if let Err(error) = toggle(&handle) {
+                log::warn!(target: "reference", "速查窗口切换失败 · {error:#}");
+            }
         });
     });
     app.manage(Reference {
@@ -111,7 +113,9 @@ fn report_fullscreen(app: &AppHandle, fullscreen: bool) -> tauri::Result<()> {
 fn hide(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     remember(app, window);
     window.hide()?;
-    let _ = app.state::<Reference>().persist();
+    if let Err(error) = app.state::<Reference>().persist() {
+        log::warn!(target: "reference", "速查窗口状态未保存 · {error:#}");
+    }
     Ok(())
 }
 
@@ -143,7 +147,9 @@ fn window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         }
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = hide(&handle, &events);
+            if let Err(error) = hide(&handle, &events) {
+                log::warn!(target: "reference", "关闭速查窗口失败 · {error:#}");
+            }
         }
         _ => {}
     });
@@ -180,7 +186,9 @@ fn persist_when_still(app: &AppHandle) {
         thread::sleep(Duration::from_millis(600));
         let state = handle.state::<Reference>();
         if state.moves.load(Ordering::Relaxed) == generation {
-            let _ = state.persist();
+            if let Err(error) = state.persist() {
+                log::warn!(target: "reference", "速查窗口状态未保存 · {error:#}");
+            }
         }
     });
 }
@@ -242,7 +250,9 @@ fn show_without_focus(window: &WebviewWindow) {
             ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
         },
         Err(_) => {
-            let _ = window.show();
+            if let Err(error) = window.show() {
+                log::warn!(target: "reference", "显示速查窗口失败 · {error}");
+            }
         }
     }
 }
