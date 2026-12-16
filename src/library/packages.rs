@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
 mod copies;
 mod input;
+pub mod migration;
 pub use copies::{CopyReview, RuntimeCopy};
 use input::{LIMIT, check_files, read_disk};
 
@@ -1044,19 +1045,25 @@ impl Library {
                 .unwrap_or_default(),
             None => anyhow::bail!("请选择资源版本"),
         };
-        let metadata = data.imported_metadata.clone().unwrap_or(metadata);
         ensure!(!out.try_exists()?, "导出目标已存在");
         let stage = tempfile::tempdir_in(out.parent().context("缺少目标目录")?)?;
-        self.write_originals(&data.files, stage.path())?;
+        self.write_package(metadata, data, stage.path())?;
+        fs::rename(stage.path(), out)?;
+        Ok(())
+    }
+
+    /// Write one version as a v1 package into the empty folder `root`: its originals, its
+    /// README and a manifest in the release's own metadata.
+    fn write_package(&self, metadata: Metadata, data: VersionData, root: &Path) -> Result<()> {
+        let metadata = data.imported_metadata.clone().unwrap_or(metadata);
+        self.write_originals(&data.files, root)?;
         let readme = data.readme.clone();
         let m = manifest(metadata, data);
         if let Some(readme) = readme {
-            fs::File::create_new(stage.path().join("README.md"))?.write_all(readme.as_bytes())?;
+            fs::File::create_new(root.join("README.md"))?.write_all(readme.as_bytes())?;
         }
         m.validate()?;
-        fs::File::create_new(stage.path().join("manifest.json"))?
-            .write_all(&m.portable_bytes()?)?;
-        fs::rename(stage.path(), out)?;
+        fs::File::create_new(root.join("manifest.json"))?.write_all(&m.portable_bytes()?)?;
         Ok(())
     }
 }

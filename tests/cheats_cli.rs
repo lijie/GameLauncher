@@ -451,3 +451,67 @@ fn exported_packages_import_offline_and_the_output_is_never_overwritten() {
     let info = ok(other.path(), &["info", copy]);
     assert_eq!(info["items"][0]["versions"][0]["files"], json!(["Trainer.exe", "data/config.ini"]));
 }
+
+#[test]
+fn migration_exports_of_a_game_or_the_library_import_offline_with_their_history() {
+    let data = TempDir::new().unwrap();
+    let clean = TempDir::new().unwrap();
+    let packages = TempDir::new().unwrap();
+    let game = add_game(data.path(), "示例游戏");
+    let first = package(packages.path(), "v1", table(game, "1.0"), &[("Example.CT", b"one")]);
+    let imported = ok(data.path(), &["import", "--manifest", &first]);
+    let resource = imported["items"][0]["resourceId"].as_str().unwrap().to_owned();
+    let mut second = table(game, "2.0");
+    second["resourceId"] = json!(resource);
+    let second = package(packages.path(), "v2", second, &[("Example.CT", b"two")]);
+    ok(data.path(), &["import", "--manifest", &second]);
+
+    let by_game = packages.path().join("按游戏");
+    let exported = ok(data.path(), &[
+        "export", "--game", &game.to_string(), "--output", by_game.to_str().unwrap(),
+    ]);
+    assert_eq!(exported["items"][0]["status"], "exported");
+    assert_eq!(exported["items"][0]["versions"], 2);
+    assert!(by_game.join("README.md").is_file());
+
+    let checked = ok(clean.path(), &["validate", "--manifest", by_game.to_str().unwrap()]);
+    assert_eq!(checked["items"][0]["status"], "new");
+    assert_eq!(ok(clean.path(), &["list"])["items"], json!([]));
+    let migrated = ok(clean.path(), &["import", "--manifest", by_game.to_str().unwrap()]);
+    let items = migrated["items"].as_array().unwrap();
+    assert_eq!(items[0]["resourceId"], resource.as_str());
+    assert_eq!(items[0]["addedVersions"], 2);
+    assert_eq!(items[1]["status"], "game_created");
+    assert_eq!(items[1]["game"]["title"], "示例游戏");
+    let info = ok(clean.path(), &["info", &resource]);
+    assert_eq!(info["items"][0]["versions"].as_array().unwrap().len(), 2);
+    let again = ok(clean.path(), &["import", "--manifest", by_game.to_str().unwrap()]);
+    assert_eq!(again["items"][0]["status"], "duplicate");
+
+    let all = packages.path().join("全库");
+    ok(data.path(), &["export", "--all", "--output", all.to_str().unwrap()]);
+    let history = packages.path().join("单资源");
+    ok(data.path(), &["export", &resource, "--history", "--output", history.to_str().unwrap()]);
+    for dir in [&all, &history] {
+        let other = TempDir::new().unwrap();
+        let migrated = ok(other.path(), &["import", "--manifest", dir.to_str().unwrap()]);
+        assert_eq!(migrated["items"][0]["status"], "new");
+    }
+
+    let missing = cheats(data.path(), &["export", "--game", "999", "--output",
+        packages.path().join("none").to_str().unwrap()]);
+    assert_eq!(missing.code, 1);
+    assert_eq!(missing.body["errors"][0]["code"], "game_not_found");
+    let exists = cheats(data.path(), &["export", "--all", "--output", all.to_str().unwrap()]);
+    assert_eq!(exists.body["errors"][0]["code"], "output_exists");
+
+    std::fs::write(
+        all.join("cheats-export.json"),
+        std::fs::read_to_string(all.join("cheats-export.json")).unwrap()
+            .replacen("\"schemaVersion\": 1", "\"schemaVersion\": 9", 1),
+    ).unwrap();
+    let other = TempDir::new().unwrap();
+    let rejected = cheats(other.path(), &["import", "--manifest", all.to_str().unwrap()]);
+    assert_eq!(rejected.code, 1);
+    assert_eq!(rejected.body["errors"][0]["code"], "unsupported_schema_version");
+}

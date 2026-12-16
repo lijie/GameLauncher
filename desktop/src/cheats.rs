@@ -5,7 +5,10 @@ use game_launcher::{
     catalog::{Defaults, Feature, Kind, Metadata, Scope, TextEntry, Version},
     compatibility::{Compatibility, CompatibilityMark, GameBuild},
     open_tool_while_running,
-    packages::{self, Duplicate, EntryRequired, Package, Revision},
+    packages::{
+        self, Duplicate, EntryRequired, Package, Revision,
+        migration::{self, ExportScope, Exported, Migrated},
+    },
     tools::{self, CheatEngine, Timing},
     trash::TrashedCheat,
 };
@@ -192,6 +195,12 @@ enum Loaded {
 }
 
 fn load(source: &Source) -> anyhow::Result<Loaded> {
+    if let Some(path) = &source.path
+        && path.is_dir()
+        && migration::is_cheat_export(path)
+    {
+        anyhow::bail!("这是金手指迁移导出，请使用「导入迁移包」");
+    }
     let result = match (&source.path, &source.url) {
         (Some(path), None) => packages::validate_package(path, source.entry.as_deref()),
         (None, Some(url)) => packages::validate_link(source_url(url)?),
@@ -696,6 +705,88 @@ pub(super) async fn import_cheat(
     import_loaded(&mut library, loaded, request).map_err(|e| format!("{e:#}"))
 }
 
+/// Windows-safe folder name for an export.
+fn export_name(label: &str) -> String {
+    let cleaned: String = label
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .take(60)
+        .collect();
+    format!("金手指导出 · {}", cleaned.trim().trim_end_matches(['.', ' ']))
+}
+
+/// A new folder under `parent`, never an existing one.
+fn export_target(library: &Library, scope: &ExportScope, parent: &std::path::Path) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(parent.is_dir(), "请选择现有的文件夹");
+    let label = match scope {
+        ExportScope::Resource { resource } => library
+            .cheat_resources()?
+            .into_iter()
+            .find(|r| &r.id == resource)
+            .map(|r| r.metadata.name)
+            .ok_or_else(|| anyhow::anyhow!("找不到资源"))?,
+        // Entries without an installation on this device have no game details.
+        ExportScope::Game { game } => [false, true]
+            .into_iter()
+            .map(|archived| library.browse(archived, false))
+            .collect::<anyhow::Result<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .find(|g| g.id == *game)
+            .map(|g| g.title)
+            .ok_or_else(|| anyhow::anyhow!("找不到游戏 {game}"))?,
+        ExportScope::Library => "全库".into(),
+    };
+    let base = export_name(&label);
+    for n in 1..1000 {
+        let name = if n == 1 { base.clone() } else { format!("{base} ({n})") };
+        let path = parent.join(name);
+        if !path.try_exists()? {
+            return Ok(path);
+        }
+    }
+    anyhow::bail!("导出位置已有太多同名文件夹")
+}
+
+#[derive(Serialize)]
+pub(super) struct ExportDone {
+    output: PathBuf,
+    exported: Exported,
+}
+
+fn export_into(library: &Library, scope: &ExportScope, parent: &std::path::Path) -> anyhow::Result<ExportDone> {
+    let output = export_target(library, scope, parent)?;
+    let exported = library.export_cheats(scope, &output)?;
+    Ok(ExportDone { output, exported })
+}
+
+/// Writes a migration export into a new folder under `folder`. Local trust stays here.
+#[tauri::command]
+pub(super) async fn export_cheats(
+    state: State<'_, Desktop>,
+    scope: ExportScope,
+    folder: PathBuf,
+) -> Result<ExportDone, String> {
+    blocking(&state, move |db| export_into(db, &scope, &folder)).await
+}
+
+/// Imports a migration export, or with `write` off reports what importing would do.
+#[tauri::command]
+pub(super) async fn import_cheat_export(
+    state: State<'_, Desktop>,
+    path: PathBuf,
+    write: bool,
+) -> Result<Migrated, String> {
+    let directory = state.directory.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Library::open(&directory)
+            .and_then(|mut db| db.import_cheat_export(&path, write))
+            .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1057,6 +1148,31 @@ mod tests {
         assert_eq!(snapshot.resources.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [kept.as_str()]);
         assert!(snapshot.trash.is_empty());
         assert_eq!(snapshot.trash_days, 90);
+        Ok(())
+    }
+
+    #[test]
+    fn exports_go_to_new_named_folders_and_are_not_previewed_as_packages() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(&dir.path().join("data"))?;
+        let metadata = Metadata { name: "示例:表?".into(), ..Default::default() };
+        let resource = db.create_cheat(&metadata, None)?;
+        let scope = ExportScope::Resource { resource: resource.clone() };
+        let first = export_into(&db, &scope, dir.path())?;
+        assert_eq!(first.output, dir.path().join("金手指导出 · 示例_表_"));
+        assert_eq!(first.exported.resources, 1);
+        let second = export_into(&db, &ExportScope::Library, dir.path())?;
+        assert_eq!(second.output, dir.path().join("金手指导出 · 全库"));
+        let third = export_into(&db, &scope, dir.path())?;
+        assert_eq!(third.output, dir.path().join("金手指导出 · 示例_表_ (2)"));
+        assert!(export_into(&db, &ExportScope::Game { game: 42 }, dir.path()).is_err());
+
+        let source = Source { path: Some(first.output.clone()), url: None, entry: None };
+        let error = load(&source).err().expect("a migration export is not a package");
+        assert!(error.to_string().contains("导入迁移包"));
+        let mut clean = Library::open(&dir.path().join("clean"))?;
+        let migrated = clean.import_cheat_export(&first.output, true)?;
+        assert_eq!(migrated.resources[0].id, resource);
         Ok(())
     }
 }

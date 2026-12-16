@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { useState, type FormEvent } from "react";
-import { candidateVersions, compareVersions, compatibilityOf, compatibilityText, defaultVersion, describeConflict, downloaded, favouriteAuthor, filters, kinds, label, latestEdit, libraryView, sourceLabels, syncLabel, syncState, trashSummary, type Catalog, type Conflict, type Entry, type FavoriteAuthor, type Item, type Timing, type Version } from "./cheat-library";
+import { candidateVersions, compareVersions, compatibilityOf, compatibilityText, defaultVersion, describeConflict, downloaded, favouriteAuthor, filters, kinds, label, latestEdit, libraryView, migrationSummary, sourceLabels, syncLabel, syncState, trashSummary, type Catalog, type Conflict, type Entry, type FavoriteAuthor, type Item, type Migrated, type Timing, type Version } from "./cheat-library";
 import { CeSettings, ToolPanel } from "./cheat-tools";
 import type { TextEntry } from "./cheat-import";
 import { Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
@@ -28,6 +28,10 @@ type Change =
   | { kind: "remove_author"; id: string }
   | { kind: "move_author"; id: string; direction: number };
 type Save = (change: Change) => Promise<boolean>;
+type ExportScope = { kind: "resource"; resource: string } | { kind: "game"; game: number } | { kind: "library" };
+/** Writes a migration export of `scope` to a folder the player picks. */
+type Transfer = (scope: ExportScope) => Promise<void>;
+const invoke = <T,>(command: string, args?: object) => window.__TAURI__.core.invoke<T>(command, args);
 
 function LinkForm({ item, game, save }: { item?: Item; game?: Entry; save: Save }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -289,7 +293,9 @@ function Trash({ catalog, save }: { catalog: Catalog; save: Save }) {
   </section>;
 }
 
-function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; catalog: Catalog; save: Save }) {
+function Resource({ item, game, catalog, save, transfer, busy }: {
+  item: Item; game?: Entry; catalog: Catalog; save: Save; transfer: Transfer; busy: boolean;
+}) {
   const games = catalog.games;
   const { metadata: m, versions } = item;
   const chosen = defaultVersion(item, game);
@@ -343,6 +349,8 @@ function Resource({ item, game, catalog, save }: { item: Item; game?: Entry; cat
       </div>
       {game && <small>更换或解除关联会清除此资源在原游戏中的默认选择。</small>}
       <div className="cheat-row">
+        <button className="action" disabled={busy} onClick={() => void transfer({ kind: "resource", resource: item.id })}>
+          导出（含全部版本）</button>
         <button className="action" onClick={() => {
           if (confirm("把「" + m.name + "」移到回收站？所有设备同步后都会移入，" + (catalog.trash_days ?? 30) + " 天内可恢复。若另一台设备同时修改了它，会保留修改并请你再选一次。"))
             void save({ kind: "delete", resource: item.id });
@@ -390,6 +398,50 @@ function Page({ catalog, initial, close, refresh }: {
       setBusy(false);
     }
   };
+  const transfer: Transfer = async scope => {
+    setError("");
+    setNotice("");
+    try {
+      const folder = await invoke<string | null>("choose_path", { kind: "cheat_export" });
+      if (!folder) return;
+      setBusy(true);
+      const done = await invoke<{ output: string; exported: { resources: number; versions: number; files: number } }>(
+        "export_cheats", { scope, folder });
+      const { resources, versions, files } = done.exported;
+      setNotice(`已导出 ${resources} 份资源、${versions} 个版本、${files} 个原件和 README 到 ${done.output}。不含本机信任，可在其他电脑离线导入。`);
+    } catch (reason) {
+      setError("导出失败 · " + String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  async function importMigration() {
+    setError("");
+    setNotice("");
+    try {
+      const path = await invoke<string | null>("choose_path", { kind: "cheat_migration" });
+      if (!path) return;
+      setBusy(true);
+      const check = await invoke<Migrated>("import_cheat_export", { path, write: false });
+      setBusy(false);
+      if (!confirm(migrationSummary(check, false) + "\n\n确定导入？")) return;
+      setBusy(true);
+      const done = await invoke<Migrated>("import_cheat_export", { path, write: true });
+      setNotice(migrationSummary(done, true));
+    } catch (reason) {
+      setError("导入迁移包失败，资源库未改变 · " + String(reason));
+      setBusy(false);
+      return;
+    }
+    // The import has committed; a failed refresh only means the list is stale.
+    try {
+      await refresh();
+    } catch (reason) {
+      setError("已导入，但刷新列表失败，请重新打开金手指页 · " + String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
   return <>
     <div className="cheat-row">
       {game && <button className="action" onClick={() => select()}>全部游戏</button>}
@@ -412,6 +464,7 @@ function Page({ catalog, initial, close, refresh }: {
     {notice && <p role="status">{notice}</p>}
     <div className="cheat-row">
       <button className="action" aria-pressed={panel === "import"} onClick={() => setPanel(panel === "import" ? null : "import")}>导入</button>
+      <button className="action" disabled={busy} onClick={() => void importMigration()}>导入迁移包</button>
       <button className="action" aria-pressed={panel === "text"} onClick={() => setPanel(panel === "text" ? null : "text")}>
         新建文本秘籍</button>
       <button className="action" aria-pressed={panel === "prompts"} onClick={() => setPanel(panel === "prompts" ? null : "prompts")}>
@@ -441,7 +494,7 @@ function Page({ catalog, initial, close, refresh }: {
             {!game && group.game && <button className="action" onClick={() => select(group.game?.id)}>管理</button>}
           </div>
           {group.game && <Pending conflicts={group.game.conflicts ?? []} catalog={catalog} save={save} />}
-          {group.items.map(item => <Resource key={item.id} item={item} game={group.game} catalog={catalog} save={save} />)}
+          {group.items.map(item => <Resource key={item.id} item={item} game={group.game} catalog={catalog} save={save} transfer={transfer} busy={busy} />)}
         </section>)}
       </div>
     </fieldset>
@@ -459,6 +512,9 @@ function Page({ catalog, initial, close, refresh }: {
           setError(String(reason));
         }
       }}>检查更新</button>}
+      <button className="action" disabled={busy}
+        onClick={() => void transfer(game ? { kind: "game", game: game.id } : { kind: "library" })}>
+        {game ? "导出此游戏的金手指" : "导出全库"}</button>
       {!game && <button className="action" aria-pressed={panel === "authors"}
         onClick={() => setPanel(panel === "authors" ? null : "authors")}>
         收藏作者（{catalog.authors?.length ?? 0}）</button>}
@@ -466,7 +522,7 @@ function Page({ catalog, initial, close, refresh }: {
         onClick={() => setPanel(panel === "trash" ? null : "trash")}>
         回收站（{catalog.trash?.length ?? 0}）</button>}
     </div>
-    <p>在版本历史中设为默认后，可从游戏详情的「...」或右键菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。收藏作者只影响排序与提示词，不授信。删除的资源先进入回收站，到期或确认后才永久删除。</p>
+    <p>在版本历史中设为默认后，可从游戏详情的「...」或右键菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。收藏作者只影响排序与提示词，不授信。删除的资源先进入回收站，到期或确认后才永久删除。导出会生成 README、可读清单与原件，可在其他电脑离线「导入迁移包」，不含本机信任。</p>
   </>;
 }
 

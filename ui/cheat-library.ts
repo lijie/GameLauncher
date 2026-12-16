@@ -294,3 +294,37 @@ export function describeConflict(conflict: Conflict, { games, resources }: Catal
   };
   return { field: field.trim(), options: conflict.candidates.map(word) };
 }
+
+export interface MigratedResource { id: string; name: string; status: "new" | "merged" | "duplicate" | "deleted"; added_versions: number }
+export interface MigratedGame { entry_id: string; title: string; game_id: number; created: boolean; same_title: number[] }
+export interface Migrated {
+  scope: "resource" | "game" | "library";
+  resources: MigratedResource[];
+  games: MigratedGame[];
+  defaults: number;
+  kept_defaults: number;
+  authors: number;
+  files: number;
+}
+
+const migrationScopes = { resource: "单个资源", game: "按游戏", library: "全库" };
+
+/** What a migration import did, or would do, in one line per kind of change. */
+export function migrationSummary(m: Migrated, done: boolean) {
+  const count = (status: MigratedResource["status"]) => m.resources.filter(r => r.status === status).length;
+  const verb = done ? "" : "将";
+  const lines = [
+    `${migrationScopes[m.scope]}迁移包：${verb}新增 ${count("new")} 份资源，${verb}为 ${count("merged")} 份已有资源补充 `
+      + `${m.resources.filter(r => r.status === "merged").reduce((n, r) => n + r.added_versions, 0)} 个版本，`
+      + `${count("duplicate")} 份已存在无变化。已校验 ${m.files} 个原件指纹。`,
+  ];
+  const created = m.games.filter(g => g.created);
+  if (created.length) lines.push(`${verb}新建 ${created.length} 个游戏条目（本机尚无安装）：${created.map(g => g.title).join("、")}。`);
+  const twins = created.filter(g => g.same_title.length);
+  if (twins.length) lines.push(`已有同名游戏，未按名称自动匹配，请核对后合并：${twins.map(g => g.title).join("、")}。`);
+  if (count("deleted")) lines.push(`${count("deleted")} 份资源已在本库删除，不会恢复：${m.resources.filter(r => r.status === "deleted").map(r => r.name).join("、")}。`);
+  if (m.defaults || m.kept_defaults) lines.push(`共享默认：${verb}设置 ${m.defaults} 项，保留本库已有 ${m.kept_defaults} 项。`);
+  if (m.authors) lines.push(`${verb}添加 ${m.authors} 位收藏作者。`);
+  lines.push("本机信任不随迁移，使用前请重新确认。");
+  return lines.join("\n");
+}

@@ -4,6 +4,7 @@ use crate::Library;
 use crate::authors::{self, FavoriteAuthor};
 use crate::catalog::{Defaults, Kind, Resource, SourceStatus, Version};
 use crate::compatibility::{Compatibility, CompatibilityState, GameBuild};
+use crate::packages::migration::{self, ExportScope, Migrated};
 use crate::packages::{self, EntryRequired, Package, UnsupportedSchema};
 use crate::prompts::{self, Fields, Template};
 use anyhow::Result;
@@ -528,6 +529,19 @@ pub fn import(library: &mut Library, paths: &[PathBuf], write: bool) -> Result<R
     // Loaded once: resources imported by earlier items take their game from the manifest.
     let catalog = Catalog::load(library)?;
     for path in paths {
+        if path.is_dir() && migration::is_cheat_export(path) {
+            match library.import_cheat_export(path, write) {
+                Ok(migrated) => report.items.extend(migrated_items(path, &migrated)),
+                Err(error) => {
+                    let code = match code(&error) {
+                        "invalid_package" => "rejected",
+                        code => code,
+                    };
+                    report.fail(code, format!("{error:#}"), shown(path))
+                }
+            }
+            continue;
+        }
         let outcome = load(path).and_then(|package| {
             let mut item = package_item(path, &package);
             if let Some(matches) = target(&catalog, &package)? {
@@ -595,6 +609,64 @@ pub fn import(library: &mut Library, paths: &[PathBuf], write: bool) -> Result<R
             Ok(item) => report.items.push(item),
             Err(error) => report.fail(code(&error), format!("{error:#}"), shown(path)),
         }
+    }
+    Ok(report)
+}
+
+/// One item per resource (`new`, `merged`, `duplicate` or `deleted`, which is not brought back)
+/// and per game entry the export needed (`game_created` or `game_found`).
+fn migrated_items(path: &Path, migrated: &Migrated) -> Vec<Value> {
+    let resources = migrated.resources.iter().map(|r| {
+        json!({
+            "item": shown(path),
+            "status": r.status,
+            "resourceId": r.id,
+            "name": r.name,
+            "addedVersions": r.added_versions,
+        })
+    });
+    let games = migrated.games.iter().map(|g| {
+        json!({
+            "item": shown(path),
+            "status": if g.created { "game_created" } else { "game_found" },
+            "game": { "id": g.game_id, "title": g.title },
+            "sameTitle": g.same_title,
+        })
+    });
+    resources.chain(games).collect()
+}
+
+/// Writes a migration export of one resource with its history, one game or the whole library.
+pub fn export_migration(library: &Library, scope: &ExportScope, output: &Path) -> Result<Report> {
+    let mut report = Report::default();
+    let catalog = Catalog::load(library)?;
+    match scope {
+        ExportScope::Resource { resource } if catalog.resource(resource).is_none() => {
+            report.fail("resource_not_found", "找不到资源", resource.as_str());
+            return Ok(report);
+        }
+        ExportScope::Game { game } if !catalog.games.iter().any(|g| g.id == *game) => {
+            report.fail("game_not_found", format!("找不到游戏 {game}"), *game);
+            return Ok(report);
+        }
+        _ => {}
+    }
+    let output = std::path::absolute(output)?;
+    if output.try_exists()? {
+        report.fail("output_exists", "导出目标已存在", shown(&output));
+        return Ok(report);
+    }
+    match library.export_cheats(scope, &output) {
+        Ok(exported) => report.items.push(json!({
+            "status": "exported",
+            "output": shown(&output),
+            "games": exported.games,
+            "resources": exported.resources,
+            "versions": exported.versions,
+            "files": exported.files,
+            "authors": exported.authors,
+        })),
+        Err(error) => report.fail("export_failed", format!("{error:#}"), Value::Null),
     }
     Ok(report)
 }

@@ -165,6 +165,10 @@ enum PathKind {
     CheatFile,
     CheatFolder,
     CheatEngine,
+    /// Where a migration export is written.
+    CheatExport,
+    /// A migration export folder to import.
+    CheatMigration,
 }
 
 #[tauri::command]
@@ -201,6 +205,10 @@ async fn choose_path(window: WebviewWindow, kind: PathKind) -> Result<Option<Pat
                 .set_title("选择 Cheat Engine 程序")
                 .add_filter("Cheat Engine", &["exe"])
                 .blocking_pick_file(),
+            PathKind::CheatExport => dialog.set_title("选择导出位置").blocking_pick_folder(),
+            PathKind::CheatMigration => dialog
+                .set_title("选择金手指迁移导出目录")
+                .blocking_pick_folder(),
         };
         selected
             .map(|path| path.into_path().map_err(|error| error.to_string()))
@@ -504,6 +512,8 @@ fn main() {
             cheats::set_cheat_preference,
             cheats::open_cheat_tool,
             cheats::cheat_history,
+            cheats::export_cheats,
+            cheats::import_cheat_export,
             reference::reference_open,
             reference::reference_follow,
             reference::reference_choose,

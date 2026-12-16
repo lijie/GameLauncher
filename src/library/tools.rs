@@ -17,7 +17,7 @@ const ENGINES: [&str; 3] = [
     "cheatengine-i386.exe",
 ];
 const ENTRY: &str = "Cheat Engine.exe";
-const MAX_DELAY: u32 = 600;
+pub(crate) const MAX_DELAY: u32 = 600;
 
 pub(super) fn migrate(db: &rusqlite::Connection) -> Result<()> {
     db.execute_batch(

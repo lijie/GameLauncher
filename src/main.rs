@@ -7,6 +7,7 @@ use game_launcher::{
     restore_and_launch, save_status, snapshot_game, sync_drive, track, track_tool,
 };
 use game_launcher::agent;
+use game_launcher::packages::migration::ExportScope;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -175,13 +176,15 @@ enum CheatsAction {
     Outdated,
     /// Report what importing would do, without writing anything.
     Validate {
-        /// manifest.json, a package directory holding one, or a ZIP. Repeat for more.
+        /// manifest.json, a package directory holding one, a ZIP, or a migration export folder.
+        /// Repeat for more.
         #[arg(long, required = true)]
         manifest: Vec<PathBuf>,
     },
     /// Import each package. Importing the same package again changes nothing.
     Import {
-        /// manifest.json, a package directory holding one, or a ZIP. Repeat for more.
+        /// manifest.json, a package directory holding one, a ZIP, or a migration export folder.
+        /// Repeat for more.
         #[arg(long, required = true)]
         manifest: Vec<PathBuf>,
     },
@@ -191,13 +194,26 @@ enum CheatsAction {
         #[arg(long)]
         manifest: PathBuf,
     },
-    /// Write a portable package of the default version, or of `--version`.
+    /// Write a portable package of the default version, or of `--version`. With `--history`,
+    /// `--game` or `--all`, write a migration export instead: every version, its notes, game
+    /// entries, shared defaults, favourite authors and a README. Local trust never goes along.
     Export {
-        id: String,
+        /// Resource ID.
+        #[arg(required_unless_present_any = ["game", "all"], conflicts_with_all = ["game", "all"])]
+        id: Option<String>,
         #[arg(long)]
         output: PathBuf,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["history", "game", "all"])]
         version: Option<String>,
+        /// Export the resource with its whole history as a migration export.
+        #[arg(long, requires = "id")]
+        history: bool,
+        /// Export every resource of this game.
+        #[arg(long, conflicts_with = "all")]
+        game: Option<i64>,
+        /// Export the whole library.
+        #[arg(long)]
+        all: bool,
     },
     /// Fill the Agent templates for one game, or over the whole library. Nothing is imported.
     Prompts {
@@ -247,7 +263,20 @@ fn cheats(directory: &std::path::Path, command: CheatsAction) -> Result<agent::R
             id,
             output,
             version,
-        } => agent::export(&library, &id, version.as_deref(), &output),
+            history,
+            game,
+            all,
+        } => match (id, game) {
+            (Some(id), _) if !history => agent::export(&library, &id, version.as_deref(), &output),
+            (Some(resource), _) => {
+                agent::export_migration(&library, &ExportScope::Resource { resource }, &output)
+            }
+            (None, Some(game)) => {
+                agent::export_migration(&library, &ExportScope::Game { game }, &output)
+            }
+            (None, None) if all => agent::export_migration(&library, &ExportScope::Library, &output),
+            (None, None) => unreachable!("clap requires an ID, --game or --all"),
+        },
         CheatsAction::Prompts {
             templates,
             game,
