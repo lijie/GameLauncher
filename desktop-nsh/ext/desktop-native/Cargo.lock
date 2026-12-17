@@ -420,6 +420,8 @@ dependencies = [
  "nsh-core",
  "serde",
  "serde_json",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

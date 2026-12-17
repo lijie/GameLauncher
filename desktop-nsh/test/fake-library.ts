@@ -8,6 +8,7 @@ import type {
   ToolRequest,
 } from "desktop-native";
 import type { LibraryApi } from "../src/library-api";
+import type { CheatPlan, CheatSession } from "../src/cheats-api";
 
 /** A game entry the fake library starts with. */
 export interface FakeGame {
@@ -40,6 +41,9 @@ export interface FakeLibraryConfig {
   statsAfterLaunch?: Record<string, FakeStats>;
   paths?: Partial<Record<PathKind, string | null>>;
   launch?: Record<string, FakeLaunch | FakeLaunch[]>;
+  /** Cheat launch plans by game id (default: no tool, no reason). */
+  cheatPlans?: Record<string, CheatPlan>;
+  cheatHistory?: Record<string, CheatSession[]>;
 }
 
 function describeChoice(choice: LaunchChoice | null | undefined, tool: ToolRequest | null | undefined): string {
@@ -61,6 +65,8 @@ export function createFakeLibraryApi(input: FakeLibraryConfig): LibraryApi {
     queues.set(Number(id), Array.isArray(value) ? [...value] : [value]);
   }
   const stats: Record<string, FakeStats> = { ...(input.stats ?? {}) };
+  const plans: Record<string, CheatPlan> = { ...(input.cheatPlans ?? {}) };
+  const history: Record<string, CheatSession[]> = { ...(input.cheatHistory ?? {}) };
 
   const toGame = (game: FakeGame): Game => ({
     id: game.id,
@@ -176,6 +182,27 @@ export function createFakeLibraryApi(input: FakeLibraryConfig): LibraryApi {
     },
     async choosePath(kind) {
       return input.paths?.[kind] ?? null;
+    },
+    async cheatPlan(id) {
+      return plans[String(id)] ?? { always: false, tool: null, reason: null };
+    },
+    async setCheatPreference(id, always) {
+      const current = plans[String(id)] ?? { always: false, tool: null, reason: null };
+      const next = { ...current, always };
+      plans[String(id)] = next;
+      return next;
+    },
+    async cheatHistory(id) {
+      return history[String(id)] ?? [];
+    },
+    async openCheatTool(id, tool) {
+      return {
+        resource: tool.resource,
+        version: tool.version,
+        name: "默认表",
+        timing: null,
+        state: "opened",
+      };
     },
   };
 }

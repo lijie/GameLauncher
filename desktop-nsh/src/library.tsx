@@ -8,7 +8,7 @@ import {
   libraryEmptyText,
   libraryStatus,
 } from "./format";
-import { errorText, launchSummary } from "./launch";
+import { errorText, launchSummary, toolStates } from "./launch";
 import type { LibraryApi } from "./library-api";
 import { nativeLibraryApi } from "./library-api";
 import {
@@ -20,6 +20,8 @@ import {
 import { HistoryDialog, LaunchDialog, type HistoryState, type LaunchDialogState } from "./library-launch";
 import { dialogClass, menuItemClass, primaryButton, secondaryButton } from "./library-styles";
 import type { GameSummary } from "./library-types";
+import { defaultVersion, kinds, libraryView, release, type Catalog } from "./cheat-library";
+import { nativeCheatsApi, type CheatPlan, type CheatsApi } from "./cheats-api";
 
 /** The play statistics of the selected entry, while they load. */
 type StatsState =
@@ -32,7 +34,7 @@ function filterEntries(entries: readonly GameOverview[], text: string): GameOver
   return entries.filter((game) => game.title.toLowerCase().includes(query));
 }
 
-function GameCard(props: { game: GameOverview; selected: boolean; onSelect: () => void }) {
+function GameCard(props: { game: GameOverview; selected: boolean; summary?: string; onSelect: () => void }) {
   return (
     <Button
       testID={"game-card-" + props.game.id}
@@ -47,9 +49,16 @@ function GameCard(props: { game: GameOverview; selected: boolean; onSelect: () =
           {props.game.title}
         </Text>
       </View>
-      <Text class="px-2 py-2 text-sm text-foreground" style={{ numberOfLines: 1 }}>
-        {props.game.title}
-      </Text>
+      <View class="flex flex-row items-center gap-1 px-2 py-2">
+        <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+          {props.game.title}
+        </Text>
+        <If when={!!props.summary}>
+          <View testID={"cheat-badge-" + props.game.id} tooltip={props.summary}>
+            <Text class="text-xs text-primary">✦</Text>
+          </View>
+        </If>
+      </View>
     </Button>
   );
 }
@@ -80,13 +89,23 @@ function DetailPanel(props: {
   busy: boolean;
   launching: boolean;
   actionsOpen: boolean;
+  plan: CheatPlan | null;
+  cheatNotice: string;
   onActionsOpen: (open: boolean) => void;
   onPlay: () => void;
   onHistory: () => void;
   onEdit: () => void;
   onArchive: () => void;
+  onManageCheats: () => void;
+  onCheatLaunch: () => void;
+  onCheatOpenRunning: () => void;
+  onCheatToggleAlways: () => void;
 }) {
   const reason = () => (props.archived ? "游戏已归档" : !props.game.installed ? "未配置本机安装" : "");
+  const tool = () => props.plan?.tool ?? null;
+  // A plan that has not loaded yet cannot say what would open.
+  const toolReason = () =>
+    reason() || (!props.plan ? "正在读取默认金手指" : props.plan.reason ?? "");
   const lastPlayed = () =>
     props.stats.state === "loading"
       ? "读取中…"
@@ -126,7 +145,9 @@ function DetailPanel(props: {
       <View class="flex flex-row items-center gap-2">
         <Button
           testID="play-game"
-          accessibilityLabel={"正常启动 " + props.game.title}
+          accessibilityLabel={
+            (props.plan?.always && tool() ? "使用金手指启动 " : "正常启动 ") + props.game.title
+          }
           disabled={reason() !== "" || props.busy || props.launching}
           onPress={props.onPlay}
           class={primaryButton + " flex-1"}
@@ -161,6 +182,59 @@ function DetailPanel(props: {
             >
               <Text class="text-sm text-foreground">游玩记录</Text>
             </MenuItem>
+            <MenuItem
+              testID="action-manage-cheats"
+              onSelect={() => {
+                props.onActionsOpen(false);
+                props.onManageCheats();
+              }}
+              class={menuItemClass}
+            >
+              <Text class="text-sm text-foreground">管理金手指</Text>
+            </MenuItem>
+            <MenuItem
+              testID="action-cheat-launch"
+              disabled={
+                props.plan?.always && tool() ? reason() !== "" : toolReason() !== ""
+              }
+              onSelect={() => {
+                props.onActionsOpen(false);
+                props.onCheatLaunch();
+              }}
+              class={menuItemClass}
+            >
+              <Text class="text-sm text-foreground">
+                {props.plan?.always && tool()
+                  ? "本次正常启动"
+                  : "本次使用金手指启动" + (tool() ? " · " + tool()!.name : "")}
+              </Text>
+            </MenuItem>
+            <MenuItem
+              testID="action-cheat-open"
+              disabled={toolReason() !== ""}
+              onSelect={() => {
+                props.onActionsOpen(false);
+                props.onCheatOpenRunning();
+              }}
+              class={menuItemClass}
+            >
+              <Text class="text-sm text-foreground">打开金手指（游戏运行中）</Text>
+            </MenuItem>
+            <MenuItem
+              testID="action-cheat-always"
+              disabled={reason() !== ""}
+              onSelect={() => {
+                props.onActionsOpen(false);
+                props.onCheatToggleAlways();
+              }}
+              class={menuItemClass}
+            >
+              <Text class="text-sm text-foreground">
+                {props.plan?.always
+                  ? "取消始终使用金手指（本机）"
+                  : "始终使用金手指启动（本机）"}
+              </Text>
+            </MenuItem>
             <If when={!props.archived}>
               <MenuItem
                 testID="action-edit"
@@ -194,6 +268,11 @@ function DetailPanel(props: {
           <Text class="text-sm text-muted-foreground">{reason()}</Text>
         </View>
       </If>
+      <If when={props.cheatNotice !== ""}>
+        <View testID="cheat-notice">
+          <Text class="text-xs text-muted-foreground">{props.cheatNotice}</Text>
+        </View>
+      </If>
 
       <View class="flex flex-col gap-3">
         {stat("添加时间", added(), "game-added")}
@@ -205,10 +284,16 @@ function DetailPanel(props: {
 }
 
 /** The game library page: search, grid of entries, the selected entry's details and the dialogs they open. */
-export function LibraryPage(props: { api?: LibraryApi }) {
+export function LibraryPage(props: {
+  api?: LibraryApi;
+  cheatsApi?: CheatsApi;
+  onOpenCheats?: (gameId: number) => void;
+}) {
   const api = props.api ?? nativeLibraryApi();
+  const cheats = props.cheatsApi ?? nativeCheatsApi();
 
   const entries = signal<GameOverview[]>([]);
+  const cheatCatalog = signal<Catalog | null>(null);
   const search = signal("");
   const showingArchive = signal(false);
   const selectedId = signal<number | null>(null);
@@ -235,6 +320,21 @@ export function LibraryPage(props: { api?: LibraryApi }) {
     const list = filtered();
     return list.find((game) => game.id === selectedId()) ?? list[0];
   });
+  // The cheat summary shown on each card, as the old cheats modal decorated them.
+  const cheatSummaries = computed(() => {
+    const listed = cheatCatalog();
+    const summaries = new Map<number, string>();
+    if (!listed) return summaries;
+    for (const group of libraryView(listed).groups) {
+      if (!group.game || !group.items.length) continue;
+      const lines = group.items.map((item) => {
+        const choice = defaultVersion(item, group.game);
+        return (choice ? "★ " + release(choice) + " " : "") + kinds[item.metadata.kind] + " · " + item.metadata.name;
+      });
+      summaries.set(group.game.id, group.items.length + " 份金手指资源\n" + lines.join("\n"));
+    }
+    return summaries;
+  });
   const columns = computed(() => Math.max(1, Math.min(6, Math.floor(areaWidth() / 160))));
   // The key carries the selected game and a refresh tick: a new tick reloads the stats in place.
   const statsKey = computed(() => {
@@ -254,6 +354,41 @@ export function LibraryPage(props: { api?: LibraryApi }) {
     if (value === undefined || statsGame(value.key) !== statsGame(key)) return { state: "loading" };
     return { state: "ready", stats: value.stats };
   });
+
+  // The per-device cheat launch plan of the selected entry.
+  const planGame = computed(() => selected()?.id);
+  const planResult = resource(planGame, async (id) => {
+    try {
+      return { id, plan: await api.cheatPlan(id) };
+    } catch (error) {
+      return {
+        id,
+        plan: {
+          always: false,
+          tool: null,
+          reason: "无法读取默认金手指 · " + errorText(error),
+        } satisfies CheatPlan,
+      };
+    }
+  });
+  const cheatPlan = computed((): CheatPlan | null => {
+    const id = planGame();
+    const value = planResult();
+    return id !== undefined && value && value.id === id ? value.plan : null;
+  });
+  const cheatNotice = (): string => {
+    const game = selected();
+    if (!game || showingArchive() || !game.installed) return "";
+    const plan = cheatPlan();
+    if (!plan?.always) return "";
+    return plan.tool
+      ? "本机设置为始终使用金手指启动 · " +
+          plan.tool.name +
+          "。可在「…」中的「金手指」菜单单次正常启动。"
+      : "本机设置为始终使用金手指启动，但" +
+          (plan.reason ?? "默认金手指不可用") +
+          "，将正常启动。";
+  };
 
   async function loadLibrary(message?: string, archived = showingArchive(), preferredId?: number): Promise<void> {
     const version = ++loadVersion;
@@ -319,6 +454,18 @@ export function LibraryPage(props: { api?: LibraryApi }) {
   effect(() => {
     queueMicrotask(() => {
       void untracked(() => loadLibrary());
+    });
+  });
+
+  // Cheat summaries for the cards: read on mount (the page remounts when coming back from the cheats tab).
+  effect(() => {
+    queueMicrotask(() => {
+      void untracked(() => {
+        void cheats.cheatCatalog().then(
+          (catalog) => cheatCatalog.set(catalog),
+          () => {},
+        );
+      });
     });
   });
 
@@ -418,7 +565,47 @@ export function LibraryPage(props: { api?: LibraryApi }) {
     if (!game || launching() || busy()) return;
     if (showingArchive() || !game.installed) return;
     actionsOpen.set(false);
-    void launchForGame(game, { kind: "automatic" }, null);
+    const plan = cheatPlan();
+    const tool = plan?.always && plan.tool ? { resource: plan.tool.resource, version: plan.tool.version } : null;
+    void launchForGame(game, { kind: "automatic" }, tool);
+  }
+
+  function launchCheat(game: GameOverview): void {
+    const plan = cheatPlan();
+    if (launching() || busy() || showingArchive() || !game.installed || !plan) return;
+    if (plan.always && plan.tool) {
+      void launchForGame(game, { kind: "automatic" }, null);
+    } else if (plan.tool) {
+      void launchForGame(game, { kind: "automatic" }, {
+        resource: plan.tool.resource,
+        version: plan.tool.version,
+      });
+    }
+  }
+
+  async function openCheatRunning(game: GameOverview): Promise<void> {
+    const tool = cheatPlan()?.tool;
+    if (!tool) return;
+    status.set("正在为运行中的 " + game.title + " 打开 " + tool.name + "…");
+    try {
+      const result = await api.openCheatTool(game.id, {
+        resource: tool.resource,
+        version: tool.version,
+      });
+      status.set(result.name + " " + toolStates[result.state] + (result.message ? " · " + result.message : ""));
+    } catch (error) {
+      status.set("未能打开金手指 · " + errorText(error));
+    }
+  }
+
+  async function toggleCheatAlways(game: GameOverview): Promise<void> {
+    const always = !Boolean(cheatPlan()?.always);
+    try {
+      const plan = await api.setCheatPreference(game.id, always);
+      planResult.mutate({ id: game.id, plan });
+    } catch (error) {
+      status.set("无法保存启动偏好 · " + errorText(error));
+    }
   }
 
   function chooseLaunch(choice: LaunchChoice): void {
@@ -430,9 +617,17 @@ export function LibraryPage(props: { api?: LibraryApi }) {
   async function openHistory(game: GameSummary): Promise<void> {
     history.set({ status: "loading", game });
     try {
-      const value = await api.playStats(game.id);
+      const [value, cheat] = await Promise.all([
+        api.playStats(game.id),
+        api.cheatHistory(game.id).then(
+          (sessions) => ({ sessions }),
+          (error) => ({ error: errorText(error) }),
+        ),
+      ]);
       history.update((state) =>
-        state && state.game.id === game.id ? { status: "ready", game, stats: value } : state,
+        state && state.game.id === game.id
+          ? { status: "ready", game, stats: value, cheatHistory: cheat }
+          : state,
       );
     } catch (error) {
       history.update((state) =>
@@ -510,6 +705,7 @@ export function LibraryPage(props: { api?: LibraryApi }) {
                   <GameCard
                     game={game}
                     selected={selected()?.id === game.id}
+                    summary={cheatSummaries().get(game.id)}
                     onSelect={() => {
                       actionsOpen.set(false);
                       selectedId.set(game.id);
@@ -530,11 +726,17 @@ export function LibraryPage(props: { api?: LibraryApi }) {
               busy={busy() || loadingSelected()}
               launching={launching()}
               actionsOpen={actionsOpen()}
+              plan={cheatPlan()}
+              cheatNotice={cheatNotice()}
               onActionsOpen={actionsOpen.set}
               onPlay={launchSelected}
               onHistory={() => void openHistory(game())}
               onEdit={() => form.set({ game: game(), reuse: false, archived: false })}
               onArchive={() => void changeArchiveStatus(game(), !showingArchive())}
+              onManageCheats={() => props.onOpenCheats?.(game().id)}
+              onCheatLaunch={() => launchCheat(game())}
+              onCheatOpenRunning={() => void openCheatRunning(game())}
+              onCheatToggleAlways={() => void toggleCheatAlways(game())}
             />
           )}
         </If>
@@ -581,6 +783,11 @@ export function LibraryPage(props: { api?: LibraryApi }) {
             onNormal={() => {
               const current = launchDialog();
               if (current) void launchForGame(current.game, { kind: "automatic" }, null);
+            }}
+            onRepair={() => {
+              const current = launchDialog();
+              launchDialog.set(null);
+              if (current) props.onOpenCheats?.(current.game.id);
             }}
             onCancel={() => {
               if (!launching()) launchDialog.set(null);

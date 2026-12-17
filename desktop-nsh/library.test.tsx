@@ -1,12 +1,18 @@
 import { expect, open, test } from "nsh/test";
 import type { FakeLibraryConfig } from "./test/fake-library";
+import type { Catalog } from "./src/cheats-api";
 
-function openLibrary(config: FakeLibraryConfig) {
+function openLibrary(config: FakeLibraryConfig, cheatCatalog?: Catalog) {
   return open("./test/library-harness.tsx", {
     platform: "windows",
     width: 1100,
     height: 780,
-    host: { params: { fakeLibrary: config } },
+    host: {
+      params: {
+        fakeLibrary: config,
+        fakeCheats: cheatCatalog ? { catalog: cheatCatalog } : {},
+      },
+    },
   });
 }
 
@@ -346,4 +352,141 @@ test("the play history dialog shows first, last and total play", async () => {
   expect(app.shows("id:history-last >> text:尚未游玩")).toBe(false);
   await app.press("id:history-close");
   await app.waitUntil(() => !app.shows("id:history-dialog"));
+});
+
+test("a cheat plan offers the default tool, opening it while running, and the always preference", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: { "1": "echo" },
+    cheatPlans: {
+      "1": {
+        always: false,
+        tool: { resource: "r1", version: "v1", name: "默认表", kind: "ct", timing: { mode: "after_game" } },
+        reason: null,
+      },
+    },
+  });
+  await app.waitFor("id:game-card-1");
+  await app.press("id:game-more");
+  await app.waitFor("id:action-cheat-launch");
+  expect(app.shows("id:action-cheat-launch >> text:本次使用金手指启动 · 默认表")).toBe(true);
+  await app.press("id:action-cheat-launch");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic tool:r1:v1"));
+
+  await app.press("id:game-more");
+  await app.waitFor("id:action-cheat-open");
+  await app.press("id:action-cheat-open");
+  await app.waitUntil(() => app.texts().includes("默认表 已打开"));
+
+  await app.press("id:game-more");
+  await app.waitFor("id:action-cheat-always");
+  await app.press("id:action-cheat-always");
+  await app.waitUntil(() =>
+    app.shows("id:cheat-notice >> text:/本机设置为始终使用金手指启动 · 默认表/"),
+  );
+  // With the preference on, the play button launches with the tool.
+  await app.press("id:play-game");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic tool:r1:v1"));
+
+  await app.press("id:game-more");
+  await app.waitFor("id:action-manage-cheats");
+  await app.press("id:action-manage-cheats");
+  await app.waitUntil(() => app.shows("id:opened-cheats >> text:1"));
+});
+
+test("the play history dialog lists cheat sessions, restore points and exit saves", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    stats: { "1": { first_played_unix_ms: 1_700_000_000_000, last_played_unix_ms: 1_700_000_000_000, total_played_ms: 60_000 } },
+    cheatHistory: {
+      "1": [
+        {
+          session_id: 7,
+          started_unix_ms: 1_700_000_000_000,
+          duration_ms: 60_000,
+          running: false,
+          restore_point: "rp1",
+          exit_save: "es1",
+          runs: [
+            {
+              name: "表",
+              release: "1.0",
+              version_id: "v1",
+              requested_unix_ms: 1,
+              while_running: false,
+              outcome: "opened",
+              detail: null,
+              end: "closed",
+            },
+          ],
+        },
+        {
+          session_id: null,
+          started_unix_ms: 1_700_000_000_000,
+          duration_ms: null,
+          running: false,
+          restore_point: null,
+          exit_save: null,
+          runs: [],
+        },
+      ],
+    },
+  });
+  await app.waitFor("id:game-card-1");
+  await app.press("id:game-more");
+  await app.waitFor("id:action-history");
+  await app.press("id:action-history");
+  await app.waitFor("id:history-cheats");
+  await app.waitUntil(() =>
+    app.shows("id:cheat-session-0 >> text:/已打开 表 · 1\\.0 · 游戏退出后已请求关闭/"),
+  );
+  expect(app.shows("id:cheat-session-0 >> text:/使用前恢复点 rp1/")).toBe(true);
+  expect(app.shows("id:cheat-session-0 >> text:/退出存档 es1/")).toBe(true);
+  expect(app.shows("id:cheat-session-1 >> text:/使用金手指启动 · 仅手动打开/")).toBe(true);
+  expect(app.shows("id:cheat-session-1 >> text:/游戏未启动/")).toBe(true);
+});
+
+test("a blocked tool launch can open the cheats page to repair", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: {
+      "1": [{ status: "tool_blocked", message: "默认金手指不可用" }, "echo"],
+    },
+  });
+  await app.waitFor("id:play-game");
+  await app.press("id:play-game");
+  await app.waitFor("id:launch-dialog");
+  await app.press("id:launch-repair");
+  await app.waitUntil(() => app.shows("id:opened-cheats >> text:1"));
+  expect(app.shows("id:launch-dialog")).toBe(false);
+});
+
+test("a game card shows a cheat summary badge when the game has cheat resources", async () => {
+  const app = await openLibrary(
+    { games: [{ id: 1, title: "Alpha", installed: true }] },
+    {
+      games: [
+        {
+          id: 1,
+          entry_id: "entry-1",
+          title: "Alpha",
+          archived: false,
+          defaults: { shared: null, local: null },
+          conflicts: [],
+        },
+      ],
+      resources: [
+        {
+          id: "r1",
+          entry_id: "entry-1",
+          metadata: { name: "默认表", kind: "ct", author: "", source_url: "", notes: "", tags: [] },
+          versions: [],
+          timing: null,
+        },
+      ],
+    },
+  );
+  await app.waitFor("id:game-card-1");
+  await app.waitFor("id:cheat-badge-1");
+  expect(app.shows("id:cheat-badge-1 >> text:✦")).toBe(true);
 });

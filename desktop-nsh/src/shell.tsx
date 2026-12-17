@@ -1,25 +1,17 @@
-import { signal, Text, View, type JSX } from "nsh";
+import { signal, Text, View } from "nsh";
 import { Tab, Tabs, TitleBar } from "nsh/base";
 import type { WindowControl } from "nsh/desktop";
+import { CheatsPage } from "./cheats";
 import { LibraryPage } from "./library";
 import { SettingsPage } from "./settings";
 
 /** A page of the main window, chosen in the title bar. */
 export type Page = "library" | "cheats" | "settings";
 
-function Placeholder(props: { page: Page; title: string }) {
-  return (
-    <View testID={"page-" + props.page} class="flex flex-1 items-center justify-center">
-      <Text class="text-muted-foreground">{props.title}</Text>
-    </View>
-  );
-}
-
-/** Each page's tab label and content; the cheats page arrives with its ticket. */
-const pages: { page: Page; label: string; content: () => JSX.Element }[] = [
-  { page: "library", label: "游戏库", content: () => <LibraryPage /> },
-  { page: "cheats", label: "金手指", content: () => <Placeholder page="cheats" title="金手指" /> },
-  { page: "settings", label: "设置", content: () => <SettingsPage /> },
+const pages: { page: Page; label: string }[] = [
+  { page: "library", label: "游戏库" },
+  { page: "cheats", label: "金手指" },
+  { page: "settings", label: "设置" },
 ];
 
 function WindowButton(props: { control: WindowControl; label: string; glyph: string }) {
@@ -72,10 +64,28 @@ function MainTitleBar(props: { page: Page; onPage: (page: Page) => void }) {
 /** The main window's content: the title bar over the page chosen in it. */
 export function Shell() {
   const page = signal<Page>("library");
+  // The game the cheats page opens focused on (from the library's cheat menu).
+  const cheatGame = signal<number | null>(null);
+  const changePage = (next: Page) => {
+    if (next === "cheats") cheatGame.set(null);
+    page.set(next);
+  };
+  const openCheats = (gameId: number) => {
+    cheatGame.set(gameId);
+    page.set("cheats");
+  };
   return (
     <View testID="shell" class="flex flex-1 flex-col bg-background text-foreground">
-      <MainTitleBar page={page()} onPage={page.set} />
-      {pages.find((entry) => entry.page === page())!.content()}
+      <MainTitleBar page={page()} onPage={changePage} />
+      <If when={page() === "library"}>
+        <LibraryPage onOpenCheats={openCheats} />
+      </If>
+      <If when={page() === "cheats"}>
+        <CheatsPage initialGame={cheatGame()} />
+      </If>
+      <If when={page() === "settings"}>
+        <SettingsPage />
+      </If>
     </View>
   );
 }

@@ -1,5 +1,4 @@
 import {
-  Desktop,
   type EntryDetails,
   type GameEdit,
   type GameList,
@@ -11,7 +10,10 @@ import {
   type PathKind,
   type PlayStats,
   type ToolRequest,
+  type ToolStatus,
 } from "desktop-native";
+import type { CheatPlan, CheatSession } from "./cheats-api";
+import { nativeDesktop } from "./desktop-client";
 
 export type {
   EntryDetails,
@@ -38,12 +40,16 @@ export interface LibraryApi {
   setArchived(id: number, archived: boolean): Promise<void>;
   launchGame(id: number, choice?: LaunchChoice | null, tool?: ToolRequest | null): Promise<LaunchOutcome>;
   choosePath(kind: PathKind): Promise<string | null>;
+  /** How the play button launches a game on this device, and what a cheat launch opens. */
+  cheatPlan(id: number): Promise<CheatPlan>;
+  setCheatPreference(id: number, always: boolean): Promise<CheatPlan>;
+  cheatHistory(id: number): Promise<CheatSession[]>;
+  openCheatTool(id: number, tool: ToolRequest): Promise<ToolStatus>;
 }
 
 /** The game library in the data directory, opened the first time the page asks for it. */
 export function createNativeLibraryApi(): LibraryApi {
-  let desktop: Desktop | null = null;
-  const open = (): Desktop => (desktop ??= new Desktop());
+  const open = nativeDesktop;
   return {
     libraryOverview: async (archived) => open().libraryOverview(archived),
     games: async (archived, recent) => open().games(archived ?? null, recent ?? null),
@@ -56,6 +62,11 @@ export function createNativeLibraryApi(): LibraryApi {
     },
     launchGame: async (id, choice, tool) => open().launchGame(id, choice ?? null, tool ?? null),
     choosePath: async (kind) => open().choosePath(kind),
+    cheatPlan: async (id) => (await open().cheatPlan(id)) as CheatPlan,
+    setCheatPreference: async (id, always) =>
+      (await open().setCheatPreference(id, always)) as CheatPlan,
+    cheatHistory: async (id) => (await open().cheatHistory(id)) as CheatSession[],
+    openCheatTool: async (id, tool) => open().openCheatTool(id, tool),
   };
 }
 

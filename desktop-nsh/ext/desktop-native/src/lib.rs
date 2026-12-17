@@ -1,11 +1,13 @@
 //! desktop-native: the app's Rust (nshm). Exposes the `game-launcher` core to TSX.
 //! TypeScript declarations are generated into `.nsh/types/desktop-native.d.ts`.
 
+mod cheats;
 mod types;
 
 use game_launcher as gl;
 use nsh_core::prelude::*;
 use nsh_base::theme;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use types::*;
@@ -53,6 +55,18 @@ impl Desktop {
             PathKind::Cover => OpenDialog::files()
                 .title("选择游戏封面")
                 .filter(FileFilter::new("JPEG 或 PNG 封面", ["jpg", "jpeg", "png"])),
+            PathKind::CheatFile => OpenDialog::files()
+                .title("选择金手指文件")
+                .filter(FileFilter::new(
+                    "CT、Trainer、ZIP、文本、清单或网址",
+                    ["ct", "exe", "zip", "txt", "json", "url"],
+                )),
+            PathKind::CheatFolder => OpenDialog::folders().title("选择金手指目录"),
+            PathKind::CheatEngine => OpenDialog::files()
+                .title("选择 Cheat Engine 程序")
+                .filter(FileFilter::new("Cheat Engine", ["exe"])),
+            PathKind::CheatExport => OpenDialog::folders().title("选择导出位置"),
+            PathKind::CheatMigration => OpenDialog::folders().title("选择金手指迁移导出目录"),
         };
         let picked = pick_paths(dialog).await.map_err(|error| error.to_string())?;
         Ok(picked
@@ -328,6 +342,297 @@ impl Desktop {
             std::fs::write(file, metrics.to_string()).map_err(|error| error.to_string())?;
         }
         Ok(())
+    }
+
+    // -- Cheats: migrated from `desktop/src/cheats.rs` (28 commands). Payloads are JSON values
+    // whose shapes match the old Tauri commands, so the ported TS logic works unchanged.
+
+    /// The cheat catalog: games with defaults, resources with versions, authors and the trash.
+    pub async fn cheat_catalog(this: Instance<Self>) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, cheats::catalog_value).await
+    }
+
+    /// Fills the Agent prompt templates; the provided fields win over the library's.
+    pub async fn cheat_prompts(
+        this: Instance<Self>,
+        templates: Vec<String>,
+        game: Option<i64>,
+        fields: BTreeMap<String, String>,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::prompts_value(directory, &templates, game, &fields)
+        })
+        .await
+    }
+
+    /// Applies one change to the cheat library.
+    pub async fn change_cheat(
+        this: Instance<Self>,
+        change: serde_json::Value,
+    ) -> Result<(), String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::change_value(directory, change)
+        })
+        .await
+    }
+
+    /// Whether a version's originals are complete and trusted on this device.
+    pub async fn inspect_cheat(
+        this: Instance<Self>,
+        resource: String,
+        version: String,
+    ) -> Result<bool, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::inspect(directory, &resource, &version)
+        })
+        .await
+    }
+
+    /// The Cheat Engine found or chosen on this device.
+    pub async fn cheat_engine_status(
+        this: Instance<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, cheats::engine_status).await
+    }
+
+    /// Chooses a Cheat Engine program on this device; `None` returns to automatic discovery.
+    pub async fn choose_cheat_engine(
+        this: Instance<Self>,
+        path: Option<String>,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        let path = path.map(PathBuf::from);
+        run(directory, move |directory| {
+            cheats::choose_engine(directory, path.as_deref())
+        })
+        .await
+    }
+
+    /// Opens the Cheat Engine website in the default browser.
+    pub fn open_cheat_engine_site(&self) -> Result<(), String> {
+        cheats::open_engine_site()
+    }
+
+    /// What the player sees before confirming local trust.
+    pub async fn review_cheat_trust(
+        this: Instance<Self>,
+        resource: String,
+        version: String,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::review_trust_value(directory, &resource, &version)
+        })
+        .await
+    }
+
+    /// Confirms the fingerprint the player saw; a fresh copy must still match it.
+    pub async fn confirm_cheat_trust(
+        this: Instance<Self>,
+        resource: String,
+        version: String,
+        fingerprint: String,
+    ) -> Result<(), String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::confirm_trust_value(directory, &resource, &version, &fingerprint)
+        })
+        .await
+    }
+
+    /// Revokes local trust for one content fingerprint.
+    pub async fn revoke_cheat_trust(
+        this: Instance<Self>,
+        fingerprint: String,
+    ) -> Result<(), String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::revoke_trust_value(directory, &fingerprint)
+        })
+        .await
+    }
+
+    /// Dry-run check: everything a launch would use, nothing started.
+    pub async fn check_cheat_tool(
+        this: Instance<Self>,
+        resource: String,
+        version: String,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::check_tool_value(directory, &resource, &version)
+        })
+        .await
+    }
+
+    /// How the play button launches a game on this device, and what a cheat launch opens.
+    pub async fn cheat_plan(
+        this: Instance<Self>,
+        id: i64,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| cheats::plan_value(directory, id)).await
+    }
+
+    /// Sets the explicit per-device "always launch with cheats" preference.
+    pub async fn set_cheat_preference(
+        this: Instance<Self>,
+        id: i64,
+        always: bool,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::set_preference_value(directory, id, always)
+        })
+        .await
+    }
+
+    /// Opens a tool for a game that is already running.
+    pub async fn open_cheat_tool(
+        this: Instance<Self>,
+        id: i64,
+        tool: ToolRequest,
+    ) -> Result<ToolStatus, String> {
+        let (directory, cli) = this.with(|desktop| {
+            (desktop.directory.clone(), desktop.cli.clone())
+        });
+        let tool = tool.into_core();
+        let status = run(directory, move |directory| {
+            gl::open_tool_while_running(&cli, directory, id, &tool)
+        })
+        .await?;
+        Ok(status.into())
+    }
+
+    /// Cheat sessions of one game: restore points, open records and exit saves.
+    pub async fn cheat_history(
+        this: Instance<Self>,
+        id: i64,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| cheats::history_value(directory, id)).await
+    }
+
+    /// Previews a dropped, pasted or linked cheat input without changing the library.
+    pub async fn preview_cheat(
+        this: Instance<Self>,
+        source: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::preview_value(directory, source)
+        })
+        .await
+    }
+
+    /// Imports the reviewed cheat package; returns the resource ID.
+    pub async fn import_cheat(
+        this: Instance<Self>,
+        request: serde_json::Value,
+    ) -> Result<String, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::import_value(directory, request)
+        })
+        .await
+    }
+
+    /// Writes a migration export into a new folder under `folder`.
+    pub async fn export_cheats(
+        this: Instance<Self>,
+        scope: serde_json::Value,
+        folder: String,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::export_value(directory, scope, &folder)
+        })
+        .await
+    }
+
+    /// Imports a migration export, or with `write` off reports what importing would do.
+    pub async fn import_cheat_export(
+        this: Instance<Self>,
+        path: String,
+        write: bool,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::import_export_value(directory, &path, write)
+        })
+        .await
+    }
+
+    /// The command template this device would run. Never saved by reading it.
+    pub async fn agent_settings(
+        this: Instance<Self>,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, cheats::agent_settings_value).await
+    }
+
+    /// Stores the player's command template in `agent.json`. Only the player writes it.
+    pub async fn save_agent_settings(
+        this: Instance<Self>,
+        command: String,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::save_agent_settings_value(directory, &command)
+        })
+        .await
+    }
+
+    /// Agent CLIs found on this device, offered as suggestions.
+    pub async fn detect_agents(this: Instance<Self>) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, |_| cheats::detect_agents_value()).await
+    }
+
+    /// Fills the prompt and shows the command line for one game, without starting anything.
+    pub async fn agent_prepare(
+        this: Instance<Self>,
+        game: i64,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| {
+            cheats::agent_prepare_value(directory, game)
+        })
+        .await
+    }
+
+    /// What the run is doing now, including the log tail and the summary.
+    pub async fn agent_view(this: Instance<Self>) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, |_| cheats::agent_view_value()).await
+    }
+
+    /// Starts the prepared run in the background.
+    pub async fn agent_start(this: Instance<Self>) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, |_| cheats::agent_start_value()).await
+    }
+
+    /// Ends the run's whole process tree, or gives up a preparation.
+    pub async fn agent_cancel(this: Instance<Self>) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, |_| cheats::agent_cancel_value()).await
+    }
+
+    /// Forgets a finished run and removes its directory.
+    pub async fn agent_discard(this: Instance<Self>) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, |_| cheats::agent_discard_value()).await
+    }
+
+    /// Opens a run's directory in Explorer. Nothing else is opened.
+    pub fn agent_open(&self, directory: Option<String>) -> Result<(), String> {
+        cheats::reveal(directory)
     }
 }
 

@@ -4,6 +4,7 @@ import type { LaunchChoice, PlayStats, SaveVersion, ToolRequest } from "desktop-
 import { formatDuration, formatPlayedTime } from "./format";
 import { dialogClass, primaryButton, secondaryButton } from "./library-styles";
 import type { GameSummary } from "./library-types";
+import type { CheatSession, ToolRun } from "./cheats-api";
 
 /** What the launch dialog asks: pick a save continuation, or decide how to launch after a tool was blocked. */
 export type LaunchDialogState =
@@ -34,6 +35,7 @@ export function LaunchDialog(props: {
   onVersion: (version: string) => void;
   onChoose: (choice: LaunchChoice) => void;
   onNormal: () => void;
+  onRepair?: () => void;
   onCancel: () => void;
 }) {
   const blocked = () => props.state.kind === "tool_blocked";
@@ -71,7 +73,7 @@ export function LaunchDialog(props: {
         <View testID="launch-message">
           <Text class="text-sm text-muted-foreground">
             {blocked()
-              ? state().message + "。游戏未启动，可重试、不使用金手指正常启动，或取消。"
+              ? state().message + "。游戏未启动，可修复后重试、不使用金手指正常启动，或取消。"
               : state().message}
           </Text>
         </View>
@@ -127,6 +129,16 @@ export function LaunchDialog(props: {
             取消
           </Button>
           <If when={blocked()}>
+            <If when={props.onRepair}>
+              <Button
+                testID="launch-repair"
+                disabled={props.launching}
+                onPress={() => props.onRepair?.()}
+                class={secondaryButton}
+              >
+                修复
+              </Button>
+            </If>
             <Button
               testID="launch-normal"
               disabled={props.launching}
@@ -192,13 +204,73 @@ export function LaunchDialog(props: {
   );
 }
 
-/** The play history of one entry: first and last play and the total duration. */
+/** The play history of one entry: first and last play and the total duration, with cheat history. */
 export type HistoryState =
   | { status: "loading"; game: GameSummary }
-  | { status: "ready"; game: GameSummary; stats: PlayStats }
+  | {
+      status: "ready";
+      game: GameSummary;
+      stats: PlayStats;
+      cheatHistory: { sessions: CheatSession[] } | { error: string };
+    }
   | { status: "error"; game: GameSummary; error: string };
 
+const runEnds: Record<NonNullable<ToolRun["end"]>, string> = {
+  exited_first: "工具先退出",
+  closed: "游戏退出后已请求关闭",
+  kept_open: "关闭请求后仍保留（可能有未保存提示）",
+  not_closable: "无法请求关闭，已保留",
+};
+
+/** Opened tools only record that Windows started them; nothing claims a cheat took effect. */
+function sessionLines(session: CheatSession): string[] {
+  const lines = [
+    formatPlayedTime(session.started_unix_ms) +
+      (session.session_id === null
+        ? " · 游戏未启动"
+        : session.running
+          ? " · 游戏运行中"
+          : " · 游玩 " + formatDuration(session.duration_ms ?? 0)),
+  ];
+  if (!session.runs.length) lines.push("使用金手指启动 · 仅手动打开，启动器未打开工具");
+  for (const run of session.runs) {
+    const outcome = run.outcome === "opened" ? "已打开" : run.outcome === "failed" ? "未能打开" : "已取消";
+    lines.push(
+      [
+        outcome + " " + run.name,
+        run.release ?? "版本 " + run.version_id.slice(0, 8),
+        run.while_running ? "运行中打开" : "",
+        run.end ? runEnds[run.end] : "",
+        run.detail ?? "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    );
+  }
+  if (session.session_id !== null) {
+    lines.push(session.restore_point ? "使用前恢复点 " + session.restore_point : "没有使用前恢复点");
+    lines.push(
+      session.exit_save
+        ? "退出存档 " + session.exit_save
+        : session.running
+          ? "退出存档待生成"
+          : "没有退出存档",
+    );
+  }
+  return lines;
+}
+
 export function HistoryDialog(props: { state: HistoryState; onClose: () => void }) {
+  const cheatSessions = () => {
+    const state = props.state;
+    return state.status === "ready" && "sessions" in state.cheatHistory
+      ? state.cheatHistory.sessions
+      : undefined;
+  };
+  const cheatError = () => {
+    const state = props.state;
+    return state.status === "ready" && "error" in state.cheatHistory ? state.cheatHistory.error : "";
+  };
   const row = (label: string, value: string, testID: string) => (
     <View class="flex flex-row items-baseline justify-between gap-4">
       <Text class="text-sm text-muted-foreground">{label}</Text>
@@ -253,6 +325,33 @@ export function HistoryDialog(props: { state: HistoryState; onClose: () => void 
               formatDuration(props.state.status === "ready" ? props.state.stats.total_played_ms : 0),
               "history-total",
             )}
+          </View>
+        </If>
+        <If when={props.state.status === "ready"}>
+          <View testID="history-cheats" class="flex flex-col gap-2">
+            <Text class="text-sm font-medium text-foreground">已打开金手指</Text>
+            <If when={cheatError() !== ""}>
+              <View testID="history-cheats-error" role="alert">
+                <Text class="text-sm text-destructive">{"无法读取金手指历史 · " + cheatError()}</Text>
+              </View>
+            </If>
+            <If when={cheatSessions()}>
+              {(sessions) => (
+                <View class="flex flex-col gap-2">
+                  <If when={sessions().length === 0}>
+                    <Text class="text-sm text-muted-foreground">没有使用金手指的游玩记录。</Text>
+                  </If>
+                  {sessions().map((session, index) => (
+                    <View testID={"cheat-session-" + index}>
+                      <Text class="text-sm text-foreground">{sessionLines(session).join("\n")}</Text>
+                    </View>
+                  ))}
+                  <Text class="text-xs text-muted-foreground">
+                    「已打开」只表示启动器打开了工具，不代表表格已加载或效果已启用。存档版本可在「存档」中恢复。
+                  </Text>
+                </View>
+              )}
+            </If>
           </View>
         </If>
         <View class="flex flex-row justify-end">

@@ -607,4 +607,14 @@ pub enum PathKind {
     SaveDirectory,
     #[prop(rename = "cover")]
     Cover,
+    #[prop(rename = "cheat_file")]
+    CheatFile,
+    #[prop(rename = "cheat_folder")]
+    CheatFolder,
+    #[prop(rename = "cheat_engine")]
+    CheatEngine,
+    #[prop(rename = "cheat_export")]
+    CheatExport,
+    #[prop(rename = "cheat_migration")]
+    CheatMigration,
 }
