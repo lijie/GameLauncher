@@ -620,10 +620,16 @@ impl RestoreSelection {
 /// Which path a file dialog picks (`Desktop.choose_path`).
 #[derive(PropEnum)]
 pub enum PathKind {
+    #[prop(rename = "screenshots")]
+    Screenshots,
     #[prop(rename = "executable")]
     Executable,
     #[prop(rename = "working_directory")]
     WorkingDirectory,
+    #[prop(rename = "drive_root")]
+    DriveRoot,
+    #[prop(rename = "legacy_save_directory")]
+    LegacySaveDirectory,
     #[prop(rename = "save_directory")]
     SaveDirectory,
     #[prop(rename = "cover")]

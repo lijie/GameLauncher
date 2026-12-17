@@ -1,79 +1,175 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { Button, Dialog, Input, Select } from "nsh/base";
 import type { CoverEdit, DirectoryEdit, Game, GameSave } from "desktop-native";
 import { formatArguments, nameMatches, parseArguments } from "./format";
 import { errorText } from "./launch";
 import type { LibraryApi, PathKind } from "./library-api";
 import { dialogClass, inputClass, primaryButton, secondaryButton } from "./library-styles";
+import { checkDrive, linkInstallationItems, linkMessage } from "./saves";
+import type { InstallationChoice, SavesApi } from "./saves-api";
 
 /** An existing entry in the add-game picker, with whether it is in the archive. */
 export interface EntryCandidate extends Game {
   archived: boolean;
 }
 
-/** Looks through the library's entries to configure an existing one locally, or start a new entry. */
+/**
+ * Looks through the library's entries to configure an existing one locally, or start a new entry.
+ * With `linkSource`, picks another entry to link to it instead and asks which local installation
+ * to keep when both have one.
+ */
 export function EntryPickerDialog(props: {
   api: LibraryApi;
+  /** When given, syncs Drive before listing and shows its warning, as the old picker did. */
+  saves?: SavesApi;
+  linkSource?: Game;
   onCancel: () => void;
   onPick: (game: EntryCandidate) => void;
   onCreate: (title: string) => void;
+  /** Reports the linked target's message and archive state; the library reloads that list. */
+  onLinked?: (message: string, archived: boolean) => void;
 }) {
-  const query = signal("");
+  const linking = Boolean(props.linkSource);
+  const query = signal(props.linkSource?.title ?? "");
   const candidates = signal<EntryCandidate[]>([]);
   const loading = signal(true);
   const notice = signal("");
+  const target = signal<EntryCandidate | null>(null);
+  const needsChoice = signal(false);
+  const installations = signal<{ source: string; target: string } | null>(null);
+  const choice = signal("");
+  const busy = signal(false);
+  let alive = true;
 
   effect(() => {
+    alive = true;
     let active = true;
-    void (async () => {
+    void untracked(async () => {
       try {
+        notice.set("正在检查游戏条目…");
+        const warning = props.saves ? await checkDrive(props.saves) : undefined;
         const [current, archived] = await Promise.all([
           props.api.games(false, false),
           props.api.games(true, false),
         ]);
         if (!active) return;
-        candidates.set([
-          ...current.entries.map((game) => ({ ...game, archived: false })),
-          ...archived.entries.map((game) => ({ ...game, archived: true })),
-        ]);
+        candidates.set(
+          [
+            ...current.entries.map((game) => ({ ...game, archived: false })),
+            ...archived.entries.map((game) => ({ ...game, archived: true })),
+          ].filter((game) => game.id !== props.linkSource?.id),
+        );
+        notice.set(warning ?? "");
       } catch (error) {
         if (active) notice.set("无法读取条目 · " + errorText(error));
       } finally {
         if (active) loading.set(false);
       }
-    })();
+    });
     return () => {
       active = false;
+      alive = false;
     };
   });
 
   const results = () => candidates().filter((game) => nameMatches(game.title, query()));
+  const heading = () => (props.linkSource ? "关联游戏条目 · " + props.linkSource.title : "添加游戏");
+
+  function changeQuery(value: string): void {
+    query.set(value);
+    const current = target();
+    if (current && !nameMatches(current.title, value)) {
+      target.set(null);
+      needsChoice.set(false);
+      installations.set(null);
+      choice.set("");
+    }
+  }
+
+  async function chooseLinkTarget(game: EntryCandidate): Promise<void> {
+    const source = props.linkSource;
+    if (!source || busy()) return;
+    target.set(game);
+    choice.set("");
+    installations.set(null);
+    const both = source.installed && game.installed;
+    needsChoice.set(both);
+    if (!both) return;
+    busy.set(true);
+    try {
+      const [from, to] = await Promise.all([
+        props.api.gameDetails(source.id),
+        props.api.gameDetails(game.id),
+      ]);
+      if (!alive) return;
+      installations.set({
+        source: from.installation?.executable ?? "",
+        target: to.installation?.executable ?? "",
+      });
+    } catch (error) {
+      if (!alive) return;
+      notice.set("无法读取本机安装 · " + errorText(error));
+    } finally {
+      if (alive) busy.set(false);
+    }
+  }
+
+  async function link(): Promise<void> {
+    const source = props.linkSource;
+    const chosen = target();
+    if (!source || !chosen || busy() || !props.saves) return;
+    if (needsChoice() && choice() === "") return;
+    busy.set(true);
+    try {
+      const result = await props.saves.linkGame(
+        source.id,
+        chosen.id,
+        needsChoice() ? (choice() as InstallationChoice) : null,
+      );
+      if (!alive) return;
+      props.onLinked?.(linkMessage(chosen.title, result.warnings), chosen.archived);
+    } catch (error) {
+      if (!alive) return;
+      notice.set("无法关联条目 · " + errorText(error));
+    } finally {
+      if (alive) busy.set(false);
+    }
+  }
+
+  const installationItems = () => {
+    const values = installations();
+    return values ? linkInstallationItems(values.source, values.target) : [];
+  };
+  const installationTitle = () =>
+    installationItems().find((item) => item.value === choice())?.title ?? "请选择本机安装";
+  const canLink = () =>
+    target() !== null && !busy() && !loading() && (!needsChoice() || choice() !== "");
 
   return (
     <Dialog
       open
       testID="entry-picker"
-      accessibilityLabel="添加游戏"
+      accessibilityLabel={heading()}
       onOpenChange={(event) => {
-        if (!event.open) props.onCancel();
+        if (!event.open && !loading() && !busy()) props.onCancel();
       }}
       class={dialogClass}
       backdropClass="bg-black/40"
     >
       <View class="flex flex-col gap-3">
-        <Text testID="entry-picker-heading" class="text-base font-medium text-foreground">
-          添加游戏
-        </Text>
+        <View testID="entry-picker-heading">
+          <Text class="text-base font-medium text-foreground">{heading()}</Text>
+        </View>
         <Text class="text-sm text-muted-foreground">按名称查找已有游戏条目</Text>
         <Input
           testID="entry-search"
           accessibilityLabel="按名称查找已有游戏条目"
           value={query()}
-          onChange={(event) => query.set(event.value)}
+          onChange={(event) => changeQuery(event.value)}
           placeholder="按名称查找已有游戏条目"
           autoFocus
           selectTextOnFocus
-          disabled={loading()}
+          disabled={loading() || busy()}
           class={inputClass}
         />
         <Scroll testID="entry-results" accessibilityLabel="匹配的游戏条目" class="max-h-72" contentClass="flex flex-col gap-1">
@@ -83,8 +179,12 @@ export function EntryPickerDialog(props: {
           {results().map((game) => (
             <Button
               testID={"entry-result-" + game.id}
-              disabled={loading()}
-              onPress={() => props.onPick(game)}
+              selected={linking && target()?.id === game.id}
+              disabled={loading() || busy()}
+              onPress={() => {
+                if (linking) void chooseLinkTarget(game);
+                else props.onPick(game);
+              }}
               class="flex flex-row items-center gap-3 rounded-md border border-transparent px-2 py-2 text-left hover:bg-accent disabled:opacity-50"
             >
               <View class="flex flex-1 flex-col gap-1">
@@ -96,23 +196,66 @@ export function EntryPickerDialog(props: {
             </Button>
           ))}
         </Scroll>
+        <If when={needsChoice()}>
+          <View class="flex flex-col gap-1">
+            <Text class="text-sm text-foreground">保留哪份本机安装</Text>
+            <Select
+              accessibilityLabel="保留哪份本机安装"
+              items={installationItems()}
+              value={choice() === "" ? null : choice()}
+              placeholder="请选择本机安装"
+              disabled={busy() || loading()}
+              popupClass="rounded-md border border-border bg-card p-1 shadow-lg"
+              itemClass="h-8 min-w-40 flex-row items-center rounded-sm px-2 text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent"
+              onChange={(event) => choice.set(event.value ?? "")}
+              trigger={
+                <Button
+                  testID="entry-installation"
+                  accessibilityLabel="保留哪份本机安装"
+                  disabled={busy() || loading()}
+                  class={secondaryButton + " justify-between gap-2"}
+                >
+                  <Text class="text-sm text-foreground">{installationTitle()}</Text>
+                  <Text class="text-xs text-muted-foreground">▾</Text>
+                </Button>
+              }
+            />
+          </View>
+        </If>
         <If when={notice() !== ""}>
-          <Text testID="entry-notice" role="status" class="text-sm text-destructive">
-            {notice()}
-          </Text>
+          <View testID="entry-notice" role="status">
+            <Text class="text-sm text-muted-foreground">{notice()}</Text>
+          </View>
         </If>
         <View class="flex flex-row justify-end gap-2">
-          <Button testID="entry-cancel" onPress={props.onCancel} class={secondaryButton}>
+          <Button
+            testID="entry-cancel"
+            disabled={loading() || busy()}
+            onPress={props.onCancel}
+            class={secondaryButton}
+          >
             取消
           </Button>
-          <Button
-            testID="entry-create"
-            disabled={loading()}
-            onPress={() => props.onCreate(query().trim())}
-            class={primaryButton}
-          >
-            新建游戏条目
-          </Button>
+          <If when={!linking}>
+            <Button
+              testID="entry-create"
+              disabled={loading() || busy()}
+              onPress={() => props.onCreate(query().trim())}
+              class={primaryButton}
+            >
+              新建游戏条目
+            </Button>
+          </If>
+          <If when={linking}>
+            <Button
+              testID="entry-link"
+              disabled={!canLink()}
+              onPress={() => void link()}
+              class={primaryButton}
+            >
+              关联到所选条目
+            </Button>
+          </If>
         </View>
       </View>
     </Dialog>

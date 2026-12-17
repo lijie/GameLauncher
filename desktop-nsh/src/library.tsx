@@ -1,6 +1,6 @@
 import { computed, effect, resource, signal, untracked, List, Text, View } from "nsh";
 import { Button, Input, MenuItem, Popover } from "nsh/base";
-import type { GameOverview, LaunchChoice, ToolRequest } from "desktop-native";
+import type { DriveSettings, GameOverview, LaunchChoice, ToolRequest } from "desktop-native";
 import {
   formatDateTime,
   formatDuration,
@@ -22,6 +22,10 @@ import { dialogClass, menuItemClass, primaryButton, secondaryButton } from "./li
 import type { GameSummary } from "./library-types";
 import { defaultVersion, kinds, libraryView, release, type Catalog } from "./cheat-library";
 import { nativeCheatsApi, type CheatPlan, type CheatsApi } from "./cheats-api";
+import { DriveSettingsDialog } from "./drive-settings";
+import { SaveDialog } from "./save-dialog";
+import { checkDrive, driveConfiguredMessage } from "./saves";
+import { nativeSavesApi, type SavesApi } from "./saves-api";
 
 /** The play statistics of the selected entry, while they load. */
 type StatsState =
@@ -34,27 +38,34 @@ function filterEntries(entries: readonly GameOverview[], text: string): GameOver
   return entries.filter((game) => game.title.toLowerCase().includes(query));
 }
 
-function GameCard(props: { game: GameOverview; selected: boolean; summary?: string; onSelect: () => void }) {
+// A virtualized List recycles its cells: read the item and selection through accessors so a
+// recycled card shows the game it now holds, not the one it was created for.
+function GameCard(props: {
+  game: () => GameOverview;
+  selected: () => boolean;
+  summary: () => string | undefined;
+  onSelect: () => void;
+}) {
   return (
     <Button
-      testID={"game-card-" + props.game.id}
-      accessibilityLabel={props.game.title}
-      selected={props.selected}
+      testID={"game-card-" + props.game().id}
+      accessibilityLabel={props.game().title}
+      selected={props.selected()}
       onPress={props.onSelect}
       class="mx-1 my-1 flex-col overflow-hidden rounded-lg border bg-card p-0 text-left hover:border-primary"
-      classList={{ "border-primary": props.selected }}
+      classList={{ "border-primary": props.selected() }}
     >
       <View class="h-32 w-full items-center justify-center bg-muted">
         <Text class="px-2 text-center text-sm text-muted-foreground" style={{ numberOfLines: 2 }}>
-          {props.game.title}
+          {props.game().title}
         </Text>
       </View>
       <View class="flex flex-row items-center gap-1 px-2 py-2">
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
-          {props.game.title}
+          {props.game().title}
         </Text>
-        <If when={!!props.summary}>
-          <View testID={"cheat-badge-" + props.game.id} tooltip={props.summary}>
+        <If when={!!props.summary()}>
+          <View testID={"cheat-badge-" + props.game().id} tooltip={props.summary()}>
             <Text class="text-xs text-primary">✦</Text>
           </View>
         </If>
@@ -98,6 +109,9 @@ function DetailPanel(props: {
   onArchive: () => void;
   onManageCheats: () => void;
   onOpenReference: () => void;
+  onOpenScreenshots: () => void;
+  onSaves: () => void;
+  onLink: () => void;
   onCheatLaunch: () => void;
   onCheatOpenRunning: () => void;
   onCheatToggleAlways: () => void;
@@ -246,6 +260,16 @@ function DetailPanel(props: {
             >
               <Text class="text-sm text-foreground">金手指速查</Text>
             </MenuItem>
+            <MenuItem
+              testID="action-open-screenshots"
+              onSelect={() => {
+                props.onActionsOpen(false);
+                props.onOpenScreenshots();
+              }}
+              class={menuItemClass}
+            >
+              <Text class="text-sm text-foreground">打开截图文件夹</Text>
+            </MenuItem>
             <If when={!props.archived}>
               <MenuItem
                 testID="action-edit"
@@ -258,6 +282,30 @@ function DetailPanel(props: {
                 <Text class="text-sm text-foreground">
                   {props.game.installed ? "编辑" : "配置本机安装"}
                 </Text>
+              </MenuItem>
+            </If>
+            <If when={!props.archived && props.game.installed}>
+              <MenuItem
+                testID="action-saves"
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onSaves();
+                }}
+                class={menuItemClass}
+              >
+                <Text class="text-sm text-foreground">存档</Text>
+              </MenuItem>
+            </If>
+            <If when={props.game.installed}>
+              <MenuItem
+                testID="action-link"
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onLink();
+                }}
+                class={menuItemClass}
+              >
+                <Text class="text-sm text-foreground">关联条目</Text>
               </MenuItem>
             </If>
             <MenuItem
@@ -298,6 +346,7 @@ function DetailPanel(props: {
 export function LibraryPage(props: {
   api?: LibraryApi;
   cheatsApi?: CheatsApi;
+  savesApi?: SavesApi;
   onOpenCheats?: (gameId: number) => void;
   /** Opens the reference window for a game; rejects with a message for the status line. */
   onOpenReference?: (gameId: number) => Promise<void> | void;
@@ -306,6 +355,7 @@ export function LibraryPage(props: {
 }) {
   const api = props.api ?? nativeLibraryApi();
   const cheats = props.cheatsApi ?? nativeCheatsApi();
+  const saves = props.savesApi ?? nativeSavesApi();
 
   const entries = signal<GameOverview[]>([]);
   const cheatCatalog = signal<Catalog | null>(null);
@@ -321,11 +371,14 @@ export function LibraryPage(props: {
   const statsRefresh = signal(0);
 
   const pickerOpen = signal(false);
+  const linkSource = signal<GameOverview | null>(null);
   const form = signal<GameFormTarget | null>(null);
   const launchDialog = signal<LaunchDialogState | null>(null);
   const launchVersion = signal("");
   const launching = signal(false);
   const history = signal<HistoryState | null>(null);
+  const saveDialog = signal<GameSummary | null>(null);
+  const driveDialog = signal<DriveSettings | null>(null);
 
   let loadVersion = 0;
   let checking = false;
@@ -468,9 +521,40 @@ export function LibraryPage(props: {
   // Load once on mount, after the first render; read no signals so the load does not retrigger this effect.
   effect(() => {
     queueMicrotask(() => {
-      void untracked(() => loadLibrary());
+      void untracked(async () => {
+        await loadLibrary();
+        await initialiseDrive();
+      });
     });
   });
+
+  // Ask for the Drive path the first time, or sync the saved one on launch, as the old page did.
+  async function initialiseDrive(): Promise<void> {
+    try {
+      const settings = await saves.driveSettings();
+      if (!settings.confirmed) {
+        driveDialog.set(settings);
+      } else if (settings.root) {
+        await loadLibrary(await checkDrive(saves));
+      }
+    } catch (error) {
+      console.warn("无法读取 Drive 设置", error);
+    }
+  }
+
+  async function refreshFromDrive(): Promise<void> {
+    if (busy() || initialLoading()) return;
+    busy.set(true);
+    await loadLibrary(await checkDrive(saves));
+  }
+
+  async function openScreenshots(game: GameOverview): Promise<void> {
+    try {
+      await saves.openScreenshots(game.id);
+    } catch (error) {
+      status.set("无法打开截图文件夹 · " + errorText(error));
+    }
+  }
 
   // Cheat summaries for the cards: read on mount (the page remounts when coming back from the cheats tab).
   effect(() => {
@@ -506,6 +590,12 @@ export function LibraryPage(props: {
 
   function openEntryPicker(): void {
     if (busy() || initialLoading() || showingArchive()) return;
+    linkSource.set(null);
+    pickerOpen.set(true);
+  }
+
+  function openLinkPicker(game: GameOverview): void {
+    linkSource.set(game);
     pickerOpen.set(true);
   }
 
@@ -684,6 +774,15 @@ export function LibraryPage(props: {
         >
           已归档
         </Button>
+        <Button
+          testID="refresh-library"
+          accessibilityLabel="刷新"
+          disabled={busy() || initialLoading()}
+          onPress={() => void refreshFromDrive()}
+          class={secondaryButton}
+        >
+          刷新
+        </Button>
         <If when={!showingArchive()}>
           <Button
             testID="add-game"
@@ -723,15 +822,15 @@ export function LibraryPage(props: {
               estimatedItemSize={170}
               empty={<EmptyState archived={showingArchive()} query={search()} onImport={openEntryPicker} />}
               children={(item) => {
-                const game = item();
+                const game = item;
                 return (
                   <GameCard
                     game={game}
-                    selected={selected()?.id === game.id}
-                    summary={cheatSummaries().get(game.id)}
+                    selected={() => selected()?.id === game().id}
+                    summary={() => cheatSummaries().get(game().id)}
                     onSelect={() => {
                       actionsOpen.set(false);
-                      selectedId.set(game.id);
+                      selectedId.set(game().id);
                     }}
                   />
                 );
@@ -758,6 +857,9 @@ export function LibraryPage(props: {
               onArchive={() => void changeArchiveStatus(game(), !showingArchive())}
               onManageCheats={() => props.onOpenCheats?.(game().id)}
               onOpenReference={() => openReference(game())}
+              onOpenScreenshots={() => void openScreenshots(game())}
+              onSaves={() => saveDialog.set({ id: game().id, title: game().title })}
+              onLink={() => openLinkPicker(game())}
               onCheatLaunch={() => launchCheat(game())}
               onCheatOpenRunning={() => void openCheatRunning(game())}
               onCheatToggleAlways={() => void toggleCheatAlways(game())}
@@ -769,14 +871,26 @@ export function LibraryPage(props: {
       <If when={pickerOpen()}>
         <EntryPickerDialog
           api={api}
-          onCancel={() => pickerOpen.set(false)}
+          saves={saves}
+          linkSource={linkSource() ?? undefined}
+          onCancel={() => {
+            pickerOpen.set(false);
+            linkSource.set(null);
+          }}
           onPick={(game) => {
             pickerOpen.set(false);
+            linkSource.set(null);
             form.set({ game, reuse: true, archived: game.archived });
           }}
           onCreate={(newTitle) => {
             pickerOpen.set(false);
+            linkSource.set(null);
             form.set({ reuse: false, archived: false, newTitle });
+          }}
+          onLinked={(message, archived) => {
+            pickerOpen.set(false);
+            linkSource.set(null);
+            void loadLibrary(message, archived);
           }}
         />
       </If>
@@ -822,6 +936,34 @@ export function LibraryPage(props: {
 
       <If when={history()}>
         {(state) => <HistoryDialog state={state()} onClose={() => history.set(null)} />}
+      </If>
+
+      <If when={saveDialog()}>
+        {(game) => (
+          <SaveDialog
+            api={saves}
+            game={game()}
+            onClose={() => saveDialog.set(null)}
+            onFollowReference={(gameId) => {
+              void Promise.resolve(props.onFollowReference?.(gameId)).catch(() => {});
+            }}
+            onStatus={(message) => status.set(message)}
+          />
+        )}
+      </If>
+
+      <If when={driveDialog()}>
+        {(settings) => (
+          <DriveSettingsDialog
+            api={saves}
+            settings={settings()}
+            onClose={() => driveDialog.set(null)}
+            onConfigured={(root, warnings) => {
+              driveDialog.set(null);
+              void loadLibrary(driveConfiguredMessage(root) + warnings.join("。"));
+            }}
+          />
+        )}
       </If>
     </View>
   );

@@ -1,5 +1,11 @@
-import { Text, View } from "nsh";
-import { Toggle, ToggleGroup } from "nsh/base";
+import { Scroll, signal, Text, View } from "nsh";
+import { Button, Toggle, ToggleGroup } from "nsh/base";
+import { DriveSettingsDialog } from "./drive-settings";
+import { errorText } from "./launch";
+import { secondaryButton } from "./library-styles";
+import { ScreenshotSettingsPanel } from "./screenshot-settings";
+import { driveConfiguredMessage } from "./saves";
+import { nativeSavesApi, type DriveSettings, type SavesApi } from "./saves-api";
 import { chooseTheme, themeChoice, type ThemeChoice } from "./theme";
 
 const themes: { choice: ThemeChoice; label: string }[] = [
@@ -8,33 +14,97 @@ const themes: { choice: ThemeChoice; label: string }[] = [
   { choice: "system", label: "跟随系统" },
 ];
 
-/** The settings page: the appearance now; Drive, covers, screenshots and updates join it later. */
-export function SettingsPage() {
+/** The appearance choice: light, dark or the system's. */
+function AppearanceSection() {
   return (
-    <View testID="page-settings" class="flex flex-1 flex-col gap-6 p-6">
-      <View class="flex flex-col gap-2">
-        <Text class="text-sm font-medium text-foreground">外观</Text>
-        <ToggleGroup
-          axis="horizontal"
-          accessibilityLabel="外观"
-          class="flex flex-row self-start rounded-md border border-border bg-card p-1"
-        >
-          {themes.map(({ choice, label }) => (
-            <Toggle
-              testID={"theme-" + choice}
-              pressed={themeChoice() === choice}
-              onChange={() => chooseTheme(choice)}
-              class="rounded-sm px-3 py-1 hover:bg-accent aria-pressed:bg-primary"
+    <View class="flex flex-col gap-2">
+      <Text class="text-sm font-medium text-foreground">外观</Text>
+      <ToggleGroup
+        axis="horizontal"
+        accessibilityLabel="外观"
+        class="flex flex-row self-start rounded-md border border-border bg-card p-1"
+      >
+        {themes.map(({ choice, label }) => (
+          <Toggle
+            testID={"theme-" + choice}
+            pressed={themeChoice() === choice}
+            onChange={() => chooseTheme(choice)}
+            class="rounded-sm px-3 py-1 hover:bg-accent aria-pressed:bg-primary"
+          >
+            <Text
+              class={"text-sm " + (themeChoice() === choice ? "text-primary-foreground" : "text-foreground")}
             >
-              <Text
-                class={"text-sm " + (themeChoice() === choice ? "text-primary-foreground" : "text-foreground")}
-              >
-                {label}
-              </Text>
-            </Toggle>
-          ))}
-        </ToggleGroup>
+              {label}
+            </Text>
+          </Toggle>
+        ))}
+      </ToggleGroup>
+    </View>
+  );
+}
+
+/** The cloud drive entry: opens the Drive settings dialog and reports what it did. */
+function DriveSection(props: { api: SavesApi }) {
+  const dialog = signal<DriveSettings | null>(null);
+  const status = signal("");
+
+  async function open(): Promise<void> {
+    try {
+      const settings = await props.api.driveSettings();
+      dialog.set(settings);
+    } catch (error) {
+      status.set("无法读取 Drive 设置 · " + errorText(error));
+    }
+  }
+
+  return (
+    <View testID="drive-settings-section" class="flex flex-col gap-2">
+      <Text class="text-sm text-muted-foreground">
+        游戏库和存档放在「我的云端硬盘」下的 GameLauncher 文件夹。
+      </Text>
+      <View class="flex flex-row items-center gap-2">
+        <Button testID="drive-settings" onPress={() => void open()} class={secondaryButton}>
+          Drive 设置
+        </Button>
       </View>
+      <If when={status() !== ""}>
+        <View testID="drive-status" role="status">
+          <Text class="text-sm text-muted-foreground">{status()}</Text>
+        </View>
+      </If>
+      <If when={dialog()}>
+        {(settings) => (
+          <DriveSettingsDialog
+            api={props.api}
+            settings={settings()}
+            onClose={() => dialog.set(null)}
+            onConfigured={(root, warnings) => {
+              dialog.set(null);
+              status.set(driveConfiguredMessage(root) + warnings.join("。"));
+            }}
+          />
+        )}
+      </If>
+    </View>
+  );
+}
+
+/** The settings page: appearance, screenshots and cloud sync; covers, logs and updates join it later. */
+export function SettingsPage(props: { savesApi?: SavesApi }) {
+  const saves = props.savesApi ?? nativeSavesApi();
+  return (
+    <View testID="page-settings" class="flex flex-1 flex-col min-h-0">
+      <Scroll class="flex-1" contentClass="flex flex-col gap-6 p-6">
+        <AppearanceSection />
+        <View testID="settings-screenshots" class="flex flex-col gap-2">
+          <Text class="text-sm font-medium text-foreground">截图</Text>
+          <ScreenshotSettingsPanel api={saves} />
+        </View>
+        <View testID="settings-drive" class="flex flex-col gap-2">
+          <Text class="text-sm font-medium text-foreground">云同步</Text>
+          <DriveSection api={saves} />
+        </View>
+      </Scroll>
     </View>
   );
 }

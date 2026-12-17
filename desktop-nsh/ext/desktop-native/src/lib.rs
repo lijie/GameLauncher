@@ -48,10 +48,13 @@ impl Desktop {
         let _ = this;
         use nsh_core::file_dialog::{FileFilter, OpenDialog};
         let dialog = match kind {
+            PathKind::Screenshots => OpenDialog::folders().title("选择截图保存位置"),
             PathKind::Executable => OpenDialog::files()
                 .title("选择游戏程序")
                 .filter(FileFilter::new("游戏程序", ["exe"])),
             PathKind::WorkingDirectory => OpenDialog::folders().title("选择工作目录"),
+            PathKind::DriveRoot => OpenDialog::folders().title("选择「我的云端硬盘」"),
+            PathKind::LegacySaveDirectory => OpenDialog::folders().title("选择旧版 Drive 存档目录"),
             PathKind::SaveDirectory => OpenDialog::folders().title("选择存档位置"),
             PathKind::Cover => OpenDialog::files()
                 .title("选择游戏封面")
@@ -830,5 +833,78 @@ mod tests {
         .into_core();
         assert!(matches!(edit.working_directory, Some(gl::DirectoryEdit::Set(_))));
         assert!(matches!(edit.save_directory, Some(gl::DirectoryEdit::Clear)));
+    }
+
+    #[test]
+    fn screenshot_settings_convert_to_core_and_reject_invalid_keys() {
+        let settings = ScreenshotSettings {
+            enabled: true,
+            key: 123,
+            ctrl: true,
+            alt: false,
+            shift: false,
+            root: r"C:\Shots".into(),
+            sound: true,
+        };
+        let core = settings.into_core().unwrap();
+        let back = ScreenshotSettings::from_core(&core).unwrap();
+        assert!(back.enabled);
+        assert_eq!(back.key, 123);
+        assert!(back.ctrl);
+        assert!(!back.alt);
+        assert!(!back.shift);
+        assert_eq!(back.root, r"C:\Shots");
+        assert!(back.sound);
+
+        let invalid = ScreenshotSettings {
+            enabled: true,
+            key: 300,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            root: r"C:\Shots".into(),
+            sound: true,
+        };
+        assert!(invalid.into_core().is_err());
+    }
+
+    #[test]
+    fn save_status_and_drive_settings_map_paths_to_strings() {
+        let status: SaveStatus = gl::SaveStatus {
+            directory: Some(PathBuf::from(r"G:\Drive")),
+            local_directory: Some(PathBuf::from(r"C:\Saves")),
+            drive_configured: true,
+            legacy_folder_id: Some("legacy-1".into()),
+            latest_local: Some(gl::SaveVersion {
+                id: "v1".into(),
+                device: "PC".into(),
+                created_unix_ms: 42,
+            }),
+            pending: 2,
+            local_error: Some("local".into()),
+            drive_error: None,
+        }
+        .into();
+        assert_eq!(status.directory.as_deref(), Some(r"G:\Drive"));
+        assert_eq!(status.local_directory.as_deref(), Some(r"C:\Saves"));
+        assert!(status.drive_configured);
+        assert_eq!(status.legacy_folder_id.as_deref(), Some("legacy-1"));
+        assert_eq!(
+            status.latest_local.as_ref().map(|v| v.id.as_str()),
+            Some("v1")
+        );
+        assert_eq!(status.pending, 2);
+        assert_eq!(status.local_error.as_deref(), Some("local"));
+        assert!(status.drive_error.is_none());
+
+        let drive: DriveSettings = gl::DriveSettings {
+            root: Some(PathBuf::from(r"G:\Drive")),
+            confirmed: true,
+            candidate: Some(PathBuf::from(r"H:\Candidate")),
+        }
+        .into();
+        assert_eq!(drive.root.as_deref(), Some(r"G:\Drive"));
+        assert!(drive.confirmed);
+        assert_eq!(drive.candidate.as_deref(), Some(r"H:\Candidate"));
     }
 }
