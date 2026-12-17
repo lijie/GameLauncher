@@ -1,5 +1,6 @@
 import { effect, signal, Text, untracked, View } from "nsh";
-import { Button, Dialog, Select } from "nsh/base";
+import { Button, Select } from "nsh/base";
+import { AppDialog as Dialog } from "./app-dialog";
 import type { SaveSource, SaveStatus, SaveVersion } from "desktop-native";
 import { errorText } from "./launch";
 import { dialogClass, primaryButton, secondaryButton } from "./library-styles";

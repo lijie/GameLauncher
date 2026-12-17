@@ -1,6 +1,26 @@
-import { effect, Scroll, signal, Text, untracked, View } from "nsh";
-import { Button, Dialog, Input, Select } from "nsh/base";
+import { effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
+import { Button, Input, Select } from "nsh/base";
+import { AppDialog as Dialog } from "./app-dialog";
 import type { CoverEdit, DirectoryEdit, Game, GameSave } from "desktop-native";
+import {
+  autoSearchNotice,
+  coverPathText,
+  coverPlaceholder,
+  coverPreviewSource,
+  coverRemovable,
+  exactMatch,
+  findCoverLabel,
+  gameLabel,
+  lookupFailure,
+  onlineCoverChoice,
+  type CoverConfiguration,
+  type CoverMode,
+  type CoverSelection,
+  type GameMatch,
+  type Grid,
+} from "./covers";
+import { nativeCoversApi, type CoversApi } from "./covers-api";
+import { CoverSettingsDialog } from "./cover-settings";
 import { formatArguments, nameMatches, parseArguments } from "./format";
 import { errorText } from "./launch";
 import type { LibraryApi, PathKind } from "./library-api";
@@ -288,18 +308,59 @@ interface FormValues {
   saveDirectory: string;
 }
 
-type CoverSelection = { kind: "original" } | { kind: "cleared" } | { kind: "local"; path: string };
+/** A title lookup's matches and, once one game was chosen, its covers. */
+interface CoverLookup {
+  query: string;
+  matches: GameMatch[];
+  gallery?: { game: GameMatch; grids: Grid[] };
+}
+
+/** One cover thumbnail in the online cover picker. */
+function CoverChoice(props: {
+  grid: Grid;
+  index: number;
+  selected: boolean;
+  onPick: () => void;
+}) {
+  const failed = signal(false);
+  return (
+    <Button
+      testID={"cover-choice-" + props.index}
+      accessibilityLabel={"选择封面 " + props.index}
+      selected={props.selected}
+      onPress={props.onPick}
+      class="h-40 w-28 items-center justify-center overflow-hidden rounded-md border border-border p-0"
+    >
+      <If when={!failed()}>
+        <Image
+          src={props.grid.thumb}
+          onError={() => failed.set(true)}
+          class="h-full w-full"
+          style={{ objectFit: "cover" }}
+        />
+      </If>
+      <If when={failed()}>
+        <Text class="p-2 text-center text-xs text-muted-foreground">
+          {"封面 " + props.index + " 预览不可用"}
+        </Text>
+      </If>
+    </Button>
+  );
+}
 
 /** Adds a game, edits one, or gives an existing entry its local installation. */
 export function GameFormDialog(props: {
   api: LibraryApi;
+  covers?: CoversApi;
   target: GameFormTarget;
   onCancel: () => void;
   onSaved: (result: GameFormResult) => void;
   onLoadError: (message: string) => void;
 }) {
+  const coversApi = props.covers ?? nativeCoversApi();
   const game = props.target.game;
   const reuse = props.target.reuse;
+  const mode: CoverMode = reuse ? "reuse" : game ? "edit" : "add";
   const title = signal(game ? "" : props.target.newTitle ?? "");
   const executable = signal("");
   const argumentText = signal("");
@@ -307,12 +368,36 @@ export function GameFormDialog(props: {
   const saveDirectory = signal("");
   const cover = signal<CoverSelection>({ kind: "original" });
   const originalHasCover = signal(false);
+  const originalCover = signal<string | undefined>(undefined);
+  const configuration = signal<CoverConfiguration>("checking");
+  const coverStatus = signal("");
+  const coverPreviewFailed = signal(false);
+  const pickerOpen = signal(false);
+  const pickerQuery = signal("");
+  const pickerStatus = signal("");
+  const pickerMatches = signal<GameMatch[]>([]);
+  const pickerGallery = signal<{ game: GameMatch; grids: Grid[] } | null>(null);
+  const pickerConfigure = signal(false);
+  const settingsOpen = signal(false);
   const initial = signal<FormValues | null>(null);
   const loading = signal(Boolean(game));
   const saving = signal(false);
   const picking = signal(false);
   const error = signal("");
   const offerKeepOriginal = signal(false);
+
+  let alive = true;
+  let autoRequest = 0;
+  let pickerRequest = 0;
+  let autoQuery: string | undefined;
+  let lookup: CoverLookup | undefined;
+
+  effect(() => {
+    alive = true;
+    return () => {
+      alive = false;
+    };
+  });
 
   effect(() => {
     if (!game) return;
@@ -336,6 +421,14 @@ export function GameFormDialog(props: {
         saveDirectory.set(values.saveDirectory);
         originalHasCover.set(details.has_cover);
         initial.set(values);
+        if (details.has_cover) {
+          void coversApi
+            .coverImage(game.id)
+            .then((url) => {
+              if (active && url) originalCover.set(url);
+            })
+            .catch(() => undefined);
+        }
       } catch (error) {
         if (active) props.onLoadError(errorText(error));
       } finally {
@@ -347,17 +440,204 @@ export function GameFormDialog(props: {
     };
   });
 
+  // Whether online cover lookup can be used; the form's button label follows it.
+  effect(() => {
+    if (mode === "reuse") return;
+    queueMicrotask(() => {
+      void untracked(async () => {
+        try {
+          const configured = await coversApi.coverConfigured();
+          if (!alive) return;
+          configuration.set(configured ? "ready" : "missing");
+          if (mode === "add" && title().trim() !== "") void autoSearch();
+        } catch {
+          if (!alive) return;
+          configuration.set("invalid");
+          coverStatus.set("无法读取本机 API Key。");
+        }
+      });
+    });
+  });
+
   const heading = () =>
     reuse || (game && !game.installed) ? "配置本机安装" : game ? "编辑游戏" : "新建游戏条目";
   const saveLabel = () => (game ? "保存更改" : "添加到游戏库");
-  const hasCoverNow = () => cover().kind === "local" || (cover().kind === "original" && originalHasCover());
-  const coverPlaceholder = () =>
-    cover().kind === "original" && originalHasCover() ? "已设置封面" : "未设置封面";
-  const coverPath = () => {
-    const selection = cover();
-    return selection.kind === "local" ? selection.path : "";
-  };
   const fieldsDisabled = () => loading() || saving() || picking();
+  const previewSource = () => coverPreviewSource(cover(), originalCover());
+  const findDisabled = () => fieldsDisabled() || configuration() === "checking";
+
+  function choose(next: CoverSelection): void {
+    autoRequest++;
+    cover.set(next);
+    coverPreviewFailed.set(false);
+    coverStatus.set("");
+    if (!offerKeepOriginal()) return;
+    offerKeepOriginal.set(false);
+    error.set("");
+  }
+
+  function handleLookupError(failure: unknown, target: "form" | "picker"): void {
+    const { kind, message } = lookupFailure(failure);
+    if (kind === "configuration") {
+      configuration.set("invalid");
+      pickerConfigure.set(true);
+    }
+    if (target === "form") coverStatus.set(message);
+    else pickerStatus.set(message);
+  }
+
+  async function autoSearch(): Promise<void> {
+    const query = title().trim();
+    if (
+      mode !== "add" ||
+      configuration() !== "ready" ||
+      query === "" ||
+      query === autoQuery ||
+      cover().kind !== "original" ||
+      pickerOpen()
+    ) {
+      return;
+    }
+    autoQuery = query;
+    const request = ++autoRequest;
+    const current = () => alive && request === autoRequest;
+    coverStatus.set("正在查找封面…");
+    try {
+      const matches = await coversApi.searchCoverGames(query);
+      if (!current()) return;
+      const found: CoverLookup = { query, matches };
+      lookup = found;
+      const exact = exactMatch(query, matches);
+      if (!exact) {
+        coverStatus.set(autoSearchNotice(matches));
+        return;
+      }
+      const grids = await coversApi.coverGrids(exact.id);
+      if (!current()) return;
+      found.gallery = { game: exact, grids };
+      if (grids.length) choose({ kind: "online", grid: grids[0], automatic: true });
+      else coverStatus.set("未找到可用的竖版封面。");
+    } catch (failure) {
+      if (current()) handleLookupError(failure, "form");
+    }
+  }
+
+  function changeTitle(value: string): void {
+    title.set(value);
+    if (mode === "reuse" || value.trim() === autoQuery) return;
+    lookup = undefined;
+    autoQuery = undefined;
+    autoRequest++;
+    const selection = cover();
+    if (selection.kind === "online" && selection.automatic) choose({ kind: "original" });
+    else coverStatus.set("");
+  }
+
+  function showMatches(found: CoverLookup): void {
+    pickerGallery.set(null);
+    pickerMatches.set([...found.matches]);
+    pickerStatus.set(
+      found.matches.length ? "请选择匹配的游戏。" : "未找到匹配游戏，试试另一个名字。",
+    );
+  }
+
+  function showGallery(art: { game: GameMatch; grids: Grid[] }): void {
+    pickerGallery.set(art);
+    pickerMatches.set([]);
+    const label = gameLabel(art.game);
+    pickerStatus.set(art.grids.length ? label : `${label}暂无可用的竖版封面。`);
+  }
+
+  async function showGameGrids(found: CoverLookup, matched: GameMatch): Promise<void> {
+    const request = ++pickerRequest;
+    if (found.gallery?.game.id === matched.id) {
+      showGallery(found.gallery);
+      return;
+    }
+    pickerGallery.set(null);
+    pickerMatches.set([]);
+    pickerStatus.set("正在查找封面…");
+    try {
+      const grids = await coversApi.coverGrids(matched.id);
+      if (!alive || !pickerOpen() || request !== pickerRequest) return;
+      found.gallery = { game: matched, grids };
+      showGallery(found.gallery);
+    } catch (failure) {
+      if (alive && pickerOpen() && request === pickerRequest) {
+        handleLookupError(failure, "picker");
+      }
+    }
+  }
+
+  async function searchPicker(): Promise<void> {
+    const term = pickerQuery().trim();
+    const request = ++pickerRequest;
+    pickerGallery.set(null);
+    pickerMatches.set([]);
+    pickerConfigure.set(false);
+    lookup = undefined;
+    if (!term) {
+      pickerStatus.set("请输入要查找的游戏名。");
+      return;
+    }
+    pickerStatus.set("正在查找游戏…");
+    try {
+      const matches = await coversApi.searchCoverGames(term);
+      if (!alive || !pickerOpen() || request !== pickerRequest) return;
+      const found: CoverLookup = { query: term, matches };
+      lookup = found;
+      const exact = exactMatch(term, matches);
+      if (exact) await showGameGrids(found, exact);
+      else showMatches(found);
+    } catch (failure) {
+      if (alive && pickerOpen() && request === pickerRequest) {
+        handleLookupError(failure, "picker");
+      }
+    }
+  }
+
+  function openPicker(): void {
+    if (configuration() !== "ready") {
+      settingsOpen.set(true);
+      return;
+    }
+    autoRequest++;
+    pickerRequest++;
+    coverStatus.set("");
+    pickerQuery.set(lookup?.query ?? title().trim());
+    pickerConfigure.set(false);
+    pickerOpen.set(true);
+    if (lookup?.gallery) showGallery(lookup.gallery);
+    else if (lookup && lookup.matches.length && !exactMatch(lookup.query, lookup.matches)) {
+      showMatches(lookup);
+    } else void searchPicker();
+  }
+
+  function changeGame(): void {
+    pickerRequest++;
+    if (lookup) showMatches(lookup);
+  }
+
+  function chooseGrid(grid: Grid): void {
+    choose({ kind: "online", grid, automatic: false });
+    pickerOpen.set(false);
+  }
+
+  function coverSettingsSaved(configured: boolean): void {
+    autoRequest++;
+    autoQuery = undefined;
+    lookup = undefined;
+    configuration.set(configured ? "ready" : "missing");
+    coverStatus.set("");
+    if (pickerOpen() && configured) void searchPicker();
+    else if (pickerOpen()) pickerOpen.set(false);
+    else void autoSearch();
+  }
+
+  function isSelectedGrid(grid: Grid): boolean {
+    const selection = cover();
+    return selection.kind === "online" && selection.grid.id === grid.id;
+  }
 
   async function pick(kind: PathKind): Promise<void> {
     if (fieldsDisabled()) return;
@@ -369,7 +649,7 @@ export function GameFormDialog(props: {
       if (kind === "executable") executable.set(selected);
       else if (kind === "working_directory") workingDirectory.set(selected);
       else if (kind === "save_directory") saveDirectory.set(selected);
-      else cover.set({ kind: "local", path: selected });
+      else choose({ kind: "local", path: selected });
     } catch (failure) {
       error.set("无法选择路径 · " + errorText(failure));
     } finally {
@@ -415,17 +695,22 @@ export function GameFormDialog(props: {
             : selection.kind === "cleared"
               ? { kind: "clear" }
               : undefined;
-        result = await props.api.editGame(game.id, {
-          title: reuse || title() === base.title ? undefined : title(),
-          executable: executable() === base.executable ? undefined : executable(),
-          args: argumentText() === base.argumentText ? undefined : parseArguments(argumentText()),
-          working_directory: cwdEdit,
-          save_directory: saveDirEdit,
-          cover: reuse ? undefined : coverEdit,
-        });
+        const onlineCover = reuse ? null : onlineCoverChoice(selection);
+        result = await props.api.editGame(
+          game.id,
+          {
+            title: reuse || title() === base.title ? undefined : title(),
+            executable: executable() === base.executable ? undefined : executable(),
+            args: argumentText() === base.argumentText ? undefined : parseArguments(argumentText()),
+            working_directory: cwdEdit,
+            save_directory: saveDirEdit,
+            cover: reuse ? undefined : coverEdit,
+          },
+          onlineCover,
+        );
       } else {
         const saveDir = saveDirectory().trim() ? saveDirectory() : null;
-        const local = cover();
+        const selection = cover();
         result = await props.api.addGame(
           title(),
           {
@@ -434,7 +719,8 @@ export function GameFormDialog(props: {
             working_directory: workingDirectory().trim() || null,
             save_directory: saveDir,
           },
-          local.kind === "local" ? local.path : null,
+          selection.kind === "local" ? selection.path : null,
+          onlineCoverChoice(selection),
         );
       }
       if (result.status === "cover_download_failed") {
@@ -458,12 +744,13 @@ export function GameFormDialog(props: {
 
   function keepOriginal(): void {
     if (saving()) return;
-    cover.set({ kind: "original" });
+    choose({ kind: "original" });
     offerKeepOriginal.set(false);
     void save();
   }
 
   return (
+    <>
     <Dialog
       open
       testID="game-dialog"
@@ -486,7 +773,10 @@ export function GameFormDialog(props: {
             testID="game-title"
             accessibilityLabel="游戏名称"
             value={title()}
-            onChange={(event) => title.set(event.value)}
+            onChange={(event) => changeTitle(event.value)}
+            onBlur={() => {
+              if (mode === "add") void autoSearch();
+            }}
             readonly={reuse}
             disabled={loading() || saving()}
             autoFocus={!game}
@@ -581,8 +871,8 @@ export function GameFormDialog(props: {
             <Input
               testID="game-cover"
               accessibilityLabel="封面"
-              value={coverPath()}
-              placeholder={coverPlaceholder()}
+              value={coverPathText(cover())}
+              placeholder={coverPlaceholder(cover(), originalHasCover())}
               readonly
               disabled={fieldsDisabled()}
               class={inputClass + " flex-1"}
@@ -595,17 +885,46 @@ export function GameFormDialog(props: {
             >
               选择图片
             </Button>
-            <If when={!reuse && hasCoverNow()}>
+            <If when={mode !== "reuse"}>
+              <Button
+                testID="find-online-cover"
+                disabled={findDisabled()}
+                onPress={openPicker}
+                class={secondaryButton}
+              >
+                <Text testID="find-online-cover-label" class="text-sm text-foreground">
+                  {findCoverLabel(configuration(), cover())}
+                </Text>
+              </Button>
+            </If>
+            <If when={coverRemovable(cover(), mode, originalHasCover())}>
               <Button
                 testID="remove-cover"
                 disabled={fieldsDisabled()}
-                onPress={() => cover.set({ kind: "cleared" })}
+                onPress={() => choose({ kind: "cleared" })}
                 class={secondaryButton}
               >
                 移除封面
               </Button>
             </If>
           </View>
+          <If when={previewSource() !== undefined && !coverPreviewFailed()}>
+            <View class="flex flex-row">
+              <Image
+                testID="game-cover-preview"
+                accessibilityLabel="封面预览"
+                src={previewSource()!}
+                onError={() => coverPreviewFailed.set(true)}
+                class="h-40 w-28 rounded-md border border-border"
+                style={{ objectFit: "cover" }}
+              />
+            </View>
+          </If>
+          <If when={coverStatus() !== ""}>
+            <View testID="online-cover-status" role="status">
+              <Text class="text-xs text-muted-foreground">{coverStatus()}</Text>
+            </View>
+          </If>
         </View>
 
         <If when={error() !== ""}>
@@ -629,5 +948,121 @@ export function GameFormDialog(props: {
         </View>
       </View>
     </Dialog>
+    <If when={pickerOpen()}>
+      <Dialog
+        open
+        testID="cover-picker"
+        accessibilityLabel="在线找封面"
+        onOpenChange={(event) => {
+          if (!event.open) pickerOpen.set(false);
+        }}
+        class={dialogClass}
+        backdropClass="bg-black/40"
+        closeOnBackdropPress={false}
+      >
+        <View class="flex flex-col gap-3">
+          <Text class="text-base font-medium text-foreground">在线找封面</Text>
+          <View class="flex flex-col gap-1">
+            <Text class="text-sm text-foreground">游戏搜索词</Text>
+            <View class="flex flex-row gap-2">
+              <Input
+                testID="cover-query"
+                accessibilityLabel="游戏搜索词"
+                placeholder="试试游戏原名或发行年份"
+                value={pickerQuery()}
+                onChange={(event) => pickerQuery.set(event.value)}
+                onSubmit={() => void searchPicker()}
+                autoFocus
+                class={inputClass + " flex-1"}
+              />
+              <Button
+                testID="cover-search"
+                disabled={pickerQuery().trim() === ""}
+                onPress={() => void searchPicker()}
+                class={secondaryButton}
+              >
+                搜索
+              </Button>
+            </View>
+          </View>
+          <If when={pickerStatus() !== ""}>
+            <View testID="cover-picker-status" role="status">
+              <Text class="text-xs text-muted-foreground">{pickerStatus()}</Text>
+            </View>
+          </If>
+          <If when={pickerGallery() === null && pickerMatches().length > 0}>
+            <Scroll
+              testID="cover-matches"
+              accessibilityLabel="匹配的游戏"
+              class="max-h-64"
+              contentClass="flex flex-col gap-1"
+            >
+              {pickerMatches().map((matched) => (
+                <Button
+                  testID={"cover-match-" + matched.id}
+                  onPress={() => {
+                    const found = lookup ?? { query: pickerQuery(), matches: pickerMatches() };
+                    void showGameGrids(found, matched);
+                  }}
+                  class="flex-row items-center rounded-md border border-border px-2 py-2 hover:bg-accent"
+                >
+                  <Text class="text-sm text-foreground">{gameLabel(matched)}</Text>
+                </Button>
+              ))}
+            </Scroll>
+          </If>
+          <If when={pickerGallery()}>
+            {(gallery) => (
+              <View
+                testID="cover-gallery"
+                accessibilityLabel="候选封面"
+                class="flex flex-row flex-wrap gap-2"
+              >
+                {gallery().grids.map((grid, index) => (
+                  <CoverChoice
+                    grid={grid}
+                    index={index + 1}
+                    selected={isSelectedGrid(grid)}
+                    onPick={() => chooseGrid(grid)}
+                  />
+                ))}
+              </View>
+            )}
+          </If>
+          <View class="flex flex-row justify-end gap-2">
+            <If when={pickerConfigure()}>
+              <Button
+                testID="cover-picker-configure"
+                onPress={() => settingsOpen.set(true)}
+                class={secondaryButton}
+              >
+                配置 API Key
+              </Button>
+            </If>
+            <If when={pickerGallery() !== null}>
+              <Button testID="cover-change-game" onPress={changeGame} class={secondaryButton}>
+                切换匹配的游戏
+              </Button>
+            </If>
+            <Button
+              testID="cover-picker-close"
+              onPress={() => pickerOpen.set(false)}
+              class={secondaryButton}
+            >
+              关闭
+            </Button>
+          </View>
+        </View>
+      </Dialog>
+    </If>
+    <If when={settingsOpen()}>
+      <CoverSettingsDialog
+        api={coversApi}
+        configured={configuration() === "ready"}
+        onClose={() => settingsOpen.set(false)}
+        onSaved={coverSettingsSaved}
+      />
+    </If>
+    </>
   );
 }

@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
-import { Button, Dialog, Toggle, ToggleGroup } from "nsh/base";
+import { Button, Toggle, ToggleGroup } from "nsh/base";
+import { AppDialog as Dialog } from "./app-dialog";
 import type { LaunchChoice, PlayStats, SaveVersion, ToolRequest } from "desktop-native";
 import { formatDuration, formatPlayedTime } from "./format";
 import { dialogClass, primaryButton, secondaryButton } from "./library-styles";

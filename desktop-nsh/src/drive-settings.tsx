@@ -1,5 +1,6 @@
 import { effect, signal, Text, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Button, Input } from "nsh/base";
+import { AppDialog as Dialog } from "./app-dialog";
 import { errorText } from "./launch";
 import { dialogClass, inputClass, primaryButton, secondaryButton } from "./library-styles";
 import { driveDialogState } from "./saves";

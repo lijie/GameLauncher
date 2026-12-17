@@ -2,6 +2,8 @@
 //! TypeScript declarations are generated into `.nsh/types/desktop-native.d.ts`.
 
 mod cheats;
+mod covers;
+mod logs;
 mod reference;
 mod types;
 
@@ -31,7 +33,9 @@ pub struct Desktop {
 impl Desktop {
     /// Opens the game library.
     pub fn new() -> Result<Desktop, String> {
+        logs::hook();
         let directory = gl::data_dir().map_err(anyhow_text)?;
+        logs::init(&directory);
         let library = gl::Library::open(&directory).map_err(anyhow_text)?;
         let cli = std::env::current_exe()
             .map_err(|error| error.to_string())?
@@ -118,17 +122,22 @@ impl Desktop {
         title: String,
         installation: Installation,
         cover: Option<String>,
+        online_cover: Option<OnlineCover>,
     ) -> Result<GameSave, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
         let installation = installation.into_core();
-        let cover = cover.map(|path| gl::CoverEdit::Set(PathBuf::from(path)));
+        let local = cover.map(|path| gl::CoverEdit::Set(PathBuf::from(path)));
+        let (cover, cover_warning) = match covers::resolve_selection(online_cover, local).await {
+            Ok(selection) => selection,
+            Err(result) => return Ok(result),
+        };
         let game = run(directory, move |directory| {
             gl::Library::open(directory)?.add_with_cover(title, installation, cover)
         })
         .await?;
         Ok(GameSave::Saved {
             game: game.into(),
-            cover_warning: false,
+            cover_warning,
         })
     }
 
@@ -137,16 +146,23 @@ impl Desktop {
         this: Instance<Self>,
         id: i64,
         edit: GameEdit,
+        online_cover: Option<OnlineCover>,
     ) -> Result<GameSave, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        let edit = edit.into_core();
+        let mut edit = edit.into_core();
+        let local = edit.cover.take();
+        let (cover, cover_warning) = match covers::resolve_selection(online_cover, local).await {
+            Ok(selection) => selection,
+            Err(result) => return Ok(result),
+        };
+        edit.cover = cover;
         let game = run(directory, move |directory| {
             gl::Library::open(directory)?.edit(id, edit)
         })
         .await?;
         Ok(GameSave::Saved {
             game: game.into(),
-            cover_warning: false,
+            cover_warning,
         })
     }
 
@@ -713,6 +729,81 @@ impl Desktop {
     /// Whether the foreground app runs Direct3D exclusive fullscreen.
     pub fn reference_fullscreen(&self) -> bool {
         reference::exclusive_fullscreen()
+    }
+
+    // -- Online covers: migrated from `desktop/src/online_covers.rs`.
+
+    /// Whether a SteamGridDB API key is stored on this machine.
+    pub fn cover_configured(&self) -> Result<bool, String> {
+        covers::cover_configured()
+    }
+
+    /// Stores or clears the SteamGridDB API key.
+    pub fn configure_cover_key(&self, key: Option<String>) -> Result<(), String> {
+        covers::configure_cover_key(key)
+    }
+
+    /// Opens the SteamGridDB API settings page in the default browser.
+    pub fn open_cover_key_page(&self) -> Result<(), String> {
+        covers::open_cover_key_page()
+    }
+
+    /// Searches SteamGridDB games by title.
+    pub async fn search_cover_games(
+        this: Instance<Self>,
+        title: String,
+    ) -> Result<Vec<GameMatch>, JsError> {
+        let _ = this;
+        covers::search_cover_games(title)
+            .await
+            .map_err(covers::LookupError::into_js)
+    }
+
+    /// Portrait covers of a SteamGridDB game.
+    pub async fn cover_grids(
+        this: Instance<Self>,
+        game_id: u32,
+    ) -> Result<Vec<Grid>, JsError> {
+        let _ = this;
+        covers::cover_grids(game_id)
+            .await
+            .map_err(covers::LookupError::into_js)
+    }
+
+    /// A game's stored cover as a data URL, or `None` when it has none.
+    pub fn cover_image(&self, id: i64) -> Result<Option<String>, String> {
+        let library = self.library.lock().map_err(|error| error.to_string())?;
+        let bytes = library.cover(id).map_err(anyhow_text)?;
+        Ok(bytes.and_then(|bytes| {
+            let mime = gl::cover_content_type(&bytes)?;
+            use base64::Engine;
+            Some(format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            ))
+        }))
+    }
+
+    // -- Logs: migrated from `desktop/src/logs.rs`.
+
+    /// The current log level and the log folder.
+    pub fn log_settings(&self) -> LogSettings {
+        logs::settings(&self.directory)
+    }
+
+    /// Saves and applies the log level; the canonical label.
+    pub fn save_log_level(&self, level: String) -> Result<String, String> {
+        logs::save_level(&self.directory, &level)
+    }
+
+    /// Opens the log folder in Explorer.
+    pub fn open_logs(&self) -> Result<(), String> {
+        logs::open_folder(&self.directory)
+    }
+
+    /// Writes a UI message into the shared desktop log.
+    pub fn ui_log(&self, level: String, message: String) {
+        logs::ui_log(&level, &message);
     }
 }
 

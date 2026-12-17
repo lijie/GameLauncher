@@ -1,6 +1,7 @@
 import { host, mount, signal, Text, View } from "nsh";
 import { LibraryPage } from "../src/library";
 import { createFakeCheatsApi, type FakeCheatsConfig } from "./fake-cheats";
+import { createFakeCoversApi, type FakeCoversConfig } from "./fake-covers";
 import { createFakeLibraryApi, type FakeLibraryConfig } from "./fake-library";
 import { createFakeSavesApi, type FakeSavesConfig } from "./fake-saves";
 
@@ -11,6 +12,8 @@ const cheatConfig = (host.params.fakeCheats ?? {}) as FakeCheatsConfig;
 const cheatsApi = createFakeCheatsApi(cheatConfig);
 const savesConfig = (host.params.fakeSaves ?? {}) as FakeSavesConfig;
 const savesApi = createFakeSavesApi(savesConfig);
+const coversConfig = (host.params.fakeCovers ?? {}) as FakeCoversConfig;
+const coversApi = createFakeCoversApi(coversConfig);
 const openedCheats = signal("");
 const openedReference = signal("");
 const followedReference = signal("");
@@ -21,6 +24,7 @@ mount(() => (
       api={api}
       cheatsApi={cheatsApi}
       savesApi={savesApi}
+      coversApi={coversApi}
       onOpenCheats={(id) => openedCheats.set(String(id))}
       onOpenReference={async (id) => openedReference.set(String(id))}
       onFollowReference={async (id) => followedReference.set(String(id))}
@@ -36,6 +40,12 @@ mount(() => (
     </View>
     <View testID="saves-calls">
       <Text>{savesApi.calls()}</Text>
+    </View>
+    <View testID="covers-calls">
+      <Text>{coversApi.calls()}</Text>
+    </View>
+    <View testID="library-calls">
+      <Text>{api.calls()}</Text>
     </View>
   </View>
 ));

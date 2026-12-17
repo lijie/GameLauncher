@@ -7,6 +7,7 @@ import {
   type Installation,
   type LaunchChoice,
   type LaunchOutcome,
+  type OnlineCover,
   type PathKind,
   type PlayStats,
   type ToolRequest,
@@ -24,6 +25,7 @@ export type {
   Installation,
   LaunchChoice,
   LaunchOutcome,
+  OnlineCover,
   PathKind,
   PlayStats,
   ToolRequest,
@@ -35,8 +37,13 @@ export interface LibraryApi {
   games(archived?: boolean | null, recent?: boolean | null): Promise<GameList>;
   gameDetails(id: number): Promise<EntryDetails>;
   playStats(id: number): Promise<PlayStats>;
-  addGame(title: string, installation: Installation, cover?: string | null): Promise<GameSave>;
-  editGame(id: number, edit: GameEdit): Promise<GameSave>;
+  addGame(
+    title: string,
+    installation: Installation,
+    cover?: string | null,
+    onlineCover?: OnlineCover | null,
+  ): Promise<GameSave>;
+  editGame(id: number, edit: GameEdit, onlineCover?: OnlineCover | null): Promise<GameSave>;
   setArchived(id: number, archived: boolean): Promise<void>;
   launchGame(id: number, choice?: LaunchChoice | null, tool?: ToolRequest | null): Promise<LaunchOutcome>;
   choosePath(kind: PathKind): Promise<string | null>;
@@ -55,8 +62,9 @@ export function createNativeLibraryApi(): LibraryApi {
     games: async (archived, recent) => open().games(archived ?? null, recent ?? null),
     gameDetails: async (id) => open().gameDetails(id),
     playStats: async (id) => open().playStats(id),
-    addGame: async (title, installation, cover) => open().addGame(title, installation, cover ?? null),
-    editGame: async (id, edit) => open().editGame(id, edit),
+    addGame: async (title, installation, cover, onlineCover) =>
+      open().addGame(title, installation, cover ?? null, onlineCover ?? null),
+    editGame: async (id, edit, onlineCover) => open().editGame(id, edit, onlineCover ?? null),
     setArchived: async (id, archived) => {
       await open().setArchived(id, archived);
     },

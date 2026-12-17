@@ -1,10 +1,11 @@
 import { signal, Text, View } from "nsh";
-import { Tab, Tabs, TitleBar } from "nsh/base";
+import { Button, Tab, Tabs, TitleBar } from "nsh/base";
 import type { WindowControl } from "nsh/desktop";
 import { CheatsPage } from "./cheats";
 import { LibraryPage } from "./library";
 import type { ReferenceController } from "./reference-controller";
 import { SettingsPage } from "./settings";
+import { nativeUpdates, type UpdatesController } from "./updates";
 
 /** A page of the main window, chosen in the title bar. */
 export type Page = "library" | "cheats" | "settings";
@@ -63,8 +64,9 @@ function MainTitleBar(props: { page: Page; onPage: (page: Page) => void }) {
 }
 
 /** The main window's content: the title bar over the page chosen in it. */
-export function Shell(props: { reference: ReferenceController }) {
+export function Shell(props: { reference: ReferenceController; updates?: UpdatesController }) {
   const reference = props.reference;
+  const updates = props.updates ?? nativeUpdates();
   const page = signal<Page>("library");
   // The game the cheats page opens focused on (from the library's cheat menu).
   const cheatGame = signal<number | null>(null);
@@ -77,7 +79,13 @@ export function Shell(props: { reference: ReferenceController }) {
     page.set("cheats");
   };
   return (
-    <View testID="shell" class="flex flex-1 flex-col bg-background text-foreground">
+    <View
+      testID="shell"
+      class="flex flex-1 flex-col bg-background text-foreground"
+      onMouseMove={() => updates.touch()}
+      onPressDown={() => updates.touch()}
+      onKeyDown={() => updates.touch()}
+    >
       <MainTitleBar page={page()} onPage={changePage} />
       <If when={page() === "library"}>
         <LibraryPage
@@ -93,7 +101,21 @@ export function Shell(props: { reference: ReferenceController }) {
         />
       </If>
       <If when={page() === "settings"}>
-        <SettingsPage />
+        <SettingsPage updates={updates} />
+      </If>
+      <If when={updates.notice() !== "" && page() !== "settings"}>
+        <View testID="update-notice-bar" class="border-t border-border bg-card px-4 py-2">
+          <Button
+            testID="update-notice"
+            onPress={() => {
+              updates.dismissNotice();
+              page.set("settings");
+            }}
+            class="items-start justify-start rounded-md px-2 py-1 text-left hover:bg-accent"
+          >
+            <Text class="text-sm text-foreground">{updates.notice()}</Text>
+          </Button>
+        </View>
       </If>
     </View>
   );

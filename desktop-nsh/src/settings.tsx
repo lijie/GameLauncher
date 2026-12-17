@@ -1,5 +1,8 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Toggle, ToggleGroup } from "nsh/base";
+import { AboutUpdatesSection } from "./about-updates";
+import { CoverSettingsSection } from "./cover-settings";
+import { nativeCoversApi, type CoversApi } from "./covers-api";
 import { DriveSettingsDialog } from "./drive-settings";
 import { errorText } from "./launch";
 import { secondaryButton } from "./library-styles";
@@ -7,6 +10,7 @@ import { ScreenshotSettingsPanel } from "./screenshot-settings";
 import { driveConfiguredMessage } from "./saves";
 import { nativeSavesApi, type DriveSettings, type SavesApi } from "./saves-api";
 import { chooseTheme, themeChoice, type ThemeChoice } from "./theme";
+import { nativeUpdates, type UpdatesController } from "./updates";
 
 const themes: { choice: ThemeChoice; label: string }[] = [
   { choice: "light", label: "浅色" },
@@ -89,13 +93,23 @@ function DriveSection(props: { api: SavesApi }) {
   );
 }
 
-/** The settings page: appearance, screenshots and cloud sync; covers, logs and updates join it later. */
-export function SettingsPage(props: { savesApi?: SavesApi }) {
+/** The settings page: appearance, online covers, screenshots, cloud sync and about/updates. */
+export function SettingsPage(props: {
+  savesApi?: SavesApi;
+  coversApi?: CoversApi;
+  updates?: UpdatesController;
+}) {
   const saves = props.savesApi ?? nativeSavesApi();
+  const covers = props.coversApi ?? nativeCoversApi();
+  const updates = props.updates ?? nativeUpdates();
   return (
     <View testID="page-settings" class="flex flex-1 flex-col min-h-0">
       <Scroll class="flex-1" contentClass="flex flex-col gap-6 p-6">
         <AppearanceSection />
+        <View testID="settings-covers" class="flex flex-col gap-2">
+          <Text class="text-sm font-medium text-foreground">在线封面</Text>
+          <CoverSettingsSection api={covers} />
+        </View>
         <View testID="settings-screenshots" class="flex flex-col gap-2">
           <Text class="text-sm font-medium text-foreground">截图</Text>
           <ScreenshotSettingsPanel api={saves} />
@@ -103,6 +117,10 @@ export function SettingsPage(props: { savesApi?: SavesApi }) {
         <View testID="settings-drive" class="flex flex-col gap-2">
           <Text class="text-sm font-medium text-foreground">云同步</Text>
           <DriveSection api={saves} />
+        </View>
+        <View testID="settings-updates" class="flex flex-col gap-2">
+          <Text class="text-sm font-medium text-foreground">关于与更新</Text>
+          <AboutUpdatesSection updates={updates} />
         </View>
       </Scroll>
     </View>

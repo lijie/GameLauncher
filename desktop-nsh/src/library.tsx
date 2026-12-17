@@ -1,4 +1,4 @@
-import { computed, effect, resource, signal, untracked, List, Text, View } from "nsh";
+import { computed, effect, Image, resource, signal, untracked, List, Text, View } from "nsh";
 import { Button, Input, MenuItem, Popover } from "nsh/base";
 import type { DriveSettings, GameOverview, LaunchChoice, ToolRequest } from "desktop-native";
 import {
@@ -26,6 +26,8 @@ import { DriveSettingsDialog } from "./drive-settings";
 import { SaveDialog } from "./save-dialog";
 import { checkDrive, driveConfiguredMessage } from "./saves";
 import { nativeSavesApi, type SavesApi } from "./saves-api";
+import { nativeCoversApi, type CoversApi } from "./covers-api";
+import { setActivity } from "./activity";
 
 /** The play statistics of the selected entry, while they load. */
 type StatsState =
@@ -44,6 +46,7 @@ function GameCard(props: {
   game: () => GameOverview;
   selected: () => boolean;
   summary: () => string | undefined;
+  cover: () => string | undefined;
   onSelect: () => void;
 }) {
   return (
@@ -55,11 +58,22 @@ function GameCard(props: {
       class="mx-1 my-1 flex-col overflow-hidden rounded-lg border bg-card p-0 text-left hover:border-primary"
       classList={{ "border-primary": props.selected() }}
     >
-      <View class="h-32 w-full items-center justify-center bg-muted">
-        <Text class="px-2 text-center text-sm text-muted-foreground" style={{ numberOfLines: 2 }}>
-          {props.game().title}
-        </Text>
-      </View>
+      <If when={props.cover() !== undefined}>
+        <Image
+          testID={"card-cover-" + props.game().id}
+          accessibilityLabel={props.game().title + " 封面"}
+          src={props.cover()!}
+          class="h-32 w-full"
+          style={{ objectFit: "cover" }}
+        />
+      </If>
+      <If when={props.cover() === undefined}>
+        <View class="h-32 w-full items-center justify-center bg-muted">
+          <Text class="px-2 text-center text-sm text-muted-foreground" style={{ numberOfLines: 2 }}>
+            {props.game().title}
+          </Text>
+        </View>
+      </If>
       <View class="flex flex-row items-center gap-1 px-2 py-2">
         <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
           {props.game().title}
@@ -347,6 +361,7 @@ export function LibraryPage(props: {
   api?: LibraryApi;
   cheatsApi?: CheatsApi;
   savesApi?: SavesApi;
+  coversApi?: CoversApi;
   onOpenCheats?: (gameId: number) => void;
   /** Opens the reference window for a game; rejects with a message for the status line. */
   onOpenReference?: (gameId: number) => Promise<void> | void;
@@ -356,6 +371,7 @@ export function LibraryPage(props: {
   const api = props.api ?? nativeLibraryApi();
   const cheats = props.cheatsApi ?? nativeCheatsApi();
   const saves = props.savesApi ?? nativeSavesApi();
+  const covers = props.coversApi ?? nativeCoversApi();
 
   const entries = signal<GameOverview[]>([]);
   const cheatCatalog = signal<Catalog | null>(null);
@@ -369,6 +385,9 @@ export function LibraryPage(props: {
   const areaWidth = signal(0);
   const actionsOpen = signal(false);
   const statsRefresh = signal(0);
+  const coverEpoch = signal(0);
+  const coverImages = signal<Record<number, string>>({});
+  const requestedCovers = new Set<string>();
 
   const pickerOpen = signal(false);
   const linkSource = signal<GameOverview | null>(null);
@@ -387,6 +406,31 @@ export function LibraryPage(props: {
   const selected = computed(() => {
     const list = filtered();
     return list.find((game) => game.id === selectedId()) ?? list[0];
+  });
+  const selectedCover = computed(() => {
+    const game = selected();
+    return game?.has_cover ? coverImages()[game.id] : undefined;
+  });
+  // Covers are fetched once per game and reload; nsh's Image caches the decoded picture.
+  effect(() => {
+    const epoch = coverEpoch();
+    const listed = entries();
+    queueMicrotask(() => {
+      void untracked(async () => {
+        for (const game of listed) {
+          if (!game.has_cover) continue;
+          const key = game.id + ":" + epoch;
+          if (requestedCovers.has(key)) continue;
+          requestedCovers.add(key);
+          try {
+            const url = await covers.coverImage(game.id);
+            if (url) coverImages.update((map) => ({ ...map, [game.id]: url }));
+          } catch {
+            // Keep the title placeholder when the cover cannot be read.
+          }
+        }
+      });
+    });
   });
   // The cheat summary shown on each card, as the old cheats modal decorated them.
   const cheatSummaries = computed(() => {
@@ -460,12 +504,14 @@ export function LibraryPage(props: {
 
   async function loadLibrary(message?: string, archived = showingArchive(), preferredId?: number): Promise<void> {
     const version = ++loadVersion;
+    setActivity("library-load", true);
     busy.set(true);
     loadingSelected.set(true);
     try {
       const { entries: next } = await api.libraryOverview(archived);
       if (version !== loadVersion) return;
       entries.set(next);
+      coverEpoch.update((count) => count + 1);
       showingArchive.set(archived);
       actionsOpen.set(false);
       const results = filterEntries(next, search());
@@ -476,6 +522,7 @@ export function LibraryPage(props: {
       if (version !== loadVersion) return;
       status.set((message ? message + "。" : "") + "无法读取游戏库 · " + errorText(error));
     } finally {
+      setActivity("library-load", false);
       if (version === loadVersion) {
         busy.set(false);
         loadingSelected.set(false);
@@ -508,6 +555,7 @@ export function LibraryPage(props: {
         });
       if (!unchanged) {
         entries.set(next);
+        coverEpoch.update((count) => count + 1);
         status.set(libraryStatus(filterEntries(next, search()).length, archived, search()));
       }
       statsRefresh.update((count) => count + 1);
@@ -624,6 +672,7 @@ export function LibraryPage(props: {
     tool: ToolRequest | null,
   ): Promise<void> {
     launching.set(true);
+    setActivity("library-launch", true);
     status.set(
       (tool ? "正在检查存档、保留恢复点并使用金手指启动 " : "正在检查存档并启动 ") + game.title + "…",
     );
@@ -663,6 +712,7 @@ export function LibraryPage(props: {
         state && state.game.id === game.id ? { ...state, error: text } : state,
       );
     } finally {
+      setActivity("library-launch", false);
       launching.set(false);
     }
   }
@@ -752,8 +802,25 @@ export function LibraryPage(props: {
   }
 
   return (
-    <View testID="page-library" class="flex flex-1 flex-col min-h-0">
-      <View class="flex flex-row items-center gap-2 border-b border-border px-4 py-3">
+    <View testID="page-library" class="flex flex-1 flex-col min-h-0 overflow-hidden" style={{ position: "relative" }}>
+      <If when={selectedCover() !== undefined}>
+        <Image
+          testID="cover-light"
+          src={selectedCover()!}
+          blurRadius={80}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: "100%",
+            height: "100%",
+            opacity: 0.22,
+            pointerEvents: "none",
+            zIndex: 0,
+          }}
+        />
+      </If>
+      <View class="flex flex-row items-center gap-2 border-b border-border px-4 py-3" style={{ zIndex: 1 }}>
         <Input
           testID="library-search"
           accessibilityLabel="搜索游戏"
@@ -795,11 +862,11 @@ export function LibraryPage(props: {
         </If>
       </View>
 
-      <View testID="library-status" role="status" class="px-4 pt-2">
+      <View testID="library-status" role="status" class="px-4 pt-2" style={{ zIndex: 1 }}>
         <Text class="text-sm text-muted-foreground">{status()}</Text>
       </View>
 
-      <View class="flex flex-1 flex-row min-h-0 gap-4 p-4">
+      <View class="flex flex-1 flex-row min-h-0 gap-4 p-4" style={{ zIndex: 1 }}>
         <View
           class="flex flex-1 flex-col min-w-0 min-h-0"
           onLayout={(event) => {
@@ -828,6 +895,7 @@ export function LibraryPage(props: {
                     game={game}
                     selected={() => selected()?.id === game().id}
                     summary={() => cheatSummaries().get(game().id)}
+                    cover={() => coverImages()[game().id]}
                     onSelect={() => {
                       actionsOpen.set(false);
                       selectedId.set(game().id);
@@ -899,6 +967,7 @@ export function LibraryPage(props: {
         {(target) => (
           <GameFormDialog
             api={api}
+            covers={covers}
             target={target()}
             onCancel={() => form.set(null)}
             onSaved={(result) => void handleFormSaved(result)}

@@ -645,3 +645,38 @@ pub enum PathKind {
     #[prop(rename = "cheat_migration")]
     CheatMigration,
 }
+
+/// A SteamGridDB game match returned by title search.
+#[derive(serde::Deserialize, JsObject)]
+pub struct GameMatch {
+    pub id: u32,
+    pub name: String,
+    #[prop(rename = "release_date")]
+    pub release_date: Option<i64>,
+}
+
+/// A SteamGridDB portrait cover candidate.
+#[derive(JsObject)]
+pub struct Grid {
+    pub id: u32,
+    pub url: String,
+    pub thumb: String,
+    pub width: u32,
+    pub height: u32,
+    pub score: i32,
+}
+
+/// An online cover picked in the form. `automatic` marks a recommendation the
+/// player did not review, so a failed download only warns instead of failing the save.
+#[derive(JsObject)]
+pub struct OnlineCover {
+    pub url: String,
+    pub automatic: bool,
+}
+
+/// The current log level and the folder holding the launcher's log files.
+#[derive(JsObject)]
+pub struct LogSettings {
+    pub level: String,
+    pub folder: String,
+}

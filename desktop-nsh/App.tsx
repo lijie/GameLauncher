@@ -2,6 +2,7 @@ import { mount } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Shell } from "./src/shell";
 import { restoreTheme } from "./src/theme";
+import { nativeUpdates } from "./src/updates";
 import { nativeReference } from "./src/reference-controller";
 import { ReferenceScene } from "./src/reference-window";
 
@@ -10,6 +11,10 @@ void restoreTheme();
 const reference = nativeReference();
 // Register the saved global toggle key once at launch, even while the window is hidden.
 void reference.start();
+
+// Check for updates automatically at launch when the player left that on.
+const updates = nativeUpdates();
+void updates.start();
 
 mount(() => (
   <>
@@ -27,7 +32,7 @@ mount(() => (
         if (!event.open) Application.quit();
       }}
     >
-      <Shell reference={reference} />
+      <Shell reference={reference} updates={updates} />
     </Window>
     <ReferenceScene controller={reference} />
   </>

@@ -1,9 +1,11 @@
+import { signal } from "nsh";
 import type {
   Game,
   GameEdit,
   GameOverview,
   LaunchChoice,
   LaunchOutcome,
+  OnlineCover,
   PathKind,
   ToolRequest,
 } from "desktop-native";
@@ -44,6 +46,8 @@ export interface FakeLibraryConfig {
   /** Cheat launch plans by game id (default: no tool, no reason). */
   cheatPlans?: Record<string, CheatPlan>;
   cheatHistory?: Record<string, CheatSession[]>;
+  /** When set, saving with an online cover fails with this message. */
+  coverDownloadFailed?: string;
 }
 
 function describeChoice(choice: LaunchChoice | null | undefined, tool: ToolRequest | null | undefined): string {
@@ -58,7 +62,16 @@ function describeChoice(choice: LaunchChoice | null | undefined, tool: ToolReque
 }
 
 /** An in-memory library for UI tests, driven by the harness's launch parameters. */
-export function createFakeLibraryApi(input: FakeLibraryConfig): LibraryApi {
+export function createFakeLibraryApi(
+  input: FakeLibraryConfig,
+): LibraryApi & { calls: () => string } {
+  const log = signal("");
+  const record = (entry: string) => log.set(log() === "" ? entry : log() + "|" + entry);
+  const describeCover = (cover?: string | null, online?: OnlineCover | null): string => {
+    if (online) return "online:" + online.url + "@" + (online.automatic ? "auto" : "manual");
+    if (cover) return "local:" + cover;
+    return "none";
+  };
   const games: FakeGame[] = (input.games ?? []).map((game) => ({ ...game }));
   const queues = new Map<number, FakeLaunch[]>();
   for (const [id, value] of Object.entries(input.launch ?? {})) {
@@ -85,6 +98,7 @@ export function createFakeLibraryApi(input: FakeLibraryConfig): LibraryApi {
   };
 
   return {
+    calls: () => log(),
     async libraryOverview(archived) {
       return {
         entries: games.filter((game) => Boolean(game.archived) === archived).map(toOverview),
@@ -123,13 +137,17 @@ export function createFakeLibraryApi(input: FakeLibraryConfig): LibraryApi {
         total_played_ms: entry.total_played_ms ?? 0,
       };
     },
-    async addGame(title, installation, cover) {
+    async addGame(title, installation, cover, onlineCover) {
+      record("addGame:" + title + ":" + describeCover(cover, onlineCover));
+      if (input.coverDownloadFailed && onlineCover) {
+        return { status: "cover_download_failed", message: input.coverDownloadFailed };
+      }
       const id = Math.max(0, ...games.map((game) => game.id)) + 1;
       games.push({
         id,
         title,
         installed: true,
-        has_cover: Boolean(cover),
+        has_cover: Boolean(cover || onlineCover),
         archived: false,
         added_unix_ms: 1_700_000_000_000,
         executable: installation.executable,
@@ -139,7 +157,21 @@ export function createFakeLibraryApi(input: FakeLibraryConfig): LibraryApi {
       });
       return { status: "saved", game: toGame(find(id)), cover_warning: false };
     },
-    async editGame(id, edit: GameEdit) {
+    async editGame(id, edit: GameEdit, onlineCover?: OnlineCover | null) {
+      record(
+        "editGame:" +
+          id +
+          ":" +
+          describeCover(
+            edit.cover?.kind === "set" ? edit.cover.path : null,
+            onlineCover,
+          ) +
+          ":cover=" +
+          (edit.cover?.kind ?? "unchanged"),
+      );
+      if (input.coverDownloadFailed && onlineCover) {
+        return { status: "cover_download_failed", message: input.coverDownloadFailed };
+      }
       const game = find(id);
       if (edit.title !== undefined && edit.title !== null) game.title = edit.title;
       if (edit.executable !== undefined && edit.executable !== null) game.executable = edit.executable;
@@ -151,7 +183,8 @@ export function createFakeLibraryApi(input: FakeLibraryConfig): LibraryApi {
       if (edit.save_directory) {
         game.save_directory = edit.save_directory.kind === "set" ? edit.save_directory.path : null;
       }
-      if (edit.cover) game.has_cover = edit.cover.kind === "set";
+      if (onlineCover) game.has_cover = true;
+      else if (edit.cover) game.has_cover = edit.cover.kind === "set";
       if (game.executable !== undefined) game.installed = true;
       return { status: "saved", game: toGame(game), cover_warning: false };
     },
