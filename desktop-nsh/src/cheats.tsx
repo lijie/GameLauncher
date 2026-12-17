@@ -26,6 +26,8 @@ import {
   type FavoriteAuthor,
   type TrashedItem,
 } from "./cheat-library";
+import { AgentSettings, createRunState, RunPanel } from "./agent-run-ui";
+import { busyGame } from "./agent-run";
 import { createImporterState, Importer, TextCheatForm, TextEntries } from "./cheat-import-ui";
 import { Prompts } from "./cheat-prompts-ui";
 import { CeSettings, ToolPanel } from "./cheat-tools";
@@ -46,7 +48,7 @@ import { inputClass } from "./library-styles";
 type Save = (change: Change) => Promise<boolean>;
 /** Writes a migration export of `scope` to a folder the player picks. */
 type Transfer = (scope: ExportScope) => Promise<void>;
-type Panel = "import" | "text" | "prompts" | "authors" | "trash" | null;
+type Panel = "import" | "text" | "prompts" | "authors" | "trash" | "run" | null;
 
 // UI results that outlive a catalog refresh: nsh re-invokes components when
 // their inputs change, so these cannot live in component-local signals.
@@ -1004,6 +1006,10 @@ export function CheatsPage(props: {
   const filter = signal("全部");
   const panel = signal<Panel>(null);
   const importer = createImporterState();
+  // The game whose import entry is greyed out while its Agent runs; the rest stays usable.
+  const run = createRunState(api);
+  // The package a finished run brought into the import preview, if any.
+  const importSeed = signal<string[] | null>(null);
   let request = 0;
 
   async function refresh(): Promise<void> {
@@ -1048,14 +1054,25 @@ export function CheatsPage(props: {
     error.set("");
     notice.set("");
     importer.reset();
+    importSeed.set(null);
+    run.reset();
     panel.set(null);
   }
 
   function togglePanel(next: Exclude<Panel, null>) {
     const opening = panel() !== next;
     panel.set(opening ? next : null);
-    if (opening && next === "import") importer.reset();
+    if (opening && next === "import") {
+      importer.reset();
+      importSeed.set(null);
+    }
   }
+
+  /** The game whose Agent is running, if any: only its import entry is greyed out. */
+  const runningGameId = () => {
+    const current = run.view();
+    return current ? busyGame(current) : null;
+  };
 
   const save: Save = async (change) => {
     if (busy()) return false;
@@ -1197,6 +1214,7 @@ export function CheatsPage(props: {
               含归档游戏和仅链接收藏。待整理指未关联或缺少作者、来源。
             </Text>
             <CeSettings api={api} />
+            <AgentSettings api={api} />
           </View>
         </If>
         <View class={rowClass}>
@@ -1228,6 +1246,12 @@ export function CheatsPage(props: {
         <View class={rowClass}>
           <Button
             testID="open-import"
+            disabled={runningGameId() === game()?.id}
+            tooltip={
+              runningGameId() === game()?.id
+                ? "这款游戏的 Agent 正在运行，结束后即可导入"
+                : undefined
+            }
             selected={panel() === "import"}
             onPress={() => togglePanel("import")}
             class={smallButton + (panel() === "import" ? " bg-accent" : "")}
@@ -1258,6 +1282,16 @@ export function CheatsPage(props: {
           >
             批量提示词
           </Button>
+          <If when={game()}>
+            <Button
+              testID="open-run"
+              selected={panel() === "run"}
+              onPress={() => togglePanel("run")}
+              class={smallButton + (panel() === "run" ? " bg-accent" : "")}
+            >
+              代跑
+            </Button>
+          </If>
         </View>
         <If when={panel() === "import" ? (catalog() ?? undefined) : undefined}>
           {(current) => (
@@ -1267,15 +1301,38 @@ export function CheatsPage(props: {
               game={game()}
               refresh={refresh}
               state={importer}
+              initial={importSeed() ?? undefined}
               close={() => {
                 importer.reset();
+                importSeed.set(null);
                 panel.set(null);
               }}
             />
           )}
         </If>
         <If when={panel() === "prompts"}>
-          <Prompts api={api} game={game()} close={() => panel.set(null)} />
+          <Prompts
+            api={api}
+            game={game()}
+            close={() => panel.set(null)}
+            onRun={game() ? () => panel.set("run") : undefined}
+          />
+        </If>
+        <If when={panel() === "run"}>
+          <RunPanel
+            api={api}
+            game={game()}
+            run={run}
+            close={() => {
+              run.reset();
+              panel.set(null);
+            }}
+            onImport={(manifest) => {
+              importer.reset();
+              importSeed.set([manifest]);
+              panel.set("import");
+            }}
+          />
         </If>
         <If when={panel() === "authors" ? (catalog() ?? undefined) : undefined}>
           {(current) => <Authors catalog={current()} save={save} />}

@@ -1,5 +1,6 @@
 import type { PathKind, ToolStatus } from "desktop-native";
 import { nativeDesktop } from "./desktop-client";
+import type { RunView } from "./agent-run";
 import { kinds, type Catalog, type Entry, type Item, type Migrated, type Timing, type Version } from "./cheat-library";
 import type { TextEntry } from "./cheat-import";
 import type { Fields, PromptItem } from "./cheat-prompts";
@@ -174,6 +175,19 @@ export interface ExportDone {
   exported: Exported;
 }
 
+/** The command template this device would run; `example` is true for the shipped sample. */
+export interface AgentTemplate {
+  command: string;
+  example: boolean;
+}
+
+/** An Agent CLI found on this device, offered as an unverified suggestion. */
+export interface AgentSuggestion {
+  agent: string;
+  path: string;
+  command: string;
+}
+
 /** The cheat operations the page needs: the native library in the app, a stand-in in tests. */
 export interface CheatsApi {
   cheatCatalog(): Promise<Catalog>;
@@ -195,6 +209,15 @@ export interface CheatsApi {
   importCheat(request: ImportRequest): Promise<string>;
   exportCheats(scope: ExportScope, folder: string): Promise<ExportDone>;
   importCheatExport(path: string, write: boolean): Promise<Migrated>;
+  agentSettings(): Promise<AgentTemplate>;
+  saveAgentSettings(command: string): Promise<AgentTemplate>;
+  detectAgents(): Promise<AgentSuggestion[]>;
+  agentPrepare(game: number): Promise<RunView>;
+  agentView(): Promise<RunView>;
+  agentStart(): Promise<RunView>;
+  agentCancel(): Promise<RunView>;
+  agentDiscard(): Promise<RunView>;
+  agentOpen(directory: string | null): Promise<void>;
   choosePath(kind: PathKind): Promise<string | null>;
 }
 
@@ -232,6 +255,17 @@ export function createNativeCheatsApi(): CheatsApi {
     importCheat: (request) => open().importCheat(request),
     exportCheats: (scope, folder) => json<ExportDone>(open().exportCheats(scope, folder)),
     importCheatExport: (path, write) => json<Migrated>(open().importCheatExport(path, write)),
+    agentSettings: () => json<AgentTemplate>(open().agentSettings()),
+    saveAgentSettings: (command) => json<AgentTemplate>(open().saveAgentSettings(command)),
+    detectAgents: () => json<AgentSuggestion[]>(open().detectAgents()),
+    agentPrepare: (game) => json<RunView>(open().agentPrepare(game)),
+    agentView: () => json<RunView>(open().agentView()),
+    agentStart: () => json<RunView>(open().agentStart()),
+    agentCancel: () => json<RunView>(open().agentCancel()),
+    agentDiscard: () => json<RunView>(open().agentDiscard()),
+    agentOpen: async (directory) => {
+      open().agentOpen(directory);
+    },
     choosePath: (kind) => open().choosePath(kind),
   };
 }

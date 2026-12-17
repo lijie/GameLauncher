@@ -1,5 +1,8 @@
 import type { PathKind, ToolStatus } from "desktop-native";
+import { idleView, type RunView } from "../src/agent-run";
 import type {
+  AgentSuggestion,
+  AgentTemplate,
   Catalog,
   Change,
   CheatEngine,
@@ -98,6 +101,18 @@ export interface FakeCheatsConfig {
   migrated?: Migrated;
   inspect?: boolean;
   sessions?: Record<string, CheatSession[]>;
+  agentTemplate?: AgentTemplate;
+  agentSuggestions?: AgentSuggestion[];
+  /** The run state `agentView` returns until an action changes it. */
+  agentView?: RunView;
+  agentPrepared?: Partial<RunView>;
+  agentStarted?: Partial<RunView>;
+  agentCancelled?: Partial<RunView>;
+}
+
+/** A run state with nothing prepared. */
+export function idleRunView(over: Partial<RunView> = {}): RunView {
+  return idleView({ template: "find-game-cheats", ...over });
 }
 
 const defaultFields = (fields: Record<string, string>): Fields => ({
@@ -152,6 +167,11 @@ export function createFakeCheatsApi(input: FakeCheatsConfig): CheatsApi {
   let trusted = input.trust?.trusted ?? false;
   let engine: CheatEngine = { ...(input.engine ?? defaultEngine) };
   let imported = 0;
+  let agentTemplate: AgentTemplate = input.agentTemplate ?? {
+    command: "codex exec --skip-git-repo-check -",
+    example: true,
+  };
+  let agentRun: RunView = input.agentView ?? idleRunView();
 
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
   const findResource = (version: string) =>
@@ -438,6 +458,71 @@ export function createFakeCheatsApi(input: FakeCheatsConfig): CheatsApi {
     },
     async importCheatExport() {
       return clone(input.migrated ?? defaultMigrated);
+    },
+    async agentSettings() {
+      return clone(agentTemplate);
+    },
+    async saveAgentSettings(command) {
+      agentTemplate = { command, example: false };
+      return clone(agentTemplate);
+    },
+    async detectAgents() {
+      return clone(input.agentSuggestions ?? []);
+    },
+    async agentPrepare(game) {
+      agentRun = idleRunView({
+        phase: "prepared",
+        game,
+        command: '"agent.exe" --prompt "C:\\runs\\prompt.md"',
+        promptPath: "C:\\runs\\prompt.md",
+        runDir: "C:\\runs\\1",
+        logPath: "C:\\runs\\1\\agent.log",
+        hint: "检查将执行的命令后点「运行」",
+        ...input.agentPrepared,
+      });
+      return clone(agentRun);
+    },
+    async agentView() {
+      return clone(agentRun);
+    },
+    async agentStart() {
+      agentRun = idleRunView({
+        phase: "running",
+        game: agentRun.game,
+        command: agentRun.command,
+        promptPath: agentRun.promptPath,
+        runDir: agentRun.runDir,
+        logPath: agentRun.logPath,
+        logTail: ["agent started"],
+        hint: "运行中，可随时取消",
+        ...input.agentStarted,
+      });
+      return clone(agentRun);
+    },
+    async agentCancel() {
+      if (agentRun.phase === "prepared" || agentRun.phase === "running") {
+        agentRun = idleRunView({
+          phase: "finished",
+          game: agentRun.game,
+          command: agentRun.command,
+          promptPath: agentRun.promptPath,
+          runDir: agentRun.runDir,
+          logPath: agentRun.logPath,
+          logTail: agentRun.logTail,
+          status: "cancelled",
+          durationMs: 1200,
+          hint: "已取消，可重新准备运行",
+          ...input.agentCancelled,
+        });
+      }
+      return clone(agentRun);
+    },
+    async agentDiscard() {
+      agentRun = idleRunView();
+      return clone(agentRun);
+    },
+    async agentOpen(directory) {
+      if (!directory) throw "还没有运行目录";
     },
     async choosePath(kind) {
       return input.paths?.[kind] ?? null;

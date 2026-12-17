@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import type { Catalog } from "./src/cheats-api";
 import type { FakeCheatsConfig } from "./test/fake-cheats";
-import { cheatGame, cheatResource, cheatVersion, textEntry } from "./test/fake-cheats";
+import { cheatGame, cheatResource, cheatVersion, idleRunView, textEntry } from "./test/fake-cheats";
 
 function openCheats(config: FakeCheatsConfig, initialGame?: number, openReferenceError?: string) {
   return open("./test/cheats-harness.tsx", {
@@ -234,6 +234,11 @@ test("the prompts panel fills fields, previews a prompt and copies it", async ()
   await app.waitUntil(() => (app.clipboard() ?? "").includes("PROMPT:find-game-cheats:1:"));
   expect(app.clipboard()).toContain('"gameName":"MyGame"');
   await app.waitUntil(() => app.shows("id:prompts-notice >> text:已复制，未执行、未导入任何内容"));
+
+  // 「运行…」 opens the run panel for this game, which fills the prompt straight away.
+  await app.press("id:prompts-run");
+  await app.waitFor("id:run-panel");
+  await app.waitUntil(() => app.shows("id:run-command >> text:/agent\\.exe/"));
 });
 
 test("authors are added, edited and removed; the trash restores and purges", async () => {
@@ -410,4 +415,182 @@ test("the cheats page opens the reference window for the focused game", async ()
   await failing.waitUntil(() =>
     failing.texts().some((text) => text.includes("无法打开金手指速查 · 窗口无法显示")),
   );
+});
+
+test("the agent command template is saved and a detected suggestion can be filled in", async () => {
+  const app = await openCheats({
+    catalog: catalogOf([], [cheatGame(1, "Alpha")]),
+    agentSuggestions: [
+      { agent: "codex", path: "C:\\Tools\\codex.exe", command: '"C:\\Tools\\codex.exe" exec -' },
+    ],
+  });
+  await app.waitFor("id:agent-settings-toggle");
+  expect(app.shows("id:agent-settings-toggle >> text:/示例，未验证/")).toBe(true);
+  await app.press("id:agent-settings-toggle");
+  await app.waitFor("id:agent-settings");
+  expect(app.value("id:agent-command")).toBe("codex exec --skip-git-repo-check -");
+  expect(app.shows("id:agent-example-note")).toBe(true);
+  expect(app.enabled("id:agent-save")).toBe(false);
+
+  await app.press("id:agent-detect");
+  await app.waitFor("id:agent-found");
+  expect(app.shows("id:agent-found >> text:/codex · C:\\\\Tools\\\\codex\\.exe/")).toBe(true);
+  await app.press("id:agent-fill-0");
+  expect(app.value("id:agent-command")).toBe('"C:\\Tools\\codex.exe" exec -');
+  await app.waitUntil(() => app.enabled("id:agent-save"));
+  await app.press("id:agent-save");
+  await app.waitUntil(() => app.shows("id:agent-settings-status >> text:已保存，仅本机生效"));
+  await app.waitUntil(() => app.shows("id:agent-settings-toggle >> text:/已保存/"));
+  expect(app.shows("id:agent-saved-note")).toBe(true);
+  expect(app.shows("id:agent-example-note")).toBe(false);
+});
+
+test("the run panel prepares, runs, cancels, copies the summary and discards it", async () => {
+  const app = await openCheats({ catalog: catalogOf([], [cheatGame(1, "Alpha")]) }, 1);
+  await app.waitFor("id:open-run");
+  await app.press("id:open-run");
+  await app.waitFor("id:run-panel");
+  // Opening the panel fills the prompt for this game without starting anything.
+  await app.waitUntil(() => app.shows("id:run-command >> text:/agent\.exe/"));
+  expect(app.shows("id:run-heading >> text:代跑 · Alpha · 待运行")).toBe(true);
+  expect(app.enabled("id:run-prepare")).toBe(false);
+  expect(app.enabled("id:run-start")).toBe(true);
+  expect(app.enabled("id:run-cancel")).toBe(true);
+  expect(app.enabled("id:run-copy")).toBe(true);
+  expect(app.enabled("id:run-import")).toBe(false);
+  expect(app.enabled("id:run-open")).toBe(true);
+  await app.press("id:run-open");
+
+  await app.press("id:run-start");
+  await app.waitUntil(() => app.shows("id:run-heading >> text:代跑 · Alpha · 运行中"));
+  expect(app.shows("id:run-log >> text:/日志末尾（运行中）/")).toBe(true);
+  expect(app.shows("id:run-log-tail >> text:/agent started/")).toBe(true);
+
+  await app.press("id:run-cancel");
+  await app.waitUntil(() => app.shows("id:run-heading >> text:代跑 · Alpha · 已取消"));
+  expect(app.shows("id:run-result-line >> text:已取消 · 1.2 秒")).toBe(true);
+  expect(app.enabled("id:run-start")).toBe(false);
+  expect(app.enabled("id:run-discard")).toBe(true);
+
+  await app.press("id:run-copy");
+  await app.waitUntil(() => app.shows("id:run-status >> text:已复制摘要，未导入、未执行任何内容"));
+  expect(app.clipboard()).toContain("代跑摘要 · 游戏 #1");
+  expect(app.clipboard()).toContain("状态：已取消");
+
+  await app.press("id:run-discard");
+  await app.waitUntil(() => app.shows("id:run-empty"));
+  expect(app.enabled("id:run-prepare")).toBe(true);
+
+  // Leaving the game and coming back fills the prompt again, as opening it for the first time did.
+  await app.press("id:run-close");
+  await app.press("id:cheats-all-games");
+  await app.waitFor("id:manage-game-1");
+  await app.press("id:manage-game-1");
+  await app.waitFor("id:open-run");
+  await app.press("id:open-run");
+  await app.waitUntil(() => app.shows("id:run-command >> text:/agent\.exe/"));
+  expect(app.shows("id:run-heading >> text:代跑 · Alpha · 待运行")).toBe(true);
+});
+
+test("a running Agent greys out only its own game's import entry", async () => {
+  const app = await openCheats(
+    {
+      catalog: catalogOf([], [cheatGame(1, "Alpha"), cheatGame(2, "Beta")]),
+      agentView: idleRunView({
+        phase: "running",
+        game: 1,
+        command: '"agent.exe"',
+        logTail: ["working"],
+        hint: "运行中，可随时取消",
+      }),
+    },
+    1,
+  );
+  await app.waitFor("id:open-import");
+  expect(app.enabled("id:open-import")).toBe(false);
+
+  // Another game's import entry stays usable.
+  await app.press("id:cheats-all-games");
+  await app.waitFor("id:manage-game-2");
+  await app.press("id:manage-game-2");
+  await app.waitUntil(() => app.shows("id:cheats-heading >> text:Beta #2 · 金手指"));
+  expect(app.enabled("id:open-import")).toBe(true);
+
+  // Once the run ends, the running game's import entry is usable again.
+  await app.press("id:cheats-all-games");
+  await app.waitFor("id:manage-game-1");
+  await app.press("id:manage-game-1");
+  await app.waitFor("id:open-run");
+  await app.press("id:open-run");
+  await app.waitFor("id:run-panel");
+  await app.press("id:run-cancel");
+  await app.waitUntil(() => app.enabled("id:open-import"));
+});
+
+test("a validated package from a finished run is brought into the import preview", async () => {
+  const manifest = "C:\\runs\\1\\manifest.json";
+  const app = await openCheats(
+    {
+      catalog: catalogOf([], [cheatGame(1, "Alpha")]),
+      agentView: idleRunView({
+        phase: "finished",
+        game: 1,
+        status: "succeeded",
+        exitCode: 0,
+        durationMs: 2300,
+        command: '"agent.exe" --prompt "C:\\runs\\prompt.md"',
+        promptPath: "C:\\runs\\prompt.md",
+        runDir: "C:\\runs\\1",
+        logPath: "C:\\runs\\1\\agent.log",
+        manifestPath: manifest,
+        validation: { schemaVersion: 1, items: [], errors: [] },
+        canImport: true,
+        hint: "校验通过，可带入导入预览",
+        logTail: ["done"],
+      }),
+      previews: {
+        [manifest]: {
+          status: "ready",
+          fingerprint: "abcdef1234567890abcdef1234567890",
+          kind: "text",
+          entry: "Tool.CT",
+          files: [["Tool.CT", 2048]],
+          readme: null,
+          features: 0,
+          revision: {
+            name: "Agent 资源",
+            author: "",
+            author_url: "",
+            source_url: "",
+            notes: "",
+            tags: [],
+            release: "1.0",
+            game_name: "Alpha",
+            game_version: "",
+            channel: "",
+            instructions: "",
+            entries: [],
+          },
+          game: null,
+          resource: null,
+          duplicates: [],
+        },
+      },
+    },
+    1,
+  );
+  await app.waitFor("id:open-run");
+  await app.press("id:open-run");
+  await app.waitFor("id:run-panel");
+  expect(app.shows("id:run-heading >> text:代跑 · Alpha · 运行成功，校验通过")).toBe(true);
+  expect(app.shows("id:run-result-line >> text:运行成功，校验通过 · 返回码 0 · 2.3 秒")).toBe(true);
+  expect(app.shows("id:run-validation >> text:校验：通过，可带入导入预览")).toBe(true);
+  expect(app.shows("id:run-log-tail >> text:done")).toBe(true);
+
+  await app.press("id:run-import");
+  await app.waitFor("id:import-panel");
+  await app.waitFor("id:import-preview");
+  expect(app.shows("id:import-preview >> text:/预览 · 文本秘籍 · manifest\\.json/")).toBe(true);
+  expect(app.shows("id:import-preview >> text:/启动入口：Tool\\.CT/")).toBe(true);
+  expect(app.shows("id:run-panel")).toBe(false);
 });
