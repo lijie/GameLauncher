@@ -40,6 +40,7 @@ import {
   smallButton,
   StatusLine,
 } from "./cheat-ui";
+import { errorText } from "./launch";
 import { inputClass } from "./library-styles";
 
 type Save = (change: Change) => Promise<boolean>;
@@ -986,7 +987,12 @@ function Resource(props: {
 }
 
 /** The cheats page: catalog, import/export, prompts, tools and trust, authors and trash. */
-export function CheatsPage(props: { api?: CheatsApi; initialGame?: number | null }) {
+export function CheatsPage(props: {
+  api?: CheatsApi;
+  initialGame?: number | null;
+  /** Opens the reference window for a game; rejects with a message for the page's error line. */
+  onOpenReference?: (gameId: number) => Promise<void> | void;
+}) {
   const api = props.api ?? nativeCheatsApi();
   const focus = signal<number | null>(props.initialGame ?? null);
   const catalog = signal<Catalog | null>(null);
@@ -1364,6 +1370,21 @@ export function CheatsPage(props: { api?: CheatsApi; initialGame?: number | null
           >
             检查更新
           </Button>
+        </If>
+        <If when={game()}>
+          {(listed) => (
+            <Button
+              testID="open-reference"
+              onPress={() => {
+                void Promise.resolve(props.onOpenReference?.(listed().id)).catch((failure) =>
+                  error.set("无法打开金手指速查 · " + errorText(failure)),
+                );
+              }}
+              class={smallButton}
+            >
+              速查
+            </Button>
+          )}
         </If>
         <Button
           testID="export-cheats"

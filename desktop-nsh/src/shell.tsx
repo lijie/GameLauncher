@@ -3,6 +3,7 @@ import { Tab, Tabs, TitleBar } from "nsh/base";
 import type { WindowControl } from "nsh/desktop";
 import { CheatsPage } from "./cheats";
 import { LibraryPage } from "./library";
+import type { ReferenceController } from "./reference-controller";
 import { SettingsPage } from "./settings";
 
 /** A page of the main window, chosen in the title bar. */
@@ -62,7 +63,8 @@ function MainTitleBar(props: { page: Page; onPage: (page: Page) => void }) {
 }
 
 /** The main window's content: the title bar over the page chosen in it. */
-export function Shell() {
+export function Shell(props: { reference: ReferenceController }) {
+  const reference = props.reference;
   const page = signal<Page>("library");
   // The game the cheats page opens focused on (from the library's cheat menu).
   const cheatGame = signal<number | null>(null);
@@ -78,10 +80,17 @@ export function Shell() {
     <View testID="shell" class="flex flex-1 flex-col bg-background text-foreground">
       <MainTitleBar page={page()} onPage={changePage} />
       <If when={page() === "library"}>
-        <LibraryPage onOpenCheats={openCheats} />
+        <LibraryPage
+          onOpenCheats={openCheats}
+          onOpenReference={(gameId) => reference.openFor(gameId)}
+          onFollowReference={(gameId) => reference.follow(gameId)}
+        />
       </If>
       <If when={page() === "cheats"}>
-        <CheatsPage initialGame={cheatGame()} />
+        <CheatsPage
+          initialGame={cheatGame()}
+          onOpenReference={(gameId) => reference.openFor(gameId)}
+        />
       </If>
       <If when={page() === "settings"}>
         <SettingsPage />

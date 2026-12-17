@@ -97,6 +97,7 @@ function DetailPanel(props: {
   onEdit: () => void;
   onArchive: () => void;
   onManageCheats: () => void;
+  onOpenReference: () => void;
   onCheatLaunch: () => void;
   onCheatOpenRunning: () => void;
   onCheatToggleAlways: () => void;
@@ -235,6 +236,16 @@ function DetailPanel(props: {
                   : "始终使用金手指启动（本机）"}
               </Text>
             </MenuItem>
+            <MenuItem
+              testID="action-reference-cheat"
+              onSelect={() => {
+                props.onActionsOpen(false);
+                props.onOpenReference();
+              }}
+              class={menuItemClass}
+            >
+              <Text class="text-sm text-foreground">金手指速查</Text>
+            </MenuItem>
             <If when={!props.archived}>
               <MenuItem
                 testID="action-edit"
@@ -288,6 +299,10 @@ export function LibraryPage(props: {
   api?: LibraryApi;
   cheatsApi?: CheatsApi;
   onOpenCheats?: (gameId: number) => void;
+  /** Opens the reference window for a game; rejects with a message for the status line. */
+  onOpenReference?: (gameId: number) => Promise<void> | void;
+  /** Follows a launched game in the reference window, so the toggle key opens it. */
+  onFollowReference?: (gameId: number) => Promise<void> | void;
 }) {
   const api = props.api ?? nativeLibraryApi();
   const cheats = props.cheatsApi ?? nativeCheatsApi();
@@ -528,6 +543,8 @@ export function LibraryPage(props: {
         launchDialog.set(null);
         status.set(["已启动 " + game.title, ...launchSummary(outcome)].join(" · "));
         statsRefresh.update((count) => count + 1);
+        // The reference window's toggle key opens the game being played.
+        void Promise.resolve(props.onFollowReference?.(game.id)).catch(() => {});
         return;
       }
       if (outcome.status === "tool_blocked") {
@@ -558,6 +575,12 @@ export function LibraryPage(props: {
     } finally {
       launching.set(false);
     }
+  }
+
+  function openReference(game: GameOverview): void {
+    void Promise.resolve(props.onOpenReference?.(game.id)).catch((error) => {
+      status.set("无法打开金手指速查 · " + errorText(error));
+    });
   }
 
   function launchSelected(): void {
@@ -734,6 +757,7 @@ export function LibraryPage(props: {
               onEdit={() => form.set({ game: game(), reuse: false, archived: false })}
               onArchive={() => void changeArchiveStatus(game(), !showingArchive())}
               onManageCheats={() => props.onOpenCheats?.(game().id)}
+              onOpenReference={() => openReference(game())}
               onCheatLaunch={() => launchCheat(game())}
               onCheatOpenRunning={() => void openCheatRunning(game())}
               onCheatToggleAlways={() => void toggleCheatAlways(game())}

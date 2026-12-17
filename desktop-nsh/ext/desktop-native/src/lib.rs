@@ -2,6 +2,7 @@
 //! TypeScript declarations are generated into `.nsh/types/desktop-native.d.ts`.
 
 mod cheats;
+mod reference;
 mod types;
 
 use game_launcher as gl;
@@ -633,6 +634,82 @@ impl Desktop {
     /// Opens a run's directory in Explorer. Nothing else is opened.
     pub fn agent_open(&self, directory: Option<String>) -> Result<(), String> {
         cheats::reveal(directory)
+    }
+
+    // -- Reference window: migrated from `desktop/src/reference.rs`. The window itself and the
+    // global toggle key are driven by TSX through nsh; these keep the persisted layout, the sheet
+    // and the fullscreen check.
+
+    /// The reference window's saved layout: opacity, pin state, toggle key and game.
+    pub async fn reference_state(this: Instance<Self>) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, reference::state).await
+    }
+
+    /// Everything the reference window shows for `game`.
+    pub async fn reference_sheet(
+        this: Instance<Self>,
+        game: i64,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| reference::sheet(directory, game)).await
+    }
+
+    /// Games the reference window can switch to, without archived entries.
+    pub async fn reference_games(this: Instance<Self>) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, reference::games).await
+    }
+
+    /// Remembers the game picked in the reference window itself.
+    pub async fn reference_choose(
+        this: Instance<Self>,
+        game: Option<i64>,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| reference::choose(directory, game)).await
+    }
+
+    /// Makes `game` the one the toggle key opens, without showing the window.
+    pub async fn reference_follow(
+        this: Instance<Self>,
+        game: i64,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run(directory, move |directory| reference::choose(directory, Some(game))).await
+    }
+
+    /// Whether the saved toggle key is one the launcher may use.
+    pub async fn reference_check_shortcut(
+        this: Instance<Self>,
+        shortcut: Option<ReferenceShortcut>,
+    ) -> Result<(), String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        let shortcut = shortcut.map(ReferenceShortcut::into_core).transpose()?;
+        run(directory, move |directory| {
+            reference::check_shortcut(directory, shortcut)
+        })
+        .await
+    }
+
+    /// Saves the reference window's look and toggle key once validated.
+    pub async fn reference_configure(
+        this: Instance<Self>,
+        opacity: f64,
+        on_top: bool,
+        shortcut: Option<ReferenceShortcut>,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        let shortcut = shortcut.map(ReferenceShortcut::into_core).transpose()?;
+        run(directory, move |directory| {
+            reference::configure(directory, opacity, on_top, shortcut)
+        })
+        .await
+    }
+
+    /// Whether the foreground app runs Direct3D exclusive fullscreen.
+    pub fn reference_fullscreen(&self) -> bool {
+        reference::exclusive_fullscreen()
     }
 }
 

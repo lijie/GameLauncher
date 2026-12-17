@@ -475,6 +475,27 @@ impl From<gl::LaunchOutcome> for LaunchOutcome {
     }
 }
 
+/// A global toggle key: a Windows virtual-key code and its modifiers.
+#[derive(serde::Deserialize, JsObject)]
+pub struct ReferenceShortcut {
+    pub key: u16,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+impl ReferenceShortcut {
+    pub fn into_core(self) -> Result<gl::reference::Shortcut, String> {
+        let key = u8::try_from(self.key).map_err(|_| format!("无效的按键代码：{}", self.key))?;
+        Ok(gl::reference::Shortcut {
+            key,
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+        })
+    }
+}
+
 #[derive(serde::Deserialize, serde::Serialize, JsObject)]
 pub struct ScreenshotSettings {
     pub enabled: bool,

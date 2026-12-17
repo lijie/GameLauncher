@@ -490,3 +490,27 @@ test("a game card shows a cheat summary badge when the game has cheat resources"
   await app.waitFor("id:cheat-badge-1");
   expect(app.shows("id:cheat-badge-1 >> text:✦")).toBe(true);
 });
+
+test("the game menu opens the reference window for the selected game", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+  });
+  await app.waitFor("id:game-card-1");
+  await app.press("id:game-more");
+  await app.waitFor("id:action-reference-cheat");
+  expect(app.shows("id:action-reference-cheat >> text:金手指速查")).toBe(true);
+  await app.press("id:action-reference-cheat");
+  await app.waitUntil(() => app.shows("id:opened-reference >> text:1"));
+});
+
+test("a passing launch follows the game in the reference window", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: { "1": "echo" },
+  });
+  await app.waitFor("id:play-game");
+  expect(app.shows("id:followed-reference >> text:1")).toBe(false);
+  await app.press("id:play-game");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic"));
+  await app.waitUntil(() => app.shows("id:followed-reference >> text:1"));
+});

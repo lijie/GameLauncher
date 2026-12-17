@@ -3,12 +3,18 @@ import type { Catalog } from "./src/cheats-api";
 import type { FakeCheatsConfig } from "./test/fake-cheats";
 import { cheatGame, cheatResource, cheatVersion, textEntry } from "./test/fake-cheats";
 
-function openCheats(config: FakeCheatsConfig, initialGame?: number) {
+function openCheats(config: FakeCheatsConfig, initialGame?: number, openReferenceError?: string) {
   return open("./test/cheats-harness.tsx", {
     platform: "windows",
     width: 1100,
     height: 780,
-    host: { params: { fakeCheats: config, initialGame: initialGame ?? null } },
+    host: {
+      params: {
+        fakeCheats: config,
+        initialGame: initialGame ?? null,
+        openReferenceError: openReferenceError ?? null,
+      },
+    },
   });
 }
 
@@ -384,4 +390,24 @@ test("a new text cheat is created from the text editor", async () => {
   await app.waitUntil(() => app.texts().includes("Alpha #1 · 1 份资源"));
   await app.waitUntil(() => app.texts().includes("Alpha 秘籍"));
   expect(app.shows("id:text-cheat-form")).toBe(false);
+});
+
+test("the cheats page opens the reference window for the focused game", async () => {
+  const app = await openCheats({ catalog: catalogOf([], [cheatGame(1, "Alpha")]) }, 1);
+  await app.waitFor("id:open-reference");
+  expect(app.texts()).toContain("速查");
+  await app.press("id:open-reference");
+  await app.waitUntil(() => app.shows("id:opened-reference >> text:1"));
+
+  // A failed open is reported on the page's error line.
+  const failing = await openCheats(
+    { catalog: catalogOf([], [cheatGame(1, "Alpha")]) },
+    1,
+    "窗口无法显示",
+  );
+  await failing.waitFor("id:open-reference");
+  await failing.press("id:open-reference");
+  await failing.waitUntil(() =>
+    failing.texts().some((text) => text.includes("无法打开金手指速查 · 窗口无法显示")),
+  );
 });
