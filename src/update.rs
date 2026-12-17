@@ -9,10 +9,26 @@ use std::{
 };
 use windows_sys::Win32::Security::Cryptography::*;
 
-pub const FILES: [&str; 11] = [
-    "game-launcher-desktop.exe",
-    "game-launcher.exe",
-    "game-launcher-updater.exe",
+/// The launcher shell in the portable release; the updater restarts it for
+/// the trial and to report a failed install.
+pub const LAUNCHER: &str = "游戏启动器.exe";
+/// The command-line launcher; the desktop shell starts games and sessions with it.
+pub const CLI: &str = "game-launcher.exe";
+/// The updater worker the shell copies into its staging folder.
+pub const UPDATER: &str = "game-launcher-updater.exe";
+
+/// The portable release layout. `FILES[0]` is the shell the updater restarts
+/// and `FILES[2]` the updater itself; the shell is replaced last.
+pub const FILES: [&str; 17] = [
+    LAUNCHER,
+    CLI,
+    UPDATER,
+    "nsh/app.json",
+    "nsh/bundle.nshc",
+    "dxcompiler.dll",
+    "dxcompiler.LICENSE-LLVM.txt",
+    "dxcompiler.LICENSE-MIT.txt",
+    "dxcompiler.LICENSE-MS.txt",
     "README.txt",
     "import-local-games.md",
     "find-game-cheats.md",
@@ -133,6 +149,35 @@ mod tests {
             assert!(m.verify(b"unsigned").is_err());
         }
     }
+
+    #[test]
+    fn portable_layout_matches_the_new_shell_artifacts() {
+        assert_eq!(FILES[0], LAUNCHER);
+        assert_eq!(FILES[2], UPDATER);
+        let mut expected = vec![
+            "游戏启动器.exe".to_owned(),
+            "game-launcher.exe".to_owned(),
+            "game-launcher-updater.exe".to_owned(),
+            "nsh/app.json".to_owned(),
+            "nsh/bundle.nshc".to_owned(),
+            "dxcompiler.dll".to_owned(),
+            "dxcompiler.LICENSE-LLVM.txt".to_owned(),
+            "dxcompiler.LICENSE-MIT.txt".to_owned(),
+            "dxcompiler.LICENSE-MS.txt".to_owned(),
+            "README.txt".to_owned(),
+        ];
+        for prompt in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/prompts")).unwrap() {
+            let path = prompt.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "md") {
+                expected.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+            }
+        }
+        let mut actual: Vec<String> = FILES.iter().map(|name| (*name).to_owned()).collect();
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn concurrent_clients_prevent_install() {
         let d = tempfile::tempdir().unwrap();

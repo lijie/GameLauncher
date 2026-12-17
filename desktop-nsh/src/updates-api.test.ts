@@ -5,7 +5,7 @@ test("the updates API forwards each command to the matching client method", asyn
   const calls: string[] = [];
   const started: UpdateStart = { version: "0.4.0", enabled: true, result: "updated" };
   const client = {
-    updateStart: () => {
+    updateStart: async () => {
       calls.push("updateStart");
       return started;
     },
@@ -17,7 +17,7 @@ test("the updates API forwards each command to the matching client method", asyn
       calls.push("updateProgress");
       return 42;
     },
-    installUpdate: async () => {
+    installUpdate: () => {
       calls.push("installUpdate");
       return true;
     },

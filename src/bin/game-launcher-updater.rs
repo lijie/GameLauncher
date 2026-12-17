@@ -11,12 +11,21 @@ use std::{
     time::Duration,
 };
 
+fn ensure_parent(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
 fn unpack(zip: &[u8], stage: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip))?;
     ensure!(archive.len() == FILES.len(), "Unexpected archive layout");
     for name in FILES {
         let entry = archive.by_name(name)?;
-        let mut output = fs::File::create_new(stage.join(name))?;
+        let path = stage.join(name);
+        ensure_parent(&path)?;
+        let mut output = fs::File::create_new(&path)?;
         let n = io::copy(&mut entry.take(LIMIT + 1), &mut output)?;
         ensure!(n > 0 && n <= LIMIT, "Invalid file size");
         output.sync_all()?;
@@ -25,7 +34,7 @@ fn unpack(zip: &[u8], stage: &Path) -> Result<()> {
 }
 
 fn trial(root: &Path, stage: &Path) -> Result<()> {
-    let mut child = Command::new(root.join(FILES[0]))
+    let mut child = Command::new(root.join(LAUNCHER))
         .arg("--update-trial")
         .arg(stage)
         .spawn()?;
@@ -48,6 +57,7 @@ fn trial(root: &Path, stage: &Path) -> Result<()> {
 }
 
 fn replace_file(from: &Path, to: &Path) -> Result<()> {
+    ensure_parent(to)?;
     for attempt in 0..50 {
         match fs::rename(from, to) {
             Ok(()) => return Ok(()),
@@ -76,7 +86,9 @@ fn replace(root: &Path, stage: &Path, data: &Path) -> Result<()> {
     for name in FILES {
         let path = root.join(name);
         if path.exists() {
-            fs::copy(path, backup.join(name))?;
+            let saved = backup.join(name);
+            ensure_parent(&saved)?;
+            fs::copy(path, saved)?;
         }
     }
     fs::write(stage.join("replacing"), [])?;
@@ -172,10 +184,77 @@ fn main() -> Result<()> {
         log::error!(target: "updater", "更新失败 · {e:#}");
         fs::write(data.join("update-error.log"), format!("{e:#}\n{stage:?}"))?;
         if !stage.join("replacing").exists() || stage.join("restored").exists() {
-            Command::new(root.join(FILES[0]))
+            Command::new(root.join(LAUNCHER))
                 .arg("--update-failed")
                 .spawn()?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            writer
+                .start_file(*name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn unpack_creates_the_nested_shell_files() {
+        let stage = tempfile::tempdir().unwrap();
+        let payloads: Vec<(&str, Vec<u8>)> = FILES
+            .iter()
+            .map(|name| (*name, name.as_bytes().to_vec()))
+            .collect();
+        let entries: Vec<(&str, &[u8])> = payloads
+            .iter()
+            .map(|(name, data)| (*name, data.as_slice()))
+            .collect();
+        let bytes = archive(&entries);
+        unpack(&bytes, stage.path()).unwrap();
+        for name in FILES {
+            assert_eq!(
+                fs::read(stage.path().join(name)).unwrap(),
+                name.as_bytes(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn unpack_rejects_an_archive_with_an_unexpected_layout() {
+        let stage = tempfile::tempdir().unwrap();
+        let payloads: Vec<(&str, Vec<u8>)> = FILES
+            .iter()
+            .map(|name| (*name, b"x".to_vec()))
+            .collect();
+        let mut entries: Vec<(&str, &[u8])> = payloads
+            .iter()
+            .map(|(name, data)| (*name, data.as_slice()))
+            .collect();
+        entries.push(("extra.txt", b"x"));
+        let bytes = archive(&entries);
+        assert!(unpack(&bytes, stage.path()).is_err());
+    }
+
+    #[test]
+    fn replace_file_moves_into_a_new_shell_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let from = temp.path().join("app.json");
+        fs::write(&from, b"new").unwrap();
+        let to = temp.path().join("nsh").join("app.json");
+        replace_file(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+    }
 }

@@ -1,13 +1,12 @@
 游戏启动器 · Windows 11 x64
 
-1. 将 ZIP 完整解压到任意文件夹，双击 game-launcher-desktop.exe。三个 EXE 需要放在同一目录，桌面端会调用 CLI 启动游戏和记录游玩会话。在 PowerShell 运行 .\game-launcher.exe --help 可查看命令。
-2. 桌面端需要 Microsoft Edge WebView2 Runtime。Windows 11 通常已安装；缺少时可从 Microsoft 下载 Evergreen Runtime。
-   https://developer.microsoft.com/microsoft-edge/webview2/
+1. 将 ZIP 完整解压到任意文件夹，双击 游戏启动器.exe。同目录的 nsh 文件夹、dxcompiler.dll 以及 game-launcher.exe、game-launcher-updater.exe 需要保留，桌面端会调用 CLI 启动游戏和记录游玩会话。在 PowerShell 运行 .\game-launcher.exe --help 可查看命令。
+2. 从旧版桌面端（0.4.0 及更早）升级到新壳时，便携包布局已改变，旧版自动更新器无法安装，请手动完整解压一次新 ZIP；游戏库和配置仍在默认数据目录（%LOCALAPPDATA%\GameLauncherPrototype），无需迁移。此后的自动更新恢复为自动完成。
 3. 换机测试存档时，在两台电脑的 Google Drive 桌面端登录同一个账号，并在启动器中分别确认「我的云端硬盘」的本机路径。电脑 A 添加游戏并配置本机存档位置。退出游戏后等待 Drive 传输完成，再在 B 的「添加游戏」中搜索并选用同一条目，为 B 配置游戏程序和本机存档位置。正常启动时会检查是否可以安全接续。可从「存档」手动恢复版本或重试写入 Drive。
 
 游戏库和配置默认存放在 %LOCALAPPDATA%\GameLauncherPrototype。每台电脑使用自己的配置。
 
-4. GitHub 发布版启动时后台检查正式版。可在「更多 → 关于与更新」手动检查、关闭自动更新或查看日志。请放在可写目录，更新时等待自动重启。
+4. GitHub 发布版启动时后台检查正式版。可在「设置 → 关于与更新」手动检查、关闭自动更新或查看日志。请放在可写目录，更新时等待自动重启。
 
 5. 批量导入本地游戏时，将同目录的 import-local-games.md 交给 AI Agent，指定游戏目录，并告诉它使用同目录的 game-launcher.exe。例如「按 import-local-games.md 扫描 D:\Games，使用当前目录的 .\game-launcher.exe，预检后让我确认」。自动更新会替换提示词，请另存自定义副本。
 

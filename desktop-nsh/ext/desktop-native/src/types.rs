@@ -680,3 +680,12 @@ pub struct LogSettings {
     pub level: String,
     pub folder: String,
 }
+
+/// What `Desktop.updateStart` reports at launch: the version, whether updates are
+/// enabled in this build, and the previous install attempt (`""`, `"updated"` or `"failed"`).
+#[derive(JsObject)]
+pub struct UpdateStart {
+    pub version: String,
+    pub enabled: bool,
+    pub result: String,
+}

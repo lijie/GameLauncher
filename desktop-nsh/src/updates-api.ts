@@ -1,4 +1,3 @@
-import { appInfo, openUrl } from "nsh";
 import { nativeDesktop } from "./desktop-client";
 
 /** What `updateStart` reports at launch: version, whether updates are enabled, and the last attempt. */
@@ -9,10 +8,7 @@ export interface UpdateStart {
   result: string;
 }
 
-/** Where the release notes and downloads live. */
-export const releaseUrl = "https://github.com/lijie/GameLauncher/releases";
-
-/** The self-updater operations the about-and-updates page needs (commands arrive in ticket 10). */
+/** The self-updater operations the about-and-updates page needs. */
 export interface UpdatesApi {
   /** The version, whether updates are enabled, and the result of the previous install. */
   updateStart(): Promise<UpdateStart>;
@@ -26,26 +22,14 @@ export interface UpdatesApi {
   releasePage(): Promise<void>;
 }
 
-/** The shape the native `Desktop` gains for updates in ticket 10. */
+/** The shape the native `Desktop` exposes for updates. */
 export interface UpdatesClient {
-  updateStart(): UpdateStart;
+  updateStart(): Promise<UpdateStart>;
   checkUpdate(): Promise<string | null>;
   updateProgress(): number;
-  installUpdate(): Promise<boolean>;
+  installUpdate(): boolean;
   releasePage(): void;
 }
-
-const unavailableUpdates: UpdatesClient = {
-  updateStart: () => ({ version: appInfo().version ?? "", enabled: false, result: "" }),
-  checkUpdate: async () => {
-    throw new Error("当前构建未启用更新");
-  },
-  updateProgress: () => 0,
-  installUpdate: async () => false,
-  releasePage: () => {
-    void openUrl(releaseUrl).catch(() => undefined);
-  },
-};
 
 /** Maps each updates API call onto its desktop client method. */
 export function createUpdatesApi(client: () => UpdatesClient): UpdatesApi {
@@ -63,15 +47,7 @@ export function createUpdatesApi(client: () => UpdatesClient): UpdatesApi {
 
 let native: UpdatesApi | null = null;
 
-/**
- * The native updater once ticket 10 exports its commands on `Desktop`; until
- * then the page reports updates as disabled rather than failing.
- */
+/** The app's one native updater API, on the `Desktop` class. */
 export function nativeUpdatesApi(): UpdatesApi {
-  return (native ??= createUpdatesApi(() => {
-    const desktop = nativeDesktop() as unknown as Partial<UpdatesClient>;
-    return typeof desktop.updateStart === "function"
-      ? (desktop as UpdatesClient)
-      : unavailableUpdates;
-  }));
+  return (native ??= createUpdatesApi(() => nativeDesktop()));
 }

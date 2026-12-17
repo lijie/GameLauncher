@@ -338,7 +338,6 @@ fn the_shipped_file_list_names_every_template_the_release_carries() {
     assert!(listed.contains(&"import-local-games.md"));
     let prompts = listed.iter().filter(|name| name.ends_with(".md")).count();
     assert_eq!(prompts, TEMPLATES.len() + 1, "{listed:?}");
-    assert_eq!(listed.len(), 3 + 1 + prompts);
 }
 
 #[test]

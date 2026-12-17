@@ -5,6 +5,7 @@ mod cheats;
 mod covers;
 mod logs;
 mod reference;
+mod updates;
 mod types;
 
 use game_launcher as gl;
@@ -12,7 +13,7 @@ use nsh_core::prelude::*;
 use nsh_base::theme;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use types::*;
 
 /// What the nshm exports to TSX, imported from `desktop-native`.
@@ -27,6 +28,7 @@ pub struct Desktop {
     library: Mutex<gl::Library>,
     directory: PathBuf,
     cli: PathBuf,
+    updates: Arc<updates::Updates>,
 }
 
 #[class]
@@ -36,6 +38,15 @@ impl Desktop {
         logs::hook();
         let directory = gl::data_dir().map_err(anyhow_text)?;
         logs::init(&directory);
+        let updates = match updates::Updates::open(&directory) {
+            Ok(updates) => Arc::new(updates),
+            Err(error) => {
+                // As the Tauri shell exited before opening its window, a failed trial or a
+                // second copy ends here so the updater sees the startup fail at once.
+                logs::error("updates", &format!("启动失败 · {error:#}"));
+                std::process::exit(1);
+            }
+        };
         let library = gl::Library::open(&directory).map_err(anyhow_text)?;
         let cli = std::env::current_exe()
             .map_err(|error| error.to_string())?
@@ -44,6 +55,7 @@ impl Desktop {
             library: Mutex::new(library),
             directory,
             cli,
+            updates,
         })
     }
 
@@ -804,6 +816,48 @@ impl Desktop {
     /// Writes a UI message into the shared desktop log.
     pub fn ui_log(&self, level: String, message: String) {
         logs::ui_log(&level, &message);
+    }
+
+    // -- Self-updates: migrated from `desktop/src/updates.rs`. The updater, signature and
+    // trial/commit rollback protocol are unchanged.
+
+    /// The version, whether updates are enabled, and the result of the previous install.
+    pub async fn update_start(this: Instance<Self>) -> Result<UpdateStart, String> {
+        let (updates, directory) = this.with(|desktop| {
+            (desktop.updates.clone(), desktop.directory.clone())
+        });
+        blocking(move || updates.start(&directory))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Checks for an update and prepares it; the newer version, or `None` when up to date.
+    pub async fn check_update(this: Instance<Self>) -> Result<Option<String>, String> {
+        let (updates, directory) = this.with(|desktop| {
+            (desktop.updates.clone(), desktop.directory.clone())
+        });
+        updates.check_update(&directory).await
+    }
+
+    /// Download progress in percent (0 when unknown).
+    pub fn update_progress(&self) -> u64 {
+        self.updates.progress()
+    }
+
+    /// Installs a prepared update; `false` while a game or another copy is running.
+    pub fn install_update(&self) -> Result<bool, String> {
+        match self.updates.install(&self.directory)? {
+            updates::Installed::Busy => Ok(false),
+            updates::Installed::Started => {
+                nsh_core::element::desktop::quit();
+                Ok(true)
+            }
+        }
+    }
+
+    /// Opens the release page in the browser.
+    pub fn release_page(&self) -> Result<(), String> {
+        updates::release_page()
     }
 }
 

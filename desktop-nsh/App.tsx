@@ -5,6 +5,11 @@ import { restoreTheme } from "./src/theme";
 import { nativeUpdates } from "./src/updates";
 import { nativeReference } from "./src/reference-controller";
 import { ReferenceScene } from "./src/reference-window";
+import { nativeDesktop } from "./src/desktop-client";
+
+// Open the native core first: the launcher lock and the updater's trial check happen before the
+// window exists, as the Tauri shell did in its `main`.
+nativeDesktop();
 
 void restoreTheme();
 
