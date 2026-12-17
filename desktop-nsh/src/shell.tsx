@@ -1,6 +1,7 @@
 import { signal, Text, View, type JSX } from "nsh";
 import { Tab, Tabs, TitleBar } from "nsh/base";
 import type { WindowControl } from "nsh/desktop";
+import { LibraryPage } from "./library";
 import { SettingsPage } from "./settings";
 
 /** A page of the main window, chosen in the title bar. */
@@ -14,9 +15,9 @@ function Placeholder(props: { page: Page; title: string }) {
   );
 }
 
-/** Each page's tab label and content; the library and cheats pages arrive with their tickets. */
+/** Each page's tab label and content; the cheats page arrives with its ticket. */
 const pages: { page: Page; label: string; content: () => JSX.Element }[] = [
-  { page: "library", label: "游戏库", content: () => <Placeholder page="library" title="游戏库" /> },
+  { page: "library", label: "游戏库", content: () => <LibraryPage /> },
   { page: "cheats", label: "金手指", content: () => <Placeholder page="cheats" title="金手指" /> },
   { page: "settings", label: "设置", content: () => <SettingsPage /> },
 ];

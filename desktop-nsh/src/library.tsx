@@ -1,0 +1,597 @@
+import { computed, effect, resource, signal, untracked, List, Text, View } from "nsh";
+import { Button, Input, MenuItem, Popover } from "nsh/base";
+import type { GameOverview, LaunchChoice, ToolRequest } from "desktop-native";
+import {
+  formatDateTime,
+  formatDuration,
+  formatPlayedTime,
+  libraryEmptyText,
+  libraryStatus,
+} from "./format";
+import { errorText, launchSummary } from "./launch";
+import type { LibraryApi } from "./library-api";
+import { nativeLibraryApi } from "./library-api";
+import {
+  EntryPickerDialog,
+  GameFormDialog,
+  type GameFormResult,
+  type GameFormTarget,
+} from "./library-form";
+import { HistoryDialog, LaunchDialog, type HistoryState, type LaunchDialogState } from "./library-launch";
+import { dialogClass, menuItemClass, primaryButton, secondaryButton } from "./library-styles";
+import type { GameSummary } from "./library-types";
+
+/** The play statistics of the selected entry, while they load. */
+type StatsState =
+  | { state: "loading" }
+  | { state: "ready"; stats: { last_played_unix_ms?: number | null; total_played_ms: number } }
+  | { state: "error" };
+
+function filterEntries(entries: readonly GameOverview[], text: string): GameOverview[] {
+  const query = text.trim().toLowerCase();
+  return entries.filter((game) => game.title.toLowerCase().includes(query));
+}
+
+function GameCard(props: { game: GameOverview; selected: boolean; onSelect: () => void }) {
+  return (
+    <Button
+      testID={"game-card-" + props.game.id}
+      accessibilityLabel={props.game.title}
+      selected={props.selected}
+      onPress={props.onSelect}
+      class="mx-1 my-1 flex-col overflow-hidden rounded-lg border bg-card p-0 text-left hover:border-primary"
+      classList={{ "border-primary": props.selected }}
+    >
+      <View class="h-32 w-full items-center justify-center bg-muted">
+        <Text class="px-2 text-center text-sm text-muted-foreground" style={{ numberOfLines: 2 }}>
+          {props.game.title}
+        </Text>
+      </View>
+      <Text class="px-2 py-2 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+        {props.game.title}
+      </Text>
+    </Button>
+  );
+}
+
+function EmptyState(props: { archived: boolean; query: string; onImport: () => void }) {
+  const heading = () => libraryEmptyText(props.archived, props.query);
+  return (
+    <View testID="library-empty" class="flex flex-1 flex-col items-center justify-center gap-3 p-8">
+      <Text class="text-base font-medium text-foreground">{heading()}</Text>
+      <If when={!props.archived && !props.query.trim()}>
+        <Text class="text-sm text-muted-foreground">添加本地游戏程序，启动器会记录游玩历史。</Text>
+        <Button
+          testID="empty-import-game"
+          onPress={props.onImport}
+          class={primaryButton}
+        >
+          导入本地游戏
+        </Button>
+      </If>
+    </View>
+  );
+}
+
+function DetailPanel(props: {
+  game: GameOverview;
+  archived: boolean;
+  stats: StatsState;
+  busy: boolean;
+  launching: boolean;
+  actionsOpen: boolean;
+  onActionsOpen: (open: boolean) => void;
+  onPlay: () => void;
+  onHistory: () => void;
+  onEdit: () => void;
+  onArchive: () => void;
+}) {
+  const reason = () => (props.archived ? "游戏已归档" : !props.game.installed ? "未配置本机安装" : "");
+  const lastPlayed = () =>
+    props.stats.state === "loading"
+      ? "读取中…"
+      : props.stats.state === "error"
+        ? "无法读取"
+        : formatPlayedTime(props.stats.stats.last_played_unix_ms);
+  const totalPlayed = () =>
+    props.stats.state === "loading"
+      ? "读取中…"
+      : props.stats.state === "error"
+        ? "无法读取"
+        : formatDuration(props.stats.stats.total_played_ms);
+  const added = () => {
+    const at = props.game.added_unix_ms;
+    return at === null || at === undefined ? "未知" : formatDateTime(at);
+  };
+  const stat = (label: string, value: string, testID: string) => (
+    <View class="flex flex-col gap-1">
+      <Text class="text-xs text-muted-foreground">{label}</Text>
+      <View testID={testID}>
+        <Text class="text-sm text-foreground">{value}</Text>
+      </View>
+    </View>
+  );
+
+  return (
+    <View
+      testID="selected-game"
+      class="flex w-72 shrink-0 flex-col gap-4 rounded-lg border border-border bg-card p-4"
+    >
+      <View testID="selected-title">
+        <Text class="text-lg font-semibold text-foreground" style={{ numberOfLines: 2 }}>
+          {props.game.title}
+        </Text>
+      </View>
+
+      <View class="flex flex-row items-center gap-2">
+        <Button
+          testID="play-game"
+          accessibilityLabel={"正常启动 " + props.game.title}
+          disabled={reason() !== "" || props.busy || props.launching}
+          onPress={props.onPlay}
+          class={primaryButton + " flex-1"}
+        >
+          {props.launching ? "正在启动…" : "启动游戏"}
+        </Button>
+        <Popover
+          open={props.actionsOpen}
+          onOpenChange={(event) => props.onActionsOpen(event.open)}
+          placement="bottom"
+          align="end"
+          popupClass="min-w-40 rounded-md border border-border bg-card p-1 shadow-lg"
+          trigger={
+            <Button
+              testID="game-more"
+              accessibilityLabel="当前游戏的更多操作"
+              disabled={props.busy}
+              class={secondaryButton + " w-10 px-0"}
+            >
+              <Text>…</Text>
+            </Button>
+          }
+        >
+          <View class="flex flex-col">
+            <MenuItem
+              testID="action-history"
+              onSelect={() => {
+                props.onActionsOpen(false);
+                props.onHistory();
+              }}
+              class={menuItemClass}
+            >
+              <Text class="text-sm text-foreground">游玩记录</Text>
+            </MenuItem>
+            <If when={!props.archived}>
+              <MenuItem
+                testID="action-edit"
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onEdit();
+                }}
+                class={menuItemClass}
+              >
+                <Text class="text-sm text-foreground">
+                  {props.game.installed ? "编辑" : "配置本机安装"}
+                </Text>
+              </MenuItem>
+            </If>
+            <MenuItem
+              testID="action-archive"
+              onSelect={() => {
+                props.onActionsOpen(false);
+                props.onArchive();
+              }}
+              class={menuItemClass}
+            >
+              <Text class="text-sm text-foreground">{props.archived ? "恢复" : "归档"}</Text>
+            </MenuItem>
+          </View>
+        </Popover>
+      </View>
+
+      <If when={reason() !== ""}>
+        <View testID="play-reason">
+          <Text class="text-sm text-muted-foreground">{reason()}</Text>
+        </View>
+      </If>
+
+      <View class="flex flex-col gap-3">
+        {stat("添加时间", added(), "game-added")}
+        {stat("最近游玩", lastPlayed(), "game-last-played")}
+        {stat("累计游玩时长", totalPlayed(), "game-total-played")}
+      </View>
+    </View>
+  );
+}
+
+/** The game library page: search, grid of entries, the selected entry's details and the dialogs they open. */
+export function LibraryPage(props: { api?: LibraryApi }) {
+  const api = props.api ?? nativeLibraryApi();
+
+  const entries = signal<GameOverview[]>([]);
+  const search = signal("");
+  const showingArchive = signal(false);
+  const selectedId = signal<number | null>(null);
+  const status = signal("正在读取游戏库…");
+  const initialLoading = signal(true);
+  const busy = signal(false);
+  const loadingSelected = signal(false);
+  const areaWidth = signal(0);
+  const actionsOpen = signal(false);
+  const statsRefresh = signal(0);
+
+  const pickerOpen = signal(false);
+  const form = signal<GameFormTarget | null>(null);
+  const launchDialog = signal<LaunchDialogState | null>(null);
+  const launchVersion = signal("");
+  const launching = signal(false);
+  const history = signal<HistoryState | null>(null);
+
+  let loadVersion = 0;
+  let checking = false;
+
+  const filtered = computed(() => filterEntries(entries(), search()));
+  const selected = computed(() => {
+    const list = filtered();
+    return list.find((game) => game.id === selectedId()) ?? list[0];
+  });
+  const columns = computed(() => Math.max(1, Math.min(6, Math.floor(areaWidth() / 160))));
+  // The key carries the selected game and a refresh tick: a new tick reloads the stats in place.
+  const statsKey = computed(() => {
+    const game = selected();
+    return game ? game.id + ":" + statsRefresh() : undefined;
+  });
+  const statsGame = (key: string) => key.slice(0, key.indexOf(":"));
+  const playStats = resource(statsKey, async (key) => ({
+    key,
+    stats: await api.playStats(Number(statsGame(key))),
+  }));
+  const stats = computed((): StatsState => {
+    const key = statsKey();
+    if (key === undefined) return { state: "loading" };
+    if (playStats.error()) return { state: "error" };
+    const value = playStats();
+    if (value === undefined || statsGame(value.key) !== statsGame(key)) return { state: "loading" };
+    return { state: "ready", stats: value.stats };
+  });
+
+  async function loadLibrary(message?: string, archived = showingArchive(), preferredId?: number): Promise<void> {
+    const version = ++loadVersion;
+    busy.set(true);
+    loadingSelected.set(true);
+    try {
+      const { entries: next } = await api.libraryOverview(archived);
+      if (version !== loadVersion) return;
+      entries.set(next);
+      showingArchive.set(archived);
+      actionsOpen.set(false);
+      const results = filterEntries(next, search());
+      const wanted = preferredId !== undefined ? preferredId : selectedId();
+      selectedId.set((results.find((game) => game.id === wanted) ?? results[0])?.id ?? null);
+      status.set(message ?? libraryStatus(results.length, archived, search()));
+    } catch (error) {
+      if (version !== loadVersion) return;
+      status.set((message ? message + "。" : "") + "无法读取游戏库 · " + errorText(error));
+    } finally {
+      if (version === loadVersion) {
+        busy.set(false);
+        loadingSelected.set(false);
+        initialLoading.set(false);
+      }
+    }
+  }
+
+  async function checkLibraryActivity(): Promise<void> {
+    if (checking || busy() || initialLoading()) return;
+    checking = true;
+    const version = loadVersion;
+    const archived = showingArchive();
+    try {
+      const { entries: next } = await api.libraryOverview(archived);
+      if (version !== loadVersion || busy()) return;
+      const previous = entries();
+      const unchanged =
+        next.length === previous.length &&
+        next.every((game, index) => {
+          const old = previous[index];
+          return (
+            old !== undefined &&
+            game.id === old.id &&
+            game.title === old.title &&
+            game.has_cover === old.has_cover &&
+            game.installed === old.installed &&
+            game.added_unix_ms === old.added_unix_ms
+          );
+        });
+      if (!unchanged) {
+        entries.set(next);
+        status.set(libraryStatus(filterEntries(next, search()).length, archived, search()));
+      }
+      statsRefresh.update((count) => count + 1);
+    } catch (error) {
+      console.warn("无法更新游戏库", error);
+    } finally {
+      checking = false;
+    }
+  }
+
+  // Load once on mount, after the first render; read no signals so the load does not retrigger this effect.
+  effect(() => {
+    queueMicrotask(() => {
+      void untracked(() => loadLibrary());
+    });
+  });
+
+  // Keep the library in step with changes made elsewhere (the tracker recording a session, another window).
+  effect(() => {
+    const timer = setInterval(() => {
+      void untracked(() => checkLibraryActivity());
+    }, 2000);
+    return () => clearInterval(timer);
+  });
+
+  function changeSearch(value: string): void {
+    actionsOpen.set(false);
+    search.set(value);
+    status.set(libraryStatus(filterEntries(entries(), value).length, showingArchive(), value));
+  }
+
+  function toggleArchive(): void {
+    if (busy() || initialLoading()) return;
+    actionsOpen.set(false);
+    void loadLibrary(undefined, !showingArchive());
+  }
+
+  function openEntryPicker(): void {
+    if (busy() || initialLoading() || showingArchive()) return;
+    pickerOpen.set(true);
+  }
+
+  async function changeArchiveStatus(game: GameOverview, archived: boolean): Promise<void> {
+    const action = archived ? "归档" : "恢复";
+    busy.set(true);
+    try {
+      await api.setArchived(game.id, archived);
+      await loadLibrary("已" + action + " " + game.title);
+    } catch (error) {
+      status.set("无法" + action + " " + game.title + " · " + errorText(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function handleFormSaved(result: GameFormResult): Promise<void> {
+    form.set(null);
+    search.set("");
+    await loadLibrary(result.message, result.archived, result.added ? result.game.id : undefined);
+  }
+
+  async function launchForGame(
+    game: GameSummary,
+    choice: LaunchChoice,
+    tool: ToolRequest | null,
+  ): Promise<void> {
+    launching.set(true);
+    status.set(
+      (tool ? "正在检查存档、保留恢复点并使用金手指启动 " : "正在检查存档并启动 ") + game.title + "…",
+    );
+    try {
+      const outcome = await api.launchGame(game.id, choice, tool);
+      if (outcome.status === "launched") {
+        launchDialog.set(null);
+        status.set(["已启动 " + game.title, ...launchSummary(outcome)].join(" · "));
+        statsRefresh.update((count) => count + 1);
+        return;
+      }
+      if (outcome.status === "tool_blocked") {
+        launchVersion.set("");
+        launchDialog.set({ kind: "tool_blocked", game, message: outcome.message, tool, error: "" });
+        status.set("未启动 " + game.title + " · " + outcome.message);
+        return;
+      }
+      launchVersion.set("");
+      launchDialog.set({
+        kind: "needs_choice",
+        game,
+        message: outcome.message,
+        local_save: outcome.local_save,
+        can_share: outcome.can_share,
+        versions: outcome.versions,
+        heads: outcome.heads,
+        tool,
+        error: "",
+      });
+      status.set("请选择 " + game.title + " 的存档进度");
+    } catch (error) {
+      const text = errorText(error);
+      status.set("无法启动 " + game.title + " · " + text);
+      launchDialog.update((state) =>
+        state && state.game.id === game.id ? { ...state, error: text } : state,
+      );
+    } finally {
+      launching.set(false);
+    }
+  }
+
+  function launchSelected(): void {
+    const game = selected();
+    if (!game || launching() || busy()) return;
+    if (showingArchive() || !game.installed) return;
+    actionsOpen.set(false);
+    void launchForGame(game, { kind: "automatic" }, null);
+  }
+
+  function chooseLaunch(choice: LaunchChoice): void {
+    const current = launchDialog();
+    if (!current) return;
+    void launchForGame(current.game, choice, current.tool);
+  }
+
+  async function openHistory(game: GameSummary): Promise<void> {
+    history.set({ status: "loading", game });
+    try {
+      const value = await api.playStats(game.id);
+      history.update((state) =>
+        state && state.game.id === game.id ? { status: "ready", game, stats: value } : state,
+      );
+    } catch (error) {
+      history.update((state) =>
+        state && state.game.id === game.id
+          ? { status: "error", game, error: errorText(error) }
+          : state,
+      );
+    }
+  }
+
+  return (
+    <View testID="page-library" class="flex flex-1 flex-col min-h-0">
+      <View class="flex flex-row items-center gap-2 border-b border-border px-4 py-3">
+        <Input
+          testID="library-search"
+          accessibilityLabel="搜索游戏"
+          placeholder="搜索游戏"
+          value={search()}
+          onChange={(event) => changeSearch(event.value)}
+          disabled={initialLoading()}
+          class="h-9 flex-1 rounded-md border border-border bg-background px-3 text-sm text-foreground"
+        />
+        <Button
+          testID="show-archive"
+          accessibilityLabel="已归档"
+          selected={showingArchive()}
+          disabled={busy() || initialLoading()}
+          onPress={toggleArchive}
+          class={secondaryButton}
+          classList={{ "bg-accent text-foreground": showingArchive() }}
+        >
+          已归档
+        </Button>
+        <If when={!showingArchive()}>
+          <Button
+            testID="add-game"
+            disabled={busy() || initialLoading()}
+            onPress={openEntryPicker}
+            class={primaryButton}
+          >
+            添加游戏
+          </Button>
+        </If>
+      </View>
+
+      <View testID="library-status" role="status" class="px-4 pt-2">
+        <Text class="text-sm text-muted-foreground">{status()}</Text>
+      </View>
+
+      <View class="flex flex-1 flex-row min-h-0 gap-4 p-4">
+        <View
+          class="flex flex-1 flex-col min-w-0 min-h-0"
+          onLayout={(event) => {
+            const width = event.bounds.size.width;
+            if (Math.abs(width - areaWidth()) > 1) areaWidth.set(width);
+          }}
+        >
+          <If when={initialLoading()}>
+            <View testID="library-loading" class="flex flex-1 items-center justify-center">
+              <Text class="text-sm text-muted-foreground">正在读取游戏库…</Text>
+            </View>
+          </If>
+          <If when={!initialLoading()}>
+            <List
+              testID="library-list"
+              class="flex-1"
+              each={filtered()}
+              keyExtractor={(game) => String(game.id)}
+              numColumns={columns()}
+              estimatedItemSize={170}
+              empty={<EmptyState archived={showingArchive()} query={search()} onImport={openEntryPicker} />}
+              children={(item) => {
+                const game = item();
+                return (
+                  <GameCard
+                    game={game}
+                    selected={selected()?.id === game.id}
+                    onSelect={() => {
+                      actionsOpen.set(false);
+                      selectedId.set(game.id);
+                    }}
+                  />
+                );
+              }}
+            />
+          </If>
+        </View>
+
+        <If when={selected()}>
+          {(game) => (
+            <DetailPanel
+              game={game()}
+              archived={showingArchive()}
+              stats={stats()}
+              busy={busy() || loadingSelected()}
+              launching={launching()}
+              actionsOpen={actionsOpen()}
+              onActionsOpen={actionsOpen.set}
+              onPlay={launchSelected}
+              onHistory={() => void openHistory(game())}
+              onEdit={() => form.set({ game: game(), reuse: false, archived: false })}
+              onArchive={() => void changeArchiveStatus(game(), !showingArchive())}
+            />
+          )}
+        </If>
+      </View>
+
+      <If when={pickerOpen()}>
+        <EntryPickerDialog
+          api={api}
+          onCancel={() => pickerOpen.set(false)}
+          onPick={(game) => {
+            pickerOpen.set(false);
+            form.set({ game, reuse: true, archived: game.archived });
+          }}
+          onCreate={(newTitle) => {
+            pickerOpen.set(false);
+            form.set({ reuse: false, archived: false, newTitle });
+          }}
+        />
+      </If>
+
+      <If when={form()}>
+        {(target) => (
+          <GameFormDialog
+            api={api}
+            target={target()}
+            onCancel={() => form.set(null)}
+            onSaved={(result) => void handleFormSaved(result)}
+            onLoadError={(message) => {
+              form.set(null);
+              status.set("无法读取游戏配置 · " + message);
+            }}
+          />
+        )}
+      </If>
+
+      <If when={launchDialog()}>
+        {(state) => (
+          <LaunchDialog
+            state={state()}
+            launching={launching()}
+            version={launchVersion()}
+            onVersion={launchVersion.set}
+            onChoose={chooseLaunch}
+            onNormal={() => {
+              const current = launchDialog();
+              if (current) void launchForGame(current.game, { kind: "automatic" }, null);
+            }}
+            onCancel={() => {
+              if (!launching()) launchDialog.set(null);
+            }}
+          />
+        )}
+      </If>
+
+      <If when={history()}>
+        {(state) => <HistoryDialog state={state()} onClose={() => history.set(null)} />}
+      </If>
+    </View>
+  );
+}

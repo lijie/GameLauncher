@@ -40,6 +40,26 @@ impl Desktop {
         })
     }
 
+    /// Shows the system's file or folder dialog; the path chosen, `None` when cancelled.
+    pub async fn choose_path(this: Instance<Self>, kind: PathKind) -> Result<Option<String>, String> {
+        let _ = this;
+        use nsh_core::file_dialog::{FileFilter, OpenDialog};
+        let dialog = match kind {
+            PathKind::Executable => OpenDialog::files()
+                .title("选择游戏程序")
+                .filter(FileFilter::new("游戏程序", ["exe"])),
+            PathKind::WorkingDirectory => OpenDialog::folders().title("选择工作目录"),
+            PathKind::SaveDirectory => OpenDialog::folders().title("选择存档位置"),
+            PathKind::Cover => OpenDialog::files()
+                .title("选择游戏封面")
+                .filter(FileFilter::new("JPEG 或 PNG 封面", ["jpg", "jpeg", "png"])),
+        };
+        let picked = pick_paths(dialog).await.map_err(|error| error.to_string())?;
+        Ok(picked
+            .and_then(|paths| paths.into_iter().next())
+            .map(|path| path.display().to_string()))
+    }
+
     /// Games in the library.
     pub fn games(&self, archived: Option<bool>, recent: Option<bool>) -> Result<GameList, String> {
         let library = self.library.lock().map_err(|error| error.to_string())?;

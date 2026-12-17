@@ -1,0 +1,349 @@
+import { expect, open, test } from "nsh/test";
+import type { FakeLibraryConfig } from "./test/fake-library";
+
+function openLibrary(config: FakeLibraryConfig) {
+  return open("./test/library-harness.tsx", {
+    platform: "windows",
+    width: 1100,
+    height: 780,
+    host: { params: { fakeLibrary: config } },
+  });
+}
+
+test("an empty library shows the empty state and an import entry", async () => {
+  const app = await openLibrary({});
+  await app.waitFor("id:library-empty");
+  expect(app.texts()).toContain("游戏库为空");
+  expect(app.shows("id:empty-import-game")).toBe(true);
+  expect(app.texts()).toContain("游戏库为空");
+  expect(app.shows("id:library-status >> text:游戏库为空")).toBe(true);
+});
+
+test("the library lists entries, selects the first and shows its details and stats", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha", installed: true, added_unix_ms: 1_700_000_000_000 },
+      { id: 2, title: "Beta", installed: false, added_unix_ms: null },
+    ],
+    stats: { "1": { last_played_unix_ms: 1_700_003_600_000, total_played_ms: 3_661_000 } },
+  });
+  await app.waitFor("id:game-card-1");
+  expect(app.shows("id:game-card-2")).toBe(true);
+  expect(app.texts()).toContain("2 个游戏条目");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Alpha"));
+  expect(app.enabled("id:play-game")).toBe(true);
+  expect(app.shows("id:play-reason")).toBe(false);
+  await app.waitFor("text:1 小时 1 分钟 1 秒");
+
+  await app.press("id:game-card-2");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Beta"));
+  expect(app.enabled("id:play-game")).toBe(false);
+  expect(app.shows("id:play-reason >> text:未配置本机安装")).toBe(true);
+  expect(app.shows("id:game-added >> text:未知")).toBe(true);
+  expect(app.shows("id:game-last-played >> text:尚未游玩")).toBe(true);
+  expect(app.shows("id:game-total-played >> text:0 秒")).toBe(true);
+});
+
+test("search filters entries and reports matches and empty states", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha", installed: true },
+      { id: 2, title: "Beta", installed: true },
+    ],
+  });
+  await app.waitFor("id:game-card-1");
+
+  await app.type("id:library-search", "bet");
+  await app.waitUntil(() => app.texts().includes("“bet” · 1 个游戏条目"));
+  expect(app.shows("id:game-card-1")).toBe(false);
+  expect(app.shows("id:game-card-2")).toBe(true);
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Beta"));
+
+  await app.clear("id:library-search");
+  await app.type("id:library-search", "zzz");
+  await app.waitUntil(() => app.texts().includes("“zzz” · 没有匹配的游戏条目"));
+  expect(app.shows("id:library-empty")).toBe(true);
+  expect(app.shows("id:library-empty >> text:没有匹配的游戏条目")).toBe(true);
+
+  await app.clear("id:library-search");
+  await app.waitUntil(() => app.texts().includes("2 个游戏条目"));
+  expect(app.shows("id:game-card-1")).toBe(true);
+});
+
+test("adding a game opens the picker, fills the form with the path pickers and saves", async () => {
+  const app = await openLibrary({
+    paths: {
+      executable: "C:\\Games\\New\\new.exe",
+      working_directory: "C:\\Games\\New",
+      save_directory: "C:\\Games\\New\\saves",
+      cover: "C:\\Games\\cover.png",
+    },
+  });
+  await app.waitFor("id:add-game");
+  await app.press("id:add-game");
+  await app.waitFor("id:entry-picker");
+  expect(app.shows("id:entry-picker >> text:按名称查找已有游戏条目")).toBe(true);
+  await app.press("id:entry-create");
+  await app.waitFor("id:game-dialog");
+  expect(app.shows("id:game-heading >> text:新建游戏条目")).toBe(true);
+
+  await app.type("id:game-title", "New Game");
+  await app.press("id:browse-executable");
+  await app.waitUntil(() => app.value("id:game-executable") === "C:\\Games\\New\\new.exe");
+  await app.press("id:browse-cwd");
+  await app.waitUntil(() => app.value("id:game-cwd") === "C:\\Games\\New");
+  await app.press("id:browse-save-dir");
+  await app.waitUntil(() => app.value("id:game-save-dir") === "C:\\Games\\New\\saves");
+  await app.press("id:browse-cover");
+  await app.waitUntil(() => app.value("id:game-cover") === "C:\\Games\\cover.png");
+  await app.type("id:game-args", "-windowed");
+  await app.press("id:save-game");
+
+  await app.waitUntil(() => app.texts().includes("已添加 New Game"));
+  await app.waitFor("id:game-card-1");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:New Game"));
+  expect(app.shows("id:game-dialog")).toBe(false);
+  expect(app.shows("id:game-card-1")).toBe(true);
+
+  // The saved installation comes back in the edit form.
+  await app.press("id:game-more");
+  await app.waitFor("id:action-edit");
+  await app.press("id:action-edit");
+  await app.waitFor("id:game-dialog");
+  await app.waitUntil(() => app.value("id:game-title") === "New Game");
+  expect(app.value("id:game-executable")).toBe("C:\\Games\\New\\new.exe");
+  expect(app.value("id:game-args")).toBe("-windowed");
+  expect(app.value("id:game-cwd")).toBe("C:\\Games\\New");
+  expect(app.value("id:game-save-dir")).toBe("C:\\Games\\New\\saves");
+});
+
+test("the add form requires a title and an executable", async () => {
+  const app = await openLibrary({});
+  await app.waitFor("id:add-game");
+  await app.press("id:add-game");
+  await app.waitFor("id:entry-picker");
+  await app.press("id:entry-create");
+  await app.waitFor("id:game-dialog");
+
+  await app.press("id:save-game");
+  await app.waitUntil(() => app.shows("id:game-form-error >> text:请填写游戏名称"));
+  await app.type("id:game-title", "No Exe");
+  await app.press("id:save-game");
+  await app.waitUntil(() => app.shows("id:game-form-error >> text:请选择游戏程序"));
+  expect(app.shows("id:game-card-1")).toBe(false);
+});
+
+test("editing a game saves the changed title and shows it in the library", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true, added_unix_ms: 1_700_000_000_000 }],
+  });
+  await app.waitFor("id:game-card-1");
+  await app.press("id:game-more");
+  await app.waitFor("id:action-edit");
+  await app.press("id:action-edit");
+  await app.waitFor("id:game-dialog");
+  await app.waitUntil(() => app.value("id:game-title") === "Alpha");
+  expect(app.shows("id:game-heading >> text:编辑游戏")).toBe(true);
+
+  await app.clear("id:game-title");
+  await app.type("id:game-title", "Alpha Remastered");
+  await app.press("id:save-game");
+  await app.waitUntil(() => app.texts().includes("已保存 Alpha Remastered"));
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Alpha Remastered"));
+  expect(app.shows("id:game-dialog")).toBe(false);
+});
+
+test("archiving moves a game to the archive, where it cannot be launched or edited", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+  });
+  await app.waitFor("id:game-card-1");
+  await app.press("id:game-more");
+  await app.waitFor("id:action-archive");
+  await app.press("id:action-archive");
+  await app.waitUntil(() => app.texts().includes("已归档 Alpha"));
+  await app.waitUntil(() => app.shows("id:library-empty"));
+  expect(app.shows("id:game-card-1")).toBe(false);
+
+  await app.press("id:show-archive");
+  await app.waitFor("id:game-card-1");
+  expect(app.texts()).toContain("1 个已归档条目");
+  expect(app.shows("id:add-game")).toBe(false);
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Alpha"));
+  expect(app.enabled("id:play-game")).toBe(false);
+  expect(app.shows("id:play-reason >> text:游戏已归档")).toBe(true);
+
+  await app.press("id:game-more");
+  await app.waitFor("id:action-archive");
+  expect(app.shows("id:action-edit")).toBe(false);
+  expect(app.shows("id:action-archive >> text:恢复")).toBe(true);
+  await app.press("id:action-archive");
+  await app.waitUntil(() => app.texts().includes("已恢复 Alpha"));
+  await app.waitUntil(() => app.shows("id:library-empty"));
+  expect(app.texts()).toContain("没有已归档的游戏条目");
+});
+
+test("the add picker finds an archived entry and configures its local installation", async () => {
+  const app = await openLibrary({
+    paths: { executable: "C:\\Games\\Old\\old.exe" },
+    games: [{ id: 5, title: "Old Game", installed: false, archived: true }],
+  });
+  await app.waitFor("id:add-game");
+  await app.press("id:add-game");
+  await app.waitFor("id:entry-result-5");
+  expect(app.shows("id:entry-result-5 >> text:未配置本机安装 · 已归档")).toBe(true);
+
+  await app.press("id:entry-result-5");
+  await app.waitFor("id:game-dialog");
+  expect(app.shows("id:game-heading >> text:配置本机安装")).toBe(true);
+  await app.waitUntil(() => app.value("id:game-title") === "Old Game");
+  await app.press("id:browse-executable");
+  await app.waitUntil(() => app.value("id:game-executable") === "C:\\Games\\Old\\old.exe");
+  await app.press("id:save-game");
+
+  await app.waitUntil(() => app.texts().includes("已保存 Old Game"));
+  await app.waitFor("id:game-card-5");
+  expect(app.shows("id:add-game")).toBe(false);
+  expect(app.shows("id:play-reason >> text:游戏已归档")).toBe(true);
+});
+
+test("launching asks for a save choice and reports the chosen continuation", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: {
+      "1": [
+        {
+          status: "needs_choice",
+          message: "本机存档与云端不一致",
+          local_save: true,
+          can_share: true,
+          versions: [{ id: "v2", device: "PC", created_unix_ms: 1_700_000_000_000 }],
+          heads: ["h1"],
+        },
+        "echo",
+        {
+          status: "needs_choice",
+          message: "本机存档与云端不一致",
+          local_save: true,
+          can_share: true,
+          versions: [{ id: "v2", device: "PC", created_unix_ms: 1_700_000_000_000 }],
+          heads: ["h1"],
+        },
+        "echo",
+      ],
+    },
+  });
+  await app.waitFor("id:play-game");
+  await app.press("id:play-game");
+  await app.waitFor("id:launch-dialog");
+  expect(app.shows("id:launch-heading >> text:Alpha · 存档接续")).toBe(true);
+  expect(app.shows("id:launch-message >> text:本机存档与云端不一致")).toBe(true);
+  expect(app.shows("id:launch-local")).toBe(true);
+  expect(app.shows("id:launch-share-local")).toBe(true);
+  expect(app.shows("id:launch-new")).toBe(false);
+
+  await app.press("id:launch-local");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice continue_local"));
+  expect(app.shows("id:launch-dialog")).toBe(false);
+
+  // The dialog offers restoring a listed version once one is chosen.
+  await app.press("id:play-game");
+  await app.waitFor("id:launch-dialog");
+  expect(app.enabled("id:launch-restore")).toBe(false);
+  await app.press("id:launch-version-v2");
+  expect(app.enabled("id:launch-restore")).toBe(true);
+  expect(app.enabled("id:launch-share-version")).toBe(true);
+  await app.press("id:launch-restore");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice restore:sync:v2"));
+});
+
+test("a new save starts fresh when there is no local save", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: {
+      "1": [
+        { status: "needs_choice", message: "云端有存档", local_save: false, can_share: false, versions: [], heads: [] },
+        "echo",
+      ],
+    },
+  });
+  await app.waitFor("id:play-game");
+  await app.press("id:play-game");
+  await app.waitFor("id:launch-dialog");
+  expect(app.shows("id:launch-local")).toBe(false);
+  expect(app.shows("id:launch-new")).toBe(true);
+  await app.press("id:launch-new");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice start_new"));
+});
+
+test("a blocked tool launch offers a normal launch instead", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: {
+      "1": [
+        { status: "tool_blocked", message: "默认金手指不可用" },
+        "echo",
+      ],
+    },
+  });
+  await app.waitFor("id:play-game");
+  await app.press("id:play-game");
+  await app.waitFor("id:launch-dialog");
+  expect(app.shows("id:launch-heading >> text:Alpha · 无法使用金手指启动")).toBe(true);
+  expect(app.shows("id:launch-message >> text:/默认金手指不可用/")).toBe(true);
+  expect(app.shows("id:launch-retry >> text:重试")).toBe(true);
+  expect(app.shows("id:launch-normal")).toBe(true);
+  await app.press("id:launch-normal");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic"));
+});
+
+test("a launch failure is shown in the status line and the dialog", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: {
+      "1": [
+        { status: "needs_choice", message: "选择进度", local_save: true, can_share: false, versions: [], heads: [] },
+        "error:游戏文件不存在",
+      ],
+    },
+  });
+  await app.waitFor("id:play-game");
+  await app.press("id:play-game");
+  await app.waitFor("id:launch-dialog");
+  await app.press("id:launch-retry");
+  await app.waitUntil(() => app.texts().includes("无法启动 Alpha · 游戏文件不存在"));
+  expect(app.shows("id:launch-error >> text:游戏文件不存在")).toBe(true);
+  expect(app.shows("id:launch-dialog")).toBe(true);
+});
+
+test("the play statistics refresh after a launch records a session", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    stats: { "1": { total_played_ms: 0 } },
+    statsAfterLaunch: { "1": { total_played_ms: 3_600_000 } },
+    launch: { "1": "echo" },
+  });
+  await app.waitFor("id:game-total-played >> text:0 秒");
+  await app.press("id:play-game");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic"));
+  await app.waitUntil(() => app.shows("id:game-total-played >> text:1 小时 0 秒"));
+});
+
+test("the play history dialog shows first, last and total play", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    stats: { "1": { first_played_unix_ms: null, last_played_unix_ms: 1_700_003_600_000, total_played_ms: 3_661_000 } },
+  });
+  await app.waitFor("id:game-card-1");
+  await app.press("id:game-more");
+  await app.waitFor("id:action-history");
+  await app.press("id:action-history");
+  await app.waitFor("id:history-dialog");
+  expect(app.shows("id:history-heading >> text:Alpha · 游玩记录")).toBe(true);
+  await app.waitUntil(() => app.shows("id:history-total >> text:1 小时 1 分钟 1 秒"));
+  expect(app.shows("id:history-first >> text:尚未游玩")).toBe(true);
+  expect(app.shows("id:history-last")).toBe(true);
+  expect(app.shows("id:history-last >> text:尚未游玩")).toBe(false);
+  await app.press("id:history-close");
+  await app.waitUntil(() => !app.shows("id:history-dialog"));
+});
