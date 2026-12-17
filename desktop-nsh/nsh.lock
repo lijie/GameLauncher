@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "desktop-native",
+      "version": "0.1.0",
+      "path": "ext/desktop-native",
+      "module": "desktop-native"
+    }
+  ]
+}
