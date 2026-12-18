@@ -1,13 +1,13 @@
 ## Acceptance build
 
-After every feature change, build the nsh app for manual acceptance (the nsh migration is in progress; `target/debug/game-launcher-desktop.exe` is the old Tauri shell and is not the acceptance artifact):
+After every feature change, build the nsh app for manual acceptance:
 
 ```sh
-cd desktop-nsh
+cd desktop
 nsh package --target windows
 ```
 
-Link `desktop-nsh/.nsh/out/游戏启动器/游戏启动器.exe` in the handoff. The nsh CLI is at `%LOCALAPPDATA%\nsh\bin\nsh.exe`; cargo comes from the repo-local toolchain (`CARGO_HOME=.local/cargo`, `RUSTUP_HOME=.local/rustup`, `PATH` including `.local/cargo/bin`). Run `npm run build` and `cargo build --locked --workspace` only when changing the old `desktop/` or `ui/` shell, until ticket 11 removes it.
+Link `desktop/.nsh/out/游戏启动器/游戏启动器.exe` in the handoff. The nsh CLI is at `%LOCALAPPDATA%\nsh\bin\nsh.exe`; cargo comes from the repo-local toolchain (`CARGO_HOME=.local/cargo`, `RUSTUP_HOME=.local/rustup`, `PATH` including `.local/cargo/bin`). Run `cargo test --locked --workspace` and `nsh test desktop` for the automated checks.
 
 ## Agent skills
 

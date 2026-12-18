@@ -1,6 +1,6 @@
 # Windows 游戏启动器原型
 
-这是个人游戏启动器的 Windows 11 x64 技术原型。桌面端用 Tauri 2 和 TypeScript 显示可搜索的横向封面列表与所选游戏的详情。CLI 与桌面端共享本机 SQLite 游戏库。每次游玩由独立进程计时，游戏退出后保存游玩会话。
+这是个人游戏启动器的 Windows 11 x64 技术原型。桌面端用 nsh（TSX 渲染到原生视图）显示可搜索的横向封面列表与所选游戏的详情。CLI 与桌面端共享本机 SQLite 游戏库。每次游玩由独立进程计时，游戏退出后保存游玩会话。
 
 使用两台电脑时，可通过 Google Drive 桌面端共享游戏库和接续存档。[跨设备同步游戏条目](docs/library-sync.md)
 
@@ -8,17 +8,14 @@
 
 ## 构建
 
-准备好 Node.js、Rust MSVC 工具链、Visual Studio C++ 生成工具和 WebView2 Runtime。在仓库根目录运行以下命令。
+准备好 Rust MSVC 工具链、Visual Studio C++ 生成工具和 nsh CLI（https://nsh.dev）。在仓库根目录运行以下命令。
 
 ```powershell
-npm ci
-npm run typecheck
-npm run build
 cargo build --locked --release --workspace
 cargo test --locked --workspace
 ```
 
-将 `game-launcher.exe` 和 `game-launcher-desktop.exe` 放在同一目录即可使用桌面端。CLI 可单独运行。
+桌面端在 `desktop/` 中构建和运行：`nsh run desktop` 直接运行，`nsh test desktop` 运行界面测试；打包用 `cd desktop; nsh package --target windows`，产物在 `desktop/.nsh/out/游戏启动器/`。桌面端启动游戏和管理游玩会话时需要与 `游戏启动器.exe` 同目录的 `game-launcher.exe`；完整便携包由 `scripts/build_release.ps1` 组装。
 
 ## 打包换机测试
 
@@ -28,9 +25,9 @@ cargo test --locked --workspace
 .\scripts\build_release.ps1
 ```
 
-ZIP 默认输出到 `target/packages/`。可用 `-OutputDirectory` 指定其他目录。把 ZIP 复制到另一台 Windows 11 x64 电脑，完整解压后双击 `game-launcher-desktop.exe`。包内的 `README.txt` 包含运行时和存档接力的设置步骤。
+ZIP 默认输出到 `target/packages/`。可用 `-OutputDirectory` 指定其他目录。把 ZIP 复制到另一台 Windows 11 x64 电脑，完整解压后双击 `游戏启动器.exe`。包内的 `README.txt` 包含运行时和存档接力的设置步骤。
 
-ZIP 根目录的 `import-local-games.md` 可直接交给 Agent。旧版四文件更新器无法安装五文件包，首次升级请先退出启动器和游戏，手动完整解压覆盖安装目录。后续自动更新会一起替换提示词，自定义内容请另存副本。
+ZIP 根目录的 `import-local-games.md` 可直接交给 Agent。从 0.4.0 及更早的旧桌面端升级到新壳时，便携包布局已改变，首次升级请先退出启动器和游戏，手动完整解压覆盖安装目录。后续自动更新会一起替换提示词，自定义内容请另存副本。
 
 ## 从本机发布到 GitHub
 
@@ -52,7 +49,7 @@ $cli = '.\target\release\game-launcher.exe'
 & $cli launch 1
 & $cli sessions 1
 & $cli stats 1
-.\target\release\game-launcher-desktop.exe
+# 桌面端：在 desktop/ 中运行 nsh run，或解压便携包后运行 游戏启动器.exe
 ```
 
 在桌面端点击「添加游戏」，按名称搜索已有条目。选中条目即可配置本机安装。需要新的共享条目时，点「新建游戏条目」，填写名称并选择游戏的 `.exe` 文件。启动参数和工作目录可留空。填写多个参数时，每行输入一个，参数内的空格会保留，空白行表示空参数。CLI 添加的条目会在打开桌面端或点击「刷新」时显示。没有封面的条目显示游戏名称。
@@ -124,20 +121,6 @@ CLI 用 `list --search` 查找已有条目，用 `edit <ID> --exe <路径> --sav
 确认 Drive 根目录后，启动器会把原逐游戏目录中的 ZIP 复制到共享 ID 对应的新目录，保留原文件。以前仅通过 Drive 文件夹 ID 关联的游戏，可在「存档」查看该 ID，在 Drive 中找到对应的文件夹，再点「选择旧版存档目录」确认资源管理器中的路径。CLI 可运行 `saves configure <ID> <旧目录的本机路径>`，随后用 `drive sync` 执行迁移。若旧版使用单独的游戏库同步文件夹，可先对该文件夹运行一次 `sync-library <旧目录>`，收齐已有共享条目。
 
 两台电脑此前独立添加同一款游戏时，在多出来的条目上点「关联条目」，按名称搜索并选中要使用的共享条目。目标已有本机安装时，选择要沿用的配置。关联后可在目标条目查看本机游玩记录并恢复两边的存档版本。CLI 对应命令为 `drive associate <原条目 ID> <目标条目 ID> --installation source`，如要沿用目标的安装则使用 `--installation target`。
-
-## Windows 原型验收
-
-在交互式 PowerShell 7 会话中，选择一个可直接启动及正常关闭的本机游戏。脚本会启动并关闭两次游戏窗口，并在 `.local/validation/` 中保留独立测试库与 JSON 报告。
-
-```powershell
-.\scripts\validate-windows.ps1 -GameTitle '我的游戏' -GameExe 'C:\Games\Example\Game.exe'
-```
-
-脚本生成 200 张不同的 480 × 720 JPEG 封面，记录从启动 GUI 到首屏封面完成解码且可操作的时间，通过 CLI 和 GUI 各启动游戏一次，并在关闭 GUI 后每秒记录后台进程的内存，最后检查游玩会话和后台进程退出状态。
-
-仅复测启动时，在命令末尾加 `-StartupOnly`。每轮验证首屏封面已解码，仅请求了首屏封面，并在 JSON 中记录数据库打开、窗口创建、游戏库读取、封面解码和绘制耗时。
-
-验收结果和选型见 [01 跑通 Windows 技术原型](.scratch/game-launcher/issues/01-validate-windows-prototype.md)。
 
 ## 自动更新
 

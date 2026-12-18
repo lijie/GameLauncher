@@ -12,12 +12,15 @@ if (!$IsWindows) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'publish_common.ps1')
 $target = 'x86_64-pc-windows-msvc'
 $targetDirectory = Join-Path $root 'target'
 if (!$OutputDirectory) {
     $OutputDirectory = Join-Path $targetDirectory 'packages'
 }
 $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+
+$nsh = Resolve-Nsh
 
 $useLocalRust = !(Get-Command cargo.exe -ErrorAction SilentlyContinue)
 if ($useLocalRust) {
@@ -33,6 +36,9 @@ if ($useLocalRust) {
     $savedRustupHome = $env:RUSTUP_HOME
 }
 
+$app = Join-Path $root 'desktop'
+$nshOutput = Join-Path $targetDirectory 'nsh-package'
+
 Push-Location -LiteralPath $root
 try {
     if ($useLocalRust) {
@@ -41,20 +47,34 @@ try {
         $env:Path = "$localCargoBin;$env:Path"
     }
 
-    npm.cmd ci
-    if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
-
-    npm.cmd run build
-    if ($LASTEXITCODE -ne 0) { throw 'The frontend build failed.' }
-
     $metadata = cargo.exe metadata --locked --no-deps --format-version 1
     if ($LASTEXITCODE -ne 0) { throw 'Failed to read Cargo package metadata.' }
     $version = ($metadata | ConvertFrom-Json).packages.Where({ $_.name -eq 'game-launcher' })[0].version
 
+    $nshManifest = Get-Content -Raw -LiteralPath (Join-Path $app 'nsh.json') | ConvertFrom-Json
+    if ($nshManifest.version -cne $version) {
+        throw "desktop/nsh.json version $($nshManifest.version) does not match Cargo.toml version $version. Run scripts/sync_version.ps1."
+    }
+    $nshLock = Get-Content -Raw -LiteralPath (Join-Path $app 'nsh.lock') | ConvertFrom-Json
+    $lockedVersion = @($nshLock.packages | Where-Object { $_.name -eq 'desktop-native' })[0].version
+    if ($lockedVersion -cne $version) {
+        throw "desktop/nsh.lock version $lockedVersion does not match Cargo.toml version $version. Run scripts/sync_version.ps1."
+    }
+    $nativeManifest = Select-String -LiteralPath (Join-Path $app 'ext/desktop-native/Cargo.toml') -Pattern '(?m)^version = "([^"]+)"'
+    if (!$nativeManifest -or $nativeManifest.Matches[0].Groups[1].Value -cne $version) {
+        throw "desktop/ext/desktop-native/Cargo.toml version does not match Cargo.toml version $version. Run scripts/sync_version.ps1."
+    }
+
     # Keep the CLI independent of a separately installed Visual C++ runtime.
     $runtimeConfig = 'target.x86_64-pc-windows-msvc.rustflags = ["-C", "target-feature=+crt-static"]'
-    cargo.exe build --locked --release --workspace --target $target --target-dir $targetDirectory --config $runtimeConfig
+    cargo.exe build --locked --release --bin game-launcher --bin game-launcher-updater --target $target --target-dir $targetDirectory --config $runtimeConfig
     if ($LASTEXITCODE -ne 0) { throw 'The Windows release build failed.' }
+
+    if (Test-Path -LiteralPath $nshOutput) {
+        Remove-Item -LiteralPath $nshOutput -Recurse -Force
+    }
+    & $nsh package --target windows --out $nshOutput $app
+    if ($LASTEXITCODE -ne 0) { throw 'The nsh package build failed.' }
 } finally {
     if ($useLocalRust) {
         $env:Path = $savedPath
@@ -65,16 +85,28 @@ try {
 }
 
 $binaries = Join-Path $targetDirectory "$target/release"
+$package = Join-Path $nshOutput $nshManifest.name
+$launcher = "$($nshManifest.name).exe"
 $files = [ordered]@{
+    $launcher = Join-Path $package $launcher
     'game-launcher.exe' = Join-Path $binaries 'game-launcher.exe'
-    'game-launcher-desktop.exe' = Join-Path $binaries 'game-launcher-desktop.exe'
     'game-launcher-updater.exe' = Join-Path $binaries 'game-launcher-updater.exe'
+    'nsh/app.json' = Join-Path $package 'nsh/app.json'
+    'nsh/bundle.nshc' = Join-Path $package 'nsh/bundle.nshc'
+    'dxcompiler.dll' = Join-Path $package 'dxcompiler.dll'
+    'dxcompiler.LICENSE-LLVM.txt' = Join-Path $package 'dxcompiler.LICENSE-LLVM.txt'
+    'dxcompiler.LICENSE-MIT.txt' = Join-Path $package 'dxcompiler.LICENSE-MIT.txt'
+    'dxcompiler.LICENSE-MS.txt' = Join-Path $package 'dxcompiler.LICENSE-MS.txt'
     'README.txt' = Join-Path $root 'docs/portable-release.txt'
-    'import-local-games.md' = Join-Path $root 'docs/prompts/import-local-games.md'
 }
 # Every prompt template ships beside the binaries; src/update.rs FILES lists the same names.
 foreach ($prompt in Get-ChildItem (Join-Path $root 'docs/prompts') -Filter '*.md') {
     $files[$prompt.Name] = $prompt.FullName
+}
+foreach ($entry in $files.GetEnumerator()) {
+    if (!(Test-Path -LiteralPath $entry.Value -PathType Leaf)) {
+        throw "Missing release file $($entry.Value)"
+    }
 }
 
 [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null

@@ -13,5 +13,5 @@ Blocked by: 04, 05, 06, 07, 08, 09, 10, 11
 ## 验收
 
 - [ ] 全部硬约束 1–5 在 Windows 上手工验证通过。
-- [ ] `nsh test desktop-nsh` 与 `cargo test --locked --workspace` 全部通过。
+- [ ] `nsh test desktop` 与 `cargo test --locked --workspace` 全部通过。
 - [ ] 现有 `.scratch/*` 规格中的用户流程在新壳上可走通。

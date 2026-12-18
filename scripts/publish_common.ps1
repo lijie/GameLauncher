@@ -24,13 +24,35 @@ function Assert-BumpSource($Branch, $Base) {
     if ($LASTEXITCODE -or $changes) { throw 'Commit or stash changes before using -Bump' }
 }
 
+function Find-Nsh {
+    $command = Get-Command nsh.exe -ErrorAction SilentlyContinue
+    if ($command) { return $command.Source }
+    # An existing terminal does not inherit PATH changes made by the installer.
+    $candidates = @()
+    if ($env:NSH_INSTALL_DIR) { $candidates += Join-Path $env:NSH_INSTALL_DIR 'bin/nsh.exe' }
+    if ($env:LOCALAPPDATA) { $candidates += Join-Path (Join-Path $env:LOCALAPPDATA 'nsh') 'bin/nsh.exe' }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate) { return $candidate }
+    }
+    return $null
+}
+
+function Resolve-Nsh {
+    $nsh = Find-Nsh
+    if (!$nsh) { throw 'nsh not found. Install it from https://nsh.dev/docs/installation or add it to PATH.' }
+    $nsh
+}
+
 function Initialize-Toolchain($Root) {
     if (!(Get-Command cargo.exe -ErrorAction SilentlyContinue)) {
         $env:CARGO_HOME = "$Root/.local/cargo"
         $env:RUSTUP_HOME = "$Root/.local/rustup"
         $env:Path = "$env:CARGO_HOME/bin;$env:Path"
     }
-    foreach ($tool in 'git.exe','npm.cmd','node.exe','cargo.exe','rustc.exe') {
+    $nsh = Resolve-Nsh
+    $nshDirectory = Split-Path -Parent $nsh
+    if (($env:Path -split ';') -notcontains $nshDirectory) { $env:Path = "$nshDirectory;$env:Path" }
+    foreach ($tool in 'git.exe','cargo.exe','rustc.exe','nsh.exe') {
         Get-Command $tool -ErrorAction Stop | Out-Null
     }
 }

@@ -77,7 +77,7 @@ try {
         }
         ./scripts/sync_version.ps1 -Tag $tag
         if ($Bump -and !$DryRun) {
-            git commit --only -m "chore: bump version to $version" -- Cargo.toml Cargo.lock desktop/Cargo.toml desktop/tauri.conf.json
+            git commit --only -m "chore: bump version to $version" -- Cargo.toml Cargo.lock desktop/nsh.json desktop/nsh.lock desktop/ext/desktop-native/Cargo.toml desktop/ext/desktop-native/Cargo.lock
             if ($LASTEXITCODE) { throw 'Cannot commit version files' }
             $sha = git rev-parse HEAD
             if ($LASTEXITCODE) { throw 'Cannot resolve version commit' }

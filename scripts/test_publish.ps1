@@ -79,6 +79,60 @@ function gh.exe {
     }
 }
 
+# Runs sync_version.ps1 against a fixture checkout; cargo is stubbed.
+function Test-SyncVersion {
+    $sandbox = Join-Path $dir 'sync'
+    [IO.Directory]::CreateDirectory("$sandbox/scripts") | Out-Null
+    [IO.Directory]::CreateDirectory("$sandbox/desktop/ext/desktop-native") | Out-Null
+    Copy-Item "$PSScriptRoot/sync_version.ps1" "$sandbox/scripts"
+    [IO.File]::WriteAllText("$sandbox/Cargo.toml", "[package]`nname = `"game-launcher`"`nversion = `"1.2.3`"`n")
+    [IO.File]::WriteAllText("$sandbox/desktop/nsh.json", "{`n  `"name`": `"Game`",`n  `"id`": `"com.example.game`",`n  `"version`": `"0.1.0`"`n}`n")
+    [IO.File]::WriteAllText("$sandbox/desktop/nsh.lock", "{`n  `"version`": 2,`n  `"packages`": [`n    {`n      `"name`": `"desktop-native`",`n      `"version`": `"0.1.0`",`n      `"path`": `"ext/desktop-native`",`n      `"module`": `"desktop-native`"`n    }`n  ]`n}`n")
+    [IO.File]::WriteAllText("$sandbox/desktop/ext/desktop-native/Cargo.toml", "[package]`nname = `"desktop-native`"`nversion = `"0.1.0`"`n")
+    $global:cargoCalls = [Collections.Generic.List[string]]::new()
+    function cargo { $global:cargoCalls.Add(($args -join ' ')); $global:LASTEXITCODE = 0 }
+    try {
+        Assert-Fails { & "$sandbox/scripts/sync_version.ps1" -Tag 'v9.9.9' } 'Tag must be v1.2.3'
+        & "$sandbox/scripts/sync_version.ps1" -Tag 'v1.2.3'
+        if ((Get-Content -Raw "$sandbox/desktop/nsh.json") -notmatch '"version": "1\.2\.3"') { throw 'nsh.json not synced' }
+        if ((Get-Content -Raw "$sandbox/desktop/nsh.lock") -notmatch '"name": "desktop-native",\s+"version": "1\.2\.3"') { throw 'nsh.lock not synced' }
+        if ((Get-Content -Raw "$sandbox/desktop/ext/desktop-native/Cargo.toml") -notmatch '(?m)^version = "1\.2\.3"') { throw 'nshm crate not synced' }
+        if ($global:cargoCalls.Count -ne 2 -or $global:cargoCalls[0] -notlike 'tree --workspace*' -or $global:cargoCalls[1] -notlike 'tree --depth 0*') {
+            throw "Unexpected cargo calls: $($global:cargoCalls -join '; ')"
+        }
+    } finally {
+        Remove-Item Function:\cargo -ErrorAction SilentlyContinue
+    }
+    Write-Host 'Version sync test passed.'
+}
+
+# nsh.exe lookup falls back to the install environment variable and LOCALAPPDATA.
+function Test-FindNsh {
+    $savedPath = $env:Path
+    $savedInstall = $env:NSH_INSTALL_DIR
+    $savedLocal = $env:LOCALAPPDATA
+    $fake = Join-Path $dir 'nsh-fake'
+    [IO.Directory]::CreateDirectory("$fake/install/bin") | Out-Null
+    [IO.Directory]::CreateDirectory("$fake/local/nsh/bin") | Out-Null
+    Set-Content "$fake/install/bin/nsh.exe" ''
+    Set-Content "$fake/local/nsh/bin/nsh.exe" ''
+    try {
+        $env:Path = "$env:SystemRoot\System32"
+        $env:NSH_INSTALL_DIR = "$fake/install"
+        $env:LOCALAPPDATA = "$fake/local"
+        if ((Resolve-Path (Find-Nsh)).Path -ne (Resolve-Path "$fake/install/bin/nsh.exe").Path) { throw "Expected NSH_INSTALL_DIR lookup, got $(Find-Nsh)" }
+        $env:NSH_INSTALL_DIR = $null
+        if ((Resolve-Path (Find-Nsh)).Path -ne (Resolve-Path "$fake/local/nsh/bin/nsh.exe").Path) { throw "Expected LOCALAPPDATA lookup, got $(Find-Nsh)" }
+        Remove-Item "$fake/local/nsh/bin/nsh.exe"
+        if (Find-Nsh) { throw 'Expected no nsh when none is installed' }
+    } finally {
+        $env:Path = $savedPath
+        $env:NSH_INSTALL_DIR = $savedInstall
+        $env:LOCALAPPDATA = $savedLocal
+    }
+    Write-Host 'nsh lookup test passed.'
+}
+
 $dir = Join-Path $PSScriptRoot "../target/publish-test-$([guid]::NewGuid())"
 [IO.Directory]::CreateDirectory($dir) | Out-Null
 try {
@@ -108,10 +162,11 @@ try {
         if ($flag -notin $state.flags) { throw "Expected $flag" }
         Assert-Fails { Publish-Release $tag abc $dir } 'already published'
     }
+    Test-SyncVersion
+    Test-FindNsh
     Write-Host 'Publish tests passed (mock GitHub).'
     Test-StalePath
     Write-Host 'Stale PATH setup test passed.'
 } finally {
-    Get-ChildItem -LiteralPath $dir -File | Remove-Item
-    Remove-Item -LiteralPath $dir
+    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 }

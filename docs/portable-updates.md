@@ -6,7 +6,7 @@
 
 ## 首次配置
 
-在受信任的 Windows x64 机器上准备 Git、Node.js、Rust MSVC、Visual Studio C++ 生成工具和 PowerShell 7。在仓库根目录执行以下命令。
+在受信任的 Windows x64 机器上准备 Git、nsh CLI、Rust MSVC、Visual Studio C++ 生成工具和 PowerShell 7。在仓库根目录执行以下命令。
 
 ```powershell
 .\scripts\setup_publish.ps1 -Import
@@ -51,13 +51,13 @@
 .\scripts\publish.ps1 -Bump major          # 2.0.0
 ```
 
-`-Bump` 只读取 HEAD 中的正式版本。正式执行前请提交或暂存到 stash，确认当前分支上尚未推送的提交都可以公开。脚本在临时工作树中同步并提交四个版本文件，构建、测试和签名成功后快进当前分支，推送到 origin 同名分支并直接发布。推送会包含该分支之前未推送的提交。
+`-Bump` 只读取 HEAD 中的正式版本。正式执行前请提交或暂存到 stash，确认当前分支上尚未推送的提交都可以公开。脚本在临时工作树中同步并提交六个版本文件，构建、测试和签名成功后快进当前分支，推送到 origin 同名分支并直接发布。推送会包含该分支之前未推送的提交。
 
 如果当前分支已更新但推送失败，先按报错提示补推。推送成功后若发布中断，用 `.\scripts\publish.ps1 HEAD` 或日志中的版本提交哈希重试，勿再次传入 `-Bump`。RC 版本及转正式版请手动指定版本。
 
 ### 手动指定版本或重试
 
-1. 修改根 Cargo.toml 的版本，例如 0.2.0-rc.1 或 0.2.0。运行 `./scripts/sync_version.ps1`，检查并一起提交两个 Cargo 清单、Cargo.lock 和 Tauri 配置。将提交推到 origin 分支，首次使用请确保默认分支已包含手动触发的工作流。
+1. 修改根 Cargo.toml 的版本，例如 0.2.0-rc.1 或 0.2.0。运行 `./scripts/sync_version.ps1`，检查并一起提交根 Cargo.toml、Cargo.lock、desktop/nsh.json、desktop/nsh.lock 以及 desktop/ext/desktop-native 的 Cargo.toml 和 Cargo.lock。将提交推到 origin 分支，首次使用请确保默认分支已包含手动触发的工作流。
 2. 在仓库根目录选择一条命令运行。正式发布无需二次确认，省略 `-Bump` 时不会推送本地分支。只从审核过的提交和可信的本地发布脚本构建。
 
 ```powershell
@@ -91,7 +91,7 @@ Remove-Variable private
 
 运行 `.\scripts\test_publish.ps1` 测试 DPAPI、版本检查和模拟 GitHub 发布，测试不会连接 GitHub。
 
-在 Windows 上先运行 `npm run build`，再在独立 PowerShell 进程中运行 `pwsh -File scripts/test_update.ps1`。脚本使用一次性密钥和 target 下的独立游戏库，依次构建两个 Release，直接向更新器提供测试包。它不访问线上发布接口。不要分发测试产物。
+在 Windows 上于独立 PowerShell 进程中运行 `pwsh -File scripts/test_update.ps1`。脚本使用一次性密钥和 target 下的独立游戏库，在临时副本中依次构建两个 nsh 便携包，直接向更新器提供测试包并执行一次完整升级。它不访问线上发布接口。不要分发测试产物。
 
 ## 排障
 
