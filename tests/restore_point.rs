@@ -404,7 +404,20 @@ fn a_save_location_without_a_save_yet_keeps_nothing_and_does_not_block() {
 
 #[test]
 fn without_drive_the_restore_point_is_kept_locally_and_the_old_folder_is_left_alone() {
-    let fixture = Fixture::without_drive(Some("one"));
+    let mut fixture = Fixture::without_drive(Some("one"));
+    // Stay running until the test ends the play session, so the assertion below cannot race
+    // with the save the session writes after play.
+    fixture.game = fixture.add(
+        &Fixture::powershell(),
+        &[
+            "-NoProfile",
+            "-Command",
+            "for ($i = 0; $i -lt 800; $i++) { \
+             if (Test-Path -LiteralPath finish.txt) { exit 0 }; \
+             Start-Sleep -Milliseconds 50 }; exit 1",
+        ],
+        true,
+    );
     let sync = fixture.data.path().join("旧同步目录");
     fs::create_dir_all(&sync).unwrap();
     json(fixture.run(
@@ -432,6 +445,7 @@ fn without_drive_the_restore_point_is_kept_locally_and_the_old_folder_is_left_al
         "the old folder keeps only the saves written after play"
     );
 
+    fixture.finish_game();
     wait_for("the save written after play", || {
         (versions(&sync).len() == 1).then_some(())
     });
