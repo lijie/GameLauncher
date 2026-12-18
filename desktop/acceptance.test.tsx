@@ -361,3 +361,45 @@ test("a blocked cheat launch opens the cheats page focused on that game", async 
   await app.waitUntil(() => app.shows("id:cheats-heading >> text:金手指"));
   expect(app.shows("id:manage-game-1")).toBe(true);
 });
+
+test("coming back from a game's cheats keeps the library selection and carousel position", async () => {
+  const games = Array.from({ length: 12 }, (_, index) => ({
+    id: index + 1,
+    title: "Game " + (index + 1),
+    installed: true,
+  }));
+  const app = await openAcceptance({
+    library: { games },
+    cheats: { catalog: catalogOf([], games.map((game) => cheatGame(game.id, game.title))) },
+  });
+  await app.waitFor("id:game-card-1");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Game 1"));
+
+  // Move the carousel along and pick a game further in than the first page.
+  await app.scroll("id:library-list", 520);
+  const card = app.layout("id:game-card-5");
+  expect(card).not.toBeNull();
+  await app.press("id:game-card-5");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Game 5"));
+
+  // 管理金手指 opens the cheats sub-page for that game, with a way back to the library.
+  await app.press("id:game-more");
+  await app.waitFor("id:action-manage-cheats");
+  await app.press("id:action-manage-cheats");
+  await app.waitFor("id:cheats-back");
+  await app.waitUntil(() => app.shows("id:cheats-heading >> text:Game 5 #5 · 金手指"));
+  await app.press("id:cheats-back");
+  await app.waitUntil(() => app.shows("id:page-library"));
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Game 5"));
+  expect(app.layout("id:game-card-5")).toMatchObject({ x: card!.x, y: card!.y });
+
+  // Clicking the 游戏库 tab keeps the same state too.
+  await app.press("id:game-more");
+  await app.waitFor("id:action-manage-cheats");
+  await app.press("id:action-manage-cheats");
+  await app.waitFor("id:cheats-back");
+  await app.press("id:nav-library");
+  await app.waitUntil(() => app.shows("id:page-library"));
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Game 5"));
+  expect(app.layout("id:game-card-5")).toMatchObject({ x: card!.x, y: card!.y });
+});

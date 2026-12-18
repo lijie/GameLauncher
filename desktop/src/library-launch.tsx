@@ -88,7 +88,7 @@ export function LaunchDialog(props: {
                   testID={"launch-version-" + version.id}
                   pressed={props.version === version.id}
                   onChange={() => props.onVersion(version.id)}
-                  class="flex-row items-center rounded-md border border-border px-3 py-2 hover:bg-accent aria-pressed:bg-accent"
+                  class="flex-row items-center rounded-full border border-md-sys-color-outline-variant px-4 py-2 hover:bg-md-sys-color-on-surface/8 aria-pressed:border-md-sys-color-primary aria-pressed:bg-md-sys-color-secondary-container"
                 >
                   <Text class="text-sm text-foreground">
                     {version.device + " · " + formatPlayedTime(version.created_unix_ms)}

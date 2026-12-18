@@ -205,7 +205,7 @@ export function EntryPickerDialog(props: {
                 if (linking) void chooseLinkTarget(game);
                 else props.onPick(game);
               }}
-              class="flex flex-row items-center gap-3 rounded-md border border-transparent px-2 py-2 text-left hover:bg-accent disabled:opacity-50"
+              class="flex flex-row items-center gap-3 rounded-2xl border border-transparent px-3 py-2.5 text-left hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12 disabled:opacity-50"
             >
               <View class="flex flex-1 flex-col gap-1">
                 <Text class="text-sm font-medium text-foreground">{game.title}</Text>
@@ -225,8 +225,8 @@ export function EntryPickerDialog(props: {
               value={choice() === "" ? null : choice()}
               placeholder="请选择本机安装"
               disabled={busy() || loading()}
-              popupClass="rounded-md border border-border bg-card p-1 shadow-lg"
-              itemClass="h-8 min-w-40 flex-row items-center rounded-sm px-2 text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent"
+              popupClass="rounded-2xl border border-md-sys-color-outline-variant bg-popover p-1.5 shadow-lg"
+              itemClass="h-9 min-w-44 flex-row items-center rounded-full px-3 text-sm text-md-sys-color-on-surface hover:bg-md-sys-color-on-surface/8 focus:bg-md-sys-color-on-surface/8 selected:bg-md-sys-color-secondary-container"
               onChange={(event) => choice.set(event.value ?? "")}
               trigger={
                 <Button
@@ -329,7 +329,7 @@ function CoverChoice(props: {
       accessibilityLabel={"选择封面 " + props.index}
       selected={props.selected}
       onPress={props.onPick}
-      class="h-40 w-28 items-center justify-center overflow-hidden rounded-md border border-border p-0"
+      class="h-40 w-28 items-center justify-center overflow-hidden rounded-2xl border border-md-sys-color-outline-variant p-0"
     >
       <If when={!failed()}>
         <Image
@@ -915,7 +915,7 @@ export function GameFormDialog(props: {
                 accessibilityLabel="封面预览"
                 src={previewSource()!}
                 onError={() => coverPreviewFailed.set(true)}
-                class="h-40 w-28 rounded-md border border-border"
+                class="h-40 w-28 rounded-2xl border border-md-sys-color-outline-variant"
                 style={{ objectFit: "cover" }}
               />
             </View>
@@ -1004,7 +1004,7 @@ export function GameFormDialog(props: {
                     const found = lookup ?? { query: pickerQuery(), matches: pickerMatches() };
                     void showGameGrids(found, matched);
                   }}
-                  class="flex-row items-center rounded-md border border-border px-2 py-2 hover:bg-accent"
+                  class="flex-row items-center rounded-2xl border border-md-sys-color-outline-variant px-3 py-2.5 hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12"
                 >
                   <Text class="text-sm text-foreground">{gameLabel(matched)}</Text>
                 </Button>

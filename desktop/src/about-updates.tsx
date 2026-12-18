@@ -24,7 +24,7 @@ export function AboutUpdatesSection(props: { updates: UpdatesController }) {
       </Checkbox>
       <View
         testID="update-logs"
-        class="flex flex-col gap-2 rounded-md border border-border bg-card p-3"
+        class="flex flex-col gap-2 rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel p-5"
       >
         <Text class="text-xs font-medium text-muted-foreground">日志</Text>
         <Checkbox

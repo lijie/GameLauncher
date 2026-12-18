@@ -1,5 +1,17 @@
-import { computed, effect, Image, resource, signal, untracked, List, Text, View } from "nsh";
-import { Button, Input, MenuItem, Popover } from "nsh/base";
+import {
+  computed,
+  effect,
+  Image,
+  resource,
+  Scroll,
+  signal,
+  untracked,
+  Text,
+  View,
+  type ImageAsset,
+  type ScrollRef,
+} from "nsh";
+import { Button, Input, MenuItem, Popover, Scrollbar } from "nsh/base";
 import type { DriveSettings, GameOverview, LaunchChoice, ToolRequest } from "desktop-native";
 import {
   formatDateTime,
@@ -18,7 +30,18 @@ import {
   type GameFormTarget,
 } from "./library-form";
 import { HistoryDialog, LaunchDialog, type HistoryState, type LaunchDialogState } from "./library-launch";
-import { dialogClass, menuItemClass, primaryButton, secondaryButton } from "./library-styles";
+import {
+  dialogClass,
+  iconButtonLarge,
+  menuItemClass,
+  menuItemDisabledClass,
+  menuItemHintDisabledClass,
+  menuItemTextClass,
+  popupClass,
+  primaryButton,
+} from "./library-styles";
+import { AppTopBar, type Page } from "./app-top-bar";
+import { Icon, icons } from "./icons";
 import type { GameSummary } from "./library-types";
 import { defaultVersion, kinds, libraryView, release, type Catalog } from "./cheat-library";
 import { nativeCheatsApi, type CheatPlan, type CheatsApi } from "./cheats-api";
@@ -40,8 +63,8 @@ function filterEntries(entries: readonly GameOverview[], text: string): GameOver
   return entries.filter((game) => game.title.toLowerCase().includes(query));
 }
 
-// A virtualized List recycles its cells: read the item and selection through accessors so a
-// recycled card shows the game it now holds, not the one it was created for.
+// The carousel renders every card directly; selection is read through accessors so the styles
+// follow the selected game.
 function GameCard(props: {
   game: () => GameOverview;
   selected: () => boolean;
@@ -55,32 +78,42 @@ function GameCard(props: {
       accessibilityLabel={props.game().title}
       selected={props.selected()}
       onPress={props.onSelect}
-      class="mx-1 my-1 flex-col overflow-hidden rounded-lg border bg-card p-0 text-left hover:border-primary"
-      classList={{ "border-primary": props.selected() }}
+      class={
+        "w-44 shrink-0 flex-col overflow-hidden rounded-2xl border p-2 text-left " +
+        (props.selected()
+          ? "border-2 border-md-sys-color-primary bg-md-sys-color-card-selected"
+          : "border-md-sys-color-outline-variant bg-md-sys-color-card hover:border-md-sys-color-primary/60 active:bg-md-sys-color-on-surface/8")
+      }
     >
       <If when={props.cover() !== undefined}>
         <Image
           testID={"card-cover-" + props.game().id}
           accessibilityLabel={props.game().title + " 封面"}
           src={props.cover()!}
-          class="h-32 w-full"
+          class="h-52 w-full rounded-[10px]"
           style={{ objectFit: "cover" }}
         />
       </If>
       <If when={props.cover() === undefined}>
-        <View class="h-32 w-full items-center justify-center bg-muted">
-          <Text class="px-2 text-center text-sm text-muted-foreground" style={{ numberOfLines: 2 }}>
+        <View class="h-52 w-full items-center justify-center rounded-[10px] bg-md-sys-color-surface-container-high p-2">
+          <Text
+            class="text-center text-sm text-md-sys-color-on-surface-variant"
+            style={{ numberOfLines: 3 }}
+          >
             {props.game().title}
           </Text>
         </View>
       </If>
-      <View class="flex flex-row items-center gap-1 px-2 py-2">
-        <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+      <View class="flex flex-row items-center gap-1 px-1.5 pb-1 pt-2.5">
+        <Text
+          class="flex-1 text-sm font-medium text-md-sys-color-on-surface"
+          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+        >
           {props.game().title}
         </Text>
         <If when={!!props.summary()}>
           <View testID={"cheat-badge-" + props.game().id} tooltip={props.summary()}>
-            <Text class="text-xs text-primary">✦</Text>
+            <Text class="text-xs text-md-sys-color-primary">✦</Text>
           </View>
         </If>
       </View>
@@ -92,18 +125,52 @@ function EmptyState(props: { archived: boolean; query: string; onImport: () => v
   const heading = () => libraryEmptyText(props.archived, props.query);
   return (
     <View testID="library-empty" class="flex flex-1 flex-col items-center justify-center gap-3 p-8">
-      <Text class="text-base font-medium text-foreground">{heading()}</Text>
+      <Text class="text-lg font-semibold text-md-sys-color-on-surface">{heading()}</Text>
       <If when={!props.archived && !props.query.trim()}>
-        <Text class="text-sm text-muted-foreground">添加本地游戏程序，启动器会记录游玩历史。</Text>
-        <Button
-          testID="empty-import-game"
-          onPress={props.onImport}
-          class={primaryButton}
-        >
-          导入本地游戏
+        <Text class="text-sm text-md-sys-color-on-surface-variant">
+          添加本地游戏程序，启动器会记录游玩历史。
+        </Text>
+        <Button testID="empty-import-game" onPress={props.onImport} class={primaryButton}>
+          <Icon src={icons.add} class="tint-md-sys-color-on-primary" />
+          <Text class="text-sm font-medium text-md-sys-color-on-primary">导入本地游戏</Text>
         </Button>
       </If>
     </View>
+  );
+}
+
+/** One row of the game's action menu: an enabled row answers the pointer, a disabled one dims and can show why. */
+function MenuAction(props: {
+  testID: string;
+  label: string;
+  disabled?: boolean;
+  reason?: string;
+  onSelect: () => void;
+}) {
+  const disabled = props.disabled === true;
+  const hint = disabled ? (props.reason ?? "") : "";
+  return (
+    <MenuItem
+      testID={props.testID}
+      disabled={disabled}
+      onSelect={props.onSelect}
+      class={
+        disabled
+          ? hint !== ""
+            ? menuItemHintDisabledClass
+            : menuItemDisabledClass
+          : menuItemClass
+      }
+    >
+      <View class="flex flex-col">
+        <Text class={menuItemTextClass(disabled)}>{props.label}</Text>
+        <If when={hint !== ""}>
+          <Text testID={props.testID + "-reason"} class="text-xs text-md-sys-color-on-surface-variant">
+            {hint}
+          </Text>
+        </If>
+      </View>
+    </MenuItem>
   );
 }
 
@@ -131,10 +198,14 @@ function DetailPanel(props: {
   onCheatToggleAlways: () => void;
 }) {
   const reason = () => (props.archived ? "游戏已归档" : !props.game.installed ? "未配置本机安装" : "");
+  const notice = () => reason() || props.cheatNotice;
   const tool = () => props.plan?.tool ?? null;
   // A plan that has not loaded yet cannot say what would open.
   const toolReason = () =>
     reason() || (!props.plan ? "正在读取默认金手指" : props.plan.reason ?? "");
+  // With the preference on, the row launches normally, so only the install decides it.
+  const cheatLaunchReason = () =>
+    props.plan?.always && tool() ? reason() : toolReason();
   const lastPlayed = () =>
     props.stats.state === "loading"
       ? "读取中…"
@@ -151,11 +222,14 @@ function DetailPanel(props: {
     const at = props.game.added_unix_ms;
     return at === null || at === undefined ? "未知" : formatDateTime(at);
   };
-  const stat = (label: string, value: string, testID: string) => (
-    <View class="flex flex-col gap-1">
-      <Text class="text-xs text-muted-foreground">{label}</Text>
-      <View testID={testID}>
-        <Text class="text-sm text-foreground">{value}</Text>
+  const stat = (icon: ImageAsset, label: string, value: string, testID: string) => (
+    <View class="flex flex-1 flex-col gap-1.5">
+      <View class="flex flex-row items-center gap-1.5">
+        <Icon src={icon} class="h-[18px] w-[18px] tint-md-sys-color-on-surface-variant" />
+        <Text class="text-[13px] text-md-sys-color-on-surface-variant">{label}</Text>
+      </View>
+      <View testID={testID} class="pl-6">
+        <Text class="text-[15px] font-medium text-md-sys-color-on-surface">{value}</Text>
       </View>
     </View>
   );
@@ -163,201 +237,192 @@ function DetailPanel(props: {
   return (
     <View
       testID="selected-game"
-      class="flex w-72 shrink-0 flex-col gap-4 rounded-lg border border-border bg-card p-4"
+      class="flex shrink-0 flex-col rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel px-8 py-6"
     >
-      <View testID="selected-title">
-        <Text class="text-lg font-semibold text-foreground" style={{ numberOfLines: 2 }}>
-          {props.game.title}
-        </Text>
+      <View class="flex flex-row items-center justify-between gap-4">
+        <View testID="selected-title" class="flex-1 min-w-0">
+          <Text
+            class="text-[30px] font-bold leading-tight tracking-tight text-md-sys-color-on-surface"
+            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          >
+            {props.game.title}
+          </Text>
+        </View>
+        <View class="flex flex-row shrink-0 items-center gap-3">
+          <Button
+            testID="play-game"
+            accessibilityLabel={
+              (props.plan?.always && tool() ? "使用金手指启动 " : "正常启动 ") + props.game.title
+            }
+            disabled={reason() !== "" || props.busy || props.launching}
+            onPress={props.onPlay}
+            class={primaryButton + " h-11 px-6"}
+          >
+            <Icon src={icons.playArrow} class="h-[20px] w-[20px] tint-md-sys-color-on-primary" />
+            <Text class="text-sm font-semibold text-md-sys-color-on-primary">
+              {props.launching ? "正在启动…" : "启动游戏"}
+            </Text>
+          </Button>
+          <Popover
+            open={props.actionsOpen}
+            onOpenChange={(event) => props.onActionsOpen(event.open)}
+            placement="bottom"
+            align="end"
+            popupClass={popupClass}
+            trigger={
+              <Button
+                testID="game-more"
+                accessibilityLabel="当前游戏的更多操作"
+                disabled={props.busy}
+                class={iconButtonLarge}
+              >
+                <Icon src={icons.moreHoriz} class="tint-md-sys-color-on-secondary-container" />
+              </Button>
+            }
+          >
+            <View class="flex flex-col">
+              <MenuAction
+                testID="action-history"
+                label="游玩记录"
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onHistory();
+                }}
+              />
+              <MenuAction
+                testID="action-manage-cheats"
+                label="管理金手指"
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onManageCheats();
+                }}
+              />
+              <MenuAction
+                testID="action-cheat-launch"
+                label={
+                  props.plan?.always && tool()
+                    ? "本次正常启动"
+                    : "本次使用金手指启动" + (tool() ? " · " + tool()!.name : "")
+                }
+                disabled={cheatLaunchReason() !== ""}
+                reason={cheatLaunchReason()}
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onCheatLaunch();
+                }}
+              />
+              <MenuAction
+                testID="action-cheat-open"
+                label="打开金手指（游戏运行中）"
+                disabled={toolReason() !== ""}
+                reason={toolReason()}
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onCheatOpenRunning();
+                }}
+              />
+              <MenuAction
+                testID="action-cheat-always"
+                label={
+                  props.plan?.always
+                    ? "取消始终使用金手指（本机）"
+                    : "始终使用金手指启动（本机）"
+                }
+                disabled={reason() !== ""}
+                reason={reason()}
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onCheatToggleAlways();
+                }}
+              />
+              <MenuAction
+                testID="action-reference-cheat"
+                label="金手指速查"
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onOpenReference();
+                }}
+              />
+              <MenuAction
+                testID="action-open-screenshots"
+                label="打开截图文件夹"
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onOpenScreenshots();
+                }}
+              />
+              <If when={!props.archived}>
+                <MenuAction
+                  testID="action-edit"
+                  label={props.game.installed ? "编辑" : "配置本机安装"}
+                  onSelect={() => {
+                    props.onActionsOpen(false);
+                    props.onEdit();
+                  }}
+                />
+              </If>
+              <If when={!props.archived && props.game.installed}>
+                <MenuAction
+                  testID="action-saves"
+                  label="存档"
+                  onSelect={() => {
+                    props.onActionsOpen(false);
+                    props.onSaves();
+                  }}
+                />
+              </If>
+              <If when={props.game.installed}>
+                <MenuAction
+                  testID="action-link"
+                  label="关联条目"
+                  onSelect={() => {
+                    props.onActionsOpen(false);
+                    props.onLink();
+                  }}
+                />
+              </If>
+              <MenuAction
+                testID="action-archive"
+                label={props.archived ? "恢复" : "归档"}
+                onSelect={() => {
+                  props.onActionsOpen(false);
+                  props.onArchive();
+                }}
+              />
+            </View>
+          </Popover>
+        </View>
       </View>
 
-      <View class="flex flex-row items-center gap-2">
-        <Button
-          testID="play-game"
-          accessibilityLabel={
-            (props.plan?.always && tool() ? "使用金手指启动 " : "正常启动 ") + props.game.title
-          }
-          disabled={reason() !== "" || props.busy || props.launching}
-          onPress={props.onPlay}
-          class={primaryButton + " flex-1"}
-        >
-          {props.launching ? "正在启动…" : "启动游戏"}
-        </Button>
-        <Popover
-          open={props.actionsOpen}
-          onOpenChange={(event) => props.onActionsOpen(event.open)}
-          placement="bottom"
-          align="end"
-          popupClass="min-w-40 rounded-md border border-border bg-card p-1 shadow-lg"
-          trigger={
-            <Button
-              testID="game-more"
-              accessibilityLabel="当前游戏的更多操作"
-              disabled={props.busy}
-              class={secondaryButton + " w-10 px-0"}
+      {/* One fixed-height line: the panel keeps its height whether the entry has a reason/notice or not. */}
+      <View class="mt-2 h-[18px] shrink-0">
+        <If when={notice() !== ""}>
+          <View testID={reason() !== "" ? "play-reason" : "cheat-notice"}>
+            <Text
+              class="text-[13px] text-md-sys-color-on-surface-variant"
+              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
             >
-              <Text>…</Text>
-            </Button>
-          }
-        >
-          <View class="flex flex-col">
-            <MenuItem
-              testID="action-history"
-              onSelect={() => {
-                props.onActionsOpen(false);
-                props.onHistory();
-              }}
-              class={menuItemClass}
-            >
-              <Text class="text-sm text-foreground">游玩记录</Text>
-            </MenuItem>
-            <MenuItem
-              testID="action-manage-cheats"
-              onSelect={() => {
-                props.onActionsOpen(false);
-                props.onManageCheats();
-              }}
-              class={menuItemClass}
-            >
-              <Text class="text-sm text-foreground">管理金手指</Text>
-            </MenuItem>
-            <MenuItem
-              testID="action-cheat-launch"
-              disabled={
-                props.plan?.always && tool() ? reason() !== "" : toolReason() !== ""
-              }
-              onSelect={() => {
-                props.onActionsOpen(false);
-                props.onCheatLaunch();
-              }}
-              class={menuItemClass}
-            >
-              <Text class="text-sm text-foreground">
-                {props.plan?.always && tool()
-                  ? "本次正常启动"
-                  : "本次使用金手指启动" + (tool() ? " · " + tool()!.name : "")}
-              </Text>
-            </MenuItem>
-            <MenuItem
-              testID="action-cheat-open"
-              disabled={toolReason() !== ""}
-              onSelect={() => {
-                props.onActionsOpen(false);
-                props.onCheatOpenRunning();
-              }}
-              class={menuItemClass}
-            >
-              <Text class="text-sm text-foreground">打开金手指（游戏运行中）</Text>
-            </MenuItem>
-            <MenuItem
-              testID="action-cheat-always"
-              disabled={reason() !== ""}
-              onSelect={() => {
-                props.onActionsOpen(false);
-                props.onCheatToggleAlways();
-              }}
-              class={menuItemClass}
-            >
-              <Text class="text-sm text-foreground">
-                {props.plan?.always
-                  ? "取消始终使用金手指（本机）"
-                  : "始终使用金手指启动（本机）"}
-              </Text>
-            </MenuItem>
-            <MenuItem
-              testID="action-reference-cheat"
-              onSelect={() => {
-                props.onActionsOpen(false);
-                props.onOpenReference();
-              }}
-              class={menuItemClass}
-            >
-              <Text class="text-sm text-foreground">金手指速查</Text>
-            </MenuItem>
-            <MenuItem
-              testID="action-open-screenshots"
-              onSelect={() => {
-                props.onActionsOpen(false);
-                props.onOpenScreenshots();
-              }}
-              class={menuItemClass}
-            >
-              <Text class="text-sm text-foreground">打开截图文件夹</Text>
-            </MenuItem>
-            <If when={!props.archived}>
-              <MenuItem
-                testID="action-edit"
-                onSelect={() => {
-                  props.onActionsOpen(false);
-                  props.onEdit();
-                }}
-                class={menuItemClass}
-              >
-                <Text class="text-sm text-foreground">
-                  {props.game.installed ? "编辑" : "配置本机安装"}
-                </Text>
-              </MenuItem>
-            </If>
-            <If when={!props.archived && props.game.installed}>
-              <MenuItem
-                testID="action-saves"
-                onSelect={() => {
-                  props.onActionsOpen(false);
-                  props.onSaves();
-                }}
-                class={menuItemClass}
-              >
-                <Text class="text-sm text-foreground">存档</Text>
-              </MenuItem>
-            </If>
-            <If when={props.game.installed}>
-              <MenuItem
-                testID="action-link"
-                onSelect={() => {
-                  props.onActionsOpen(false);
-                  props.onLink();
-                }}
-                class={menuItemClass}
-              >
-                <Text class="text-sm text-foreground">关联条目</Text>
-              </MenuItem>
-            </If>
-            <MenuItem
-              testID="action-archive"
-              onSelect={() => {
-                props.onActionsOpen(false);
-                props.onArchive();
-              }}
-              class={menuItemClass}
-            >
-              <Text class="text-sm text-foreground">{props.archived ? "恢复" : "归档"}</Text>
-            </MenuItem>
+              {notice()}
+            </Text>
           </View>
-        </Popover>
+        </If>
       </View>
 
-      <If when={reason() !== ""}>
-        <View testID="play-reason">
-          <Text class="text-sm text-muted-foreground">{reason()}</Text>
-        </View>
-      </If>
-      <If when={props.cheatNotice !== ""}>
-        <View testID="cheat-notice">
-          <Text class="text-xs text-muted-foreground">{props.cheatNotice}</Text>
-        </View>
-      </If>
-
-      <View class="flex flex-col gap-3">
-        {stat("添加时间", added(), "game-added")}
-        {stat("最近游玩", lastPlayed(), "game-last-played")}
-        {stat("累计游玩时长", totalPlayed(), "game-total-played")}
+      <View class="my-5 h-px bg-md-sys-color-outline-variant" />
+      <View class="flex flex-row gap-6">
+        {stat(icons.calendarMonth, "添加时间", added(), "game-added")}
+        {stat(icons.history, "最近游玩", lastPlayed(), "game-last-played")}
+        {stat(icons.timer, "累计游玩时长", totalPlayed(), "game-total-played")}
       </View>
     </View>
   );
 }
 
-/** The game library page: search, grid of entries, the selected entry's details and the dialogs they open. */
+/** The game library page: search, carousel of entries, the selected entry's detail card and the dialogs they open. */
 export function LibraryPage(props: {
+  /** The page shown, for the top app bar's navigation pills (absent when the page is mounted alone). */
+  page?: Page;
+  onPage?: (page: Page) => void;
   api?: LibraryApi;
   cheatsApi?: CheatsApi;
   savesApi?: SavesApi;
@@ -382,8 +447,8 @@ export function LibraryPage(props: {
   const initialLoading = signal(true);
   const busy = signal(false);
   const loadingSelected = signal(false);
-  const areaWidth = signal(0);
   const actionsOpen = signal(false);
+  const carouselScroll = signal<ScrollRef | null>(null);
   const statsRefresh = signal(0);
   const coverEpoch = signal(0);
   const coverImages = signal<Record<number, string>>({});
@@ -447,7 +512,6 @@ export function LibraryPage(props: {
     }
     return summaries;
   });
-  const columns = computed(() => Math.max(1, Math.min(6, Math.floor(areaWidth() / 160))));
   // The key carries the selected game and a refresh tick: a new tick reloads the stats in place.
   const statsKey = computed(() => {
     const game = selected();
@@ -604,8 +668,11 @@ export function LibraryPage(props: {
     }
   }
 
-  // Cheat summaries for the cards: read on mount (the page remounts when coming back from the cheats tab).
+  // Cheat summaries for the cards: read on mount and whenever the library page shows again
+  // (it stays mounted while the cheats page is open, so changes made there are picked up).
   effect(() => {
+    const current = props.page;
+    if (current !== undefined && current !== "library") return;
     queueMicrotask(() => {
       void untracked(() => {
         void cheats.cheatCatalog().then(
@@ -802,7 +869,7 @@ export function LibraryPage(props: {
   }
 
   return (
-    <View testID="page-library" class="flex flex-1 flex-col min-h-0 overflow-hidden" style={{ position: "relative" }}>
+    <View testID="page-library" class="flex flex-1 flex-col min-h-0 gap-5 px-8 py-6" style={{ position: "relative" }}>
       <If when={selectedCover() !== undefined}>
         <Image
           testID="cover-light"
@@ -814,42 +881,14 @@ export function LibraryPage(props: {
             left: 0,
             width: "100%",
             height: "100%",
-            opacity: 0.22,
+            opacity: 0.12,
             pointerEvents: "none",
             zIndex: 0,
           }}
         />
       </If>
-      <View class="flex flex-row items-center gap-2 border-b border-border px-4 py-3" style={{ zIndex: 1 }}>
-        <Input
-          testID="library-search"
-          accessibilityLabel="搜索游戏"
-          placeholder="搜索游戏"
-          value={search()}
-          onChange={(event) => changeSearch(event.value)}
-          disabled={initialLoading()}
-          class="h-9 flex-1 rounded-md border border-border bg-background px-3 text-sm text-foreground"
-        />
-        <Button
-          testID="show-archive"
-          accessibilityLabel="已归档"
-          selected={showingArchive()}
-          disabled={busy() || initialLoading()}
-          onPress={toggleArchive}
-          class={secondaryButton}
-          classList={{ "bg-accent text-foreground": showingArchive() }}
-        >
-          已归档
-        </Button>
-        <Button
-          testID="refresh-library"
-          accessibilityLabel="刷新"
-          disabled={busy() || initialLoading()}
-          onPress={() => void refreshFromDrive()}
-          class={secondaryButton}
-        >
-          刷新
-        </Button>
+      <View class="flex flex-1 flex-col min-h-0 gap-5" style={{ zIndex: 1 }}>
+      <AppTopBar title="游戏库" page={props.page} onPage={props.onPage}>
         <If when={!showingArchive()}>
           <Button
             testID="add-game"
@@ -857,84 +896,145 @@ export function LibraryPage(props: {
             onPress={openEntryPicker}
             class={primaryButton}
           >
-            添加游戏
+            <Icon src={icons.add} class="tint-md-sys-color-on-primary" />
+            <Text class="text-sm font-semibold text-md-sys-color-on-primary">添加游戏</Text>
           </Button>
         </If>
-      </View>
+      </AppTopBar>
 
-      <View testID="library-status" role="status" class="px-4 pt-2" style={{ zIndex: 1 }}>
-        <Text class="text-sm text-muted-foreground">{status()}</Text>
-      </View>
-
-      <View class="flex flex-1 flex-row min-h-0 gap-4 p-4" style={{ zIndex: 1 }}>
-        <View
-          class="flex flex-1 flex-col min-w-0 min-h-0"
-          onLayout={(event) => {
-            const width = event.bounds.size.width;
-            if (Math.abs(width - areaWidth()) > 1) areaWidth.set(width);
-          }}
+      <View class="flex flex-row shrink-0 items-center gap-3">
+        <Input
+          testID="library-search"
+          accessibilityLabel="搜索游戏"
+          placeholder="搜索游戏"
+          value={search()}
+          onChange={(event) => changeSearch(event.value)}
+          disabled={initialLoading()}
+          class="h-11 flex-1 max-w-96 rounded-full border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low px-5 text-sm text-md-sys-color-on-surface focus:border-md-sys-color-primary"
+        />
+        <Button
+          testID="show-archive"
+          accessibilityLabel="已归档"
+          selected={showingArchive()}
+          disabled={busy() || initialLoading()}
+          onPress={toggleArchive}
+          class={
+            "h-10 flex-row items-center gap-1.5 rounded-full border px-4 text-sm font-medium " +
+            (showingArchive()
+              ? "border-transparent bg-md-sys-color-secondary-container text-md-sys-color-on-secondary-container"
+              : "border-md-sys-color-outline-variant text-md-sys-color-on-surface-variant hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12")
+          }
         >
-          <If when={initialLoading()}>
-            <View testID="library-loading" class="flex flex-1 items-center justify-center">
-              <Text class="text-sm text-muted-foreground">正在读取游戏库…</Text>
+          <Icon
+            src={icons.archive}
+            class={
+              "h-[18px] w-[18px] " +
+              (showingArchive()
+                ? "tint-md-sys-color-on-secondary-container"
+                : "tint-md-sys-color-on-surface-variant")
+            }
+          />
+          <Text
+            class={
+              "text-sm font-medium " +
+              (showingArchive()
+                ? "text-md-sys-color-on-secondary-container"
+                : "text-md-sys-color-on-surface-variant")
+            }
+          >
+            已归档
+          </Text>
+        </Button>
+        <Button
+          testID="refresh-library"
+          accessibilityLabel="刷新"
+          disabled={busy() || initialLoading()}
+          onPress={() => void refreshFromDrive()}
+          class="h-10 flex-row items-center gap-1.5 rounded-full px-4 text-md-sys-color-on-surface-variant hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12"
+        >
+          <Icon src={icons.refresh} class="h-[18px] w-[18px] tint-md-sys-color-on-surface-variant" />
+          <Text class="text-sm font-medium text-md-sys-color-on-surface-variant">刷新</Text>
+        </Button>
+      </View>
+
+      <View testID="library-status" role="status" class="shrink-0">
+        <Text class="text-[13px] text-md-sys-color-on-surface-variant">{status()}</Text>
+      </View>
+
+      <View class="flex flex-1 flex-col min-h-0">
+        <If when={initialLoading()}>
+          <View testID="library-loading" class="flex flex-1 items-center justify-center">
+            <Text class="text-sm text-md-sys-color-on-surface-variant">正在读取游戏库…</Text>
+          </View>
+        </If>
+        <If when={!initialLoading()}>
+          <If when={filtered().length === 0}>
+            <EmptyState archived={showingArchive()} query={search()} onImport={openEntryPicker} />
+          </If>
+          <If when={filtered().length > 0}>
+            <Scroll
+              horizontal
+              testID="library-list"
+              class="flex-1 min-h-0"
+              scrollbar={false}
+              ref={(node) => carouselScroll.set(node)}
+              contentClass="flex flex-row items-start gap-4 px-1 pb-2 pt-1"
+            >
+              {filtered().map((game) => (
+                <GameCard
+                  game={() => game}
+                  selected={() => selected()?.id === game.id}
+                  summary={() => cheatSummaries().get(game.id)}
+                  cover={() => coverImages()[game.id]}
+                  onSelect={() => {
+                    actionsOpen.set(false);
+                    selectedId.set(game.id);
+                  }}
+                />
+              ))}
+            </Scroll>
+            <View class="flex shrink-0 flex-row items-center gap-2 pt-1">
+              <Text class="text-[10px] leading-none text-md-sys-color-on-surface-variant">◀</Text>
+              <Scrollbar
+                scroll={carouselScroll() ?? undefined}
+                axis="horizontal"
+                mode="always"
+                class="h-1.5 flex-1 rounded-full bg-md-sys-color-outline-variant"
+                thumbClass="rounded-full bg-md-sys-color-on-surface-variant/40"
+              />
+              <Text class="text-[10px] leading-none text-md-sys-color-on-surface-variant">▶</Text>
             </View>
           </If>
-          <If when={!initialLoading()}>
-            <List
-              testID="library-list"
-              class="flex-1"
-              each={filtered()}
-              keyExtractor={(game) => String(game.id)}
-              numColumns={columns()}
-              estimatedItemSize={170}
-              empty={<EmptyState archived={showingArchive()} query={search()} onImport={openEntryPicker} />}
-              children={(item) => {
-                const game = item;
-                return (
-                  <GameCard
-                    game={game}
-                    selected={() => selected()?.id === game().id}
-                    summary={() => cheatSummaries().get(game().id)}
-                    cover={() => coverImages()[game().id]}
-                    onSelect={() => {
-                      actionsOpen.set(false);
-                      selectedId.set(game().id);
-                    }}
-                  />
-                );
-              }}
-            />
-          </If>
-        </View>
-
-        <If when={selected()}>
-          {(game) => (
-            <DetailPanel
-              game={game()}
-              archived={showingArchive()}
-              stats={stats()}
-              busy={busy() || loadingSelected()}
-              launching={launching()}
-              actionsOpen={actionsOpen()}
-              plan={cheatPlan()}
-              cheatNotice={cheatNotice()}
-              onActionsOpen={actionsOpen.set}
-              onPlay={launchSelected}
-              onHistory={() => void openHistory(game())}
-              onEdit={() => form.set({ game: game(), reuse: false, archived: false })}
-              onArchive={() => void changeArchiveStatus(game(), !showingArchive())}
-              onManageCheats={() => props.onOpenCheats?.(game().id)}
-              onOpenReference={() => openReference(game())}
-              onOpenScreenshots={() => void openScreenshots(game())}
-              onSaves={() => saveDialog.set({ id: game().id, title: game().title })}
-              onLink={() => openLinkPicker(game())}
-              onCheatLaunch={() => launchCheat(game())}
-              onCheatOpenRunning={() => void openCheatRunning(game())}
-              onCheatToggleAlways={() => void toggleCheatAlways(game())}
-            />
-          )}
         </If>
       </View>
+
+      <If when={selected()}>
+        {(game) => (
+          <DetailPanel
+            game={game()}
+            archived={showingArchive()}
+            stats={stats()}
+            busy={busy() || loadingSelected()}
+            launching={launching()}
+            actionsOpen={actionsOpen()}
+            plan={cheatPlan()}
+            cheatNotice={cheatNotice()}
+            onActionsOpen={actionsOpen.set}
+            onPlay={launchSelected}
+            onHistory={() => void openHistory(game())}
+            onEdit={() => form.set({ game: game(), reuse: false, archived: false })}
+            onArchive={() => void changeArchiveStatus(game(), !showingArchive())}
+            onManageCheats={() => props.onOpenCheats?.(game().id)}
+            onOpenReference={() => openReference(game())}
+            onOpenScreenshots={() => void openScreenshots(game())}
+            onSaves={() => saveDialog.set({ id: game().id, title: game().title })}
+            onLink={() => openLinkPicker(game())}
+            onCheatLaunch={() => launchCheat(game())}
+            onCheatOpenRunning={() => void openCheatRunning(game())}
+            onCheatToggleAlways={() => void toggleCheatAlways(game())}
+          />
+        )}
+      </If>
 
       <If when={pickerOpen()}>
         <EntryPickerDialog
@@ -1034,6 +1134,7 @@ export function LibraryPage(props: {
           />
         )}
       </If>
+      </View>
     </View>
   );
 }

@@ -1,15 +1,51 @@
-/** The class strings the library page's controls and dialogs share. */
+/** The class strings the app's dialogs and controls share (Material 3). */
 
+/** A large rounded dialog card: 28px corners, panel surface, 1px outline. */
 export const dialogClass =
-  "w-[560px] max-w-full flex-col gap-4 rounded-lg border border-border bg-card p-5 shadow-xl";
+  "w-[560px] max-w-full flex-col gap-5 rounded-[28px] border border-md-sys-color-outline-variant bg-md-sys-color-panel p-6 shadow-xl";
 
+/** Filled pill button: primary fill, on-primary label, M3 state layers. */
 export const primaryButton =
-  "h-9 items-center justify-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50";
+  "h-10 flex-row items-center justify-center gap-2 rounded-full bg-md-sys-color-primary px-5 text-sm font-medium text-md-sys-color-on-primary hover:bg-md-sys-color-primary/90 active:bg-md-sys-color-primary/80 disabled:opacity-50";
 
+/** Outlined pill button: transparent fill, outline stroke, on-surface label. */
 export const secondaryButton =
-  "h-9 items-center justify-center rounded-md border border-border bg-background px-3 text-sm text-foreground hover:bg-accent disabled:opacity-50";
+  "h-10 flex-row items-center justify-center gap-2 rounded-full border border-md-sys-color-outline px-5 text-sm font-medium text-md-sys-color-on-surface hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12 disabled:opacity-50";
 
+/** A quiet tonal pill (filter chip, secondary action). */
+export const tonalButton =
+  "h-10 flex-row items-center justify-center gap-2 rounded-full bg-md-sys-color-secondary-container px-4 text-sm font-medium text-md-sys-color-on-secondary-container hover:bg-md-sys-color-on-secondary-container/10 active:bg-md-sys-color-on-secondary-container/16 disabled:opacity-50";
+
+/** Circular tonal icon button (40px). */
+export const iconButton =
+  "h-10 w-10 items-center justify-center rounded-full bg-md-sys-color-secondary-container hover:bg-md-sys-color-on-secondary-container/10 active:bg-md-sys-color-on-secondary-container/16 disabled:opacity-50";
+
+/** Circular tonal icon button (44px), for the detail panel. */
+export const iconButtonLarge =
+  "h-11 w-11 items-center justify-center rounded-full bg-md-sys-color-secondary-container hover:bg-md-sys-color-on-secondary-container/10 active:bg-md-sys-color-on-secondary-container/16 disabled:opacity-50";
+
+/** Outlined text field. */
 export const inputClass =
-  "h-9 rounded-md border border-border bg-background px-3 text-sm text-foreground focus:border-primary";
+  "h-10 rounded-2xl border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low px-4 text-sm text-md-sys-color-on-surface focus:border-md-sys-color-primary";
 
-export const menuItemClass = "h-8 flex-row items-center rounded-sm px-2 hover:bg-accent focus:bg-accent";
+/** A popover/menu panel. */
+export const popupClass =
+  "min-w-48 rounded-2xl border border-md-sys-color-outline-variant bg-popover p-1.5 shadow-lg";
+
+/** A row of a popover menu. */
+export const menuItemClass =
+  "h-9 flex-row items-center rounded-full px-3 hover:bg-md-sys-color-on-surface/8 focus:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12";
+
+/** A disabled row: no hover or press layer, so only enabled rows answer the pointer. */
+export const menuItemDisabledClass = "h-9 flex-row items-center rounded-full px-3";
+
+/** A disabled row with a reason line under its label: grows past the 36px row. */
+export const menuItemHintDisabledClass =
+  "min-h-9 flex-row items-center rounded-full px-3 py-1.5";
+
+/** A menu row's label: on-surface when enabled, Material 3's disabled 38% when not. */
+export function menuItemTextClass(disabled: boolean): string {
+  return disabled
+    ? "text-sm text-md-sys-color-on-surface/38"
+    : "text-sm text-md-sys-color-on-surface";
+}

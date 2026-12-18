@@ -93,7 +93,7 @@ export function Prompts(props: {
   const show = (item: PromptItem) => open.set(open() === item.template ? null : item.template);
 
   return (
-    <View testID="prompts-panel" class="flex flex-col gap-3 rounded-lg border border-border bg-card p-3">
+    <View testID="prompts-panel" class="flex flex-col gap-3 rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel p-5">
       <View class={rowClass}>
         <View testID="prompts-heading">
           <Text class="text-sm font-medium text-foreground">
@@ -161,7 +161,7 @@ export function Prompts(props: {
         </View>
       </If>
       {items().map((item) => (
-        <View testID={"prompt-item-" + item.template} class="flex flex-col gap-2 rounded-md border border-border bg-background p-2">
+        <View testID={"prompt-item-" + item.template} class="flex flex-col gap-2 rounded-2xl border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low p-3">
           <View class={rowClass}>
             <Text class="text-sm font-medium text-foreground">{item.title}</Text>
             <Text class="text-xs text-muted-foreground">{item.file + " · " + statusLabels[item.status]}</Text>

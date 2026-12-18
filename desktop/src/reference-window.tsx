@@ -26,7 +26,7 @@ const sourceStates: Partial<Record<SheetResource["source_status"], string>> = {
 };
 
 const headerButton =
-  "h-7 shrink-0 items-center justify-center rounded-md border border-border bg-background px-2 text-xs text-foreground hover:bg-accent disabled:opacity-50";
+  "h-8 shrink-0 flex-row items-center justify-center gap-1 rounded-full border border-md-sys-color-outline-variant px-3 text-xs font-medium text-md-sys-color-on-surface hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12 disabled:opacity-50";
 
 function resourceMeta(item: SheetResource): string {
   const version = item.version;
@@ -47,7 +47,7 @@ function Entry(props: {
 }) {
   const title = () => props.entry.name || "未命名";
   return (
-    <View testID={props.testID} class="flex flex-col gap-1 rounded-md border border-border p-2">
+    <View testID={props.testID} class="flex flex-col gap-1 rounded-2xl border border-md-sys-color-outline-variant p-2.5">
       <View class="flex flex-row flex-wrap items-center gap-1">
         <Text class="text-xs font-semibold text-foreground">{title()}</Text>
         <If when={props.entry.category !== ""}>
@@ -103,7 +103,7 @@ function Resource(props: { item: SheetResource; shortcut: Shortcut | null; notif
             </If>
             <If when={shown().features.length > 0}>
               <View class="flex flex-col">
-                <View class="flex flex-row items-start gap-1 border-b border-border py-1">
+                <View class="flex flex-row items-start gap-1 border-b border-md-sys-color-outline-variant py-1">
                   <Text class="flex-1 text-xs font-semibold text-muted-foreground">功能</Text>
                   <Text class="w-24 text-xs font-semibold text-muted-foreground">快捷键</Text>
                   <Text class="flex-1 text-xs font-semibold text-muted-foreground">备注与出处</Text>
@@ -111,7 +111,7 @@ function Resource(props: { item: SheetResource; shortcut: Shortcut | null; notif
                 {shown().features.map((feature, index) => (
                   <View
                     testID={"reference-feature-" + props.item.id + "-" + index}
-                    class="flex flex-row items-start gap-1 border-b border-border py-1"
+                    class="flex flex-row items-start gap-1 border-b border-md-sys-color-outline-variant py-1"
                   >
                     <View class="flex-1">
                       <Text class="text-xs text-foreground">{feature.zh || feature.original}</Text>
@@ -130,7 +130,7 @@ function Resource(props: { item: SheetResource; shortcut: Shortcut | null; notif
                           }
                           class={
                             "self-start rounded border px-1 " +
-                            (clashing().has(feature) ? "border-destructive" : "border-border")
+                            (clashing().has(feature) ? "border-destructive" : "border-md-sys-color-outline-variant")
                           }
                         >
                           <Text
@@ -215,7 +215,7 @@ function Settings(props: {
     <View
       testID="reference-settings-panel"
       accessibilityLabel="速查窗口设置"
-      class="flex flex-col gap-2 border-t border-border px-3 py-2"
+      class="flex flex-col gap-2 border-t border-md-sys-color-outline-variant px-3 py-2"
     >
       <View class="flex flex-row items-center gap-2">
         <Text class="text-xs text-foreground">透明度</Text>
@@ -226,7 +226,7 @@ function Settings(props: {
             class="h-6 w-40"
             trackClass="h-1.5 justify-center rounded-full bg-muted"
             indicatorClass="rounded-full bg-primary"
-            thumbClass="h-4 w-4 rounded-full border border-border bg-background"
+            thumbClass="h-4 w-4 rounded-full border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low"
             min={30}
             max={100}
             value={Math.round(opacity() * 100)}
@@ -390,20 +390,20 @@ export function ReferenceWindow(props: { controller: ReferenceController }) {
     <View
       testID="reference-window"
       style={{ opacity: preview() ?? controller.layout().opacity }}
-      class="flex flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card text-foreground"
+      class="flex flex-1 flex-col overflow-hidden rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel text-foreground"
     >
       <View
         testID="reference-header"
         desktop={{ windowDrag: true }}
-        class="flex flex-row items-center gap-1.5 border-b border-border px-3 py-1.5"
+        class="flex flex-row items-center gap-1.5 border-b border-md-sys-color-outline-variant px-3 py-1.5"
       >
         <Text class="shrink-0 px-1 text-sm font-semibold text-foreground">速查</Text>
         <Select
           accessibilityLabel="切换游戏"
           items={gameItems()}
           value={gameValue()}
-          popupClass="rounded-md border border-border bg-card p-1 shadow-lg"
-          itemClass="h-8 min-w-40 flex-row items-center rounded-sm px-2 text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent"
+          popupClass="rounded-2xl border border-md-sys-color-outline-variant bg-popover p-1.5 shadow-lg"
+          itemClass="h-9 min-w-44 flex-row items-center rounded-full px-3 text-sm text-md-sys-color-on-surface hover:bg-md-sys-color-on-surface/8 focus:bg-md-sys-color-on-surface/8 selected:bg-md-sys-color-secondary-container"
           onChange={(event) => {
             const value = event.value ?? "";
             pick(value === "" ? null : Number(value));
@@ -525,7 +525,7 @@ export function ReferenceWindow(props: { controller: ReferenceController }) {
           }}
         />
       </If>
-      <View testID="reference-footer" class="border-t border-border px-3 py-1">
+      <View testID="reference-footer" class="border-t border-md-sys-color-outline-variant px-3 py-1">
         <Text class="text-xs text-muted-foreground">
           {"普通置顶窗口，不注入游戏。切换键 " + shortcutLabel(controller.layout().shortcut)}
         </Text>

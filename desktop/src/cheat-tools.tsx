@@ -82,7 +82,7 @@ export function CeSettings(props: { api: CheatsApi }) {
         testID="ce-toggle"
         selected={open()}
         onPress={() => toggleSection("ce-settings")}
-        class="h-8 flex-row items-center justify-between rounded-md px-1 hover:bg-accent"
+        class="h-10 flex-row items-center justify-between rounded-full px-3 hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12"
       >
         <Text class="text-sm font-medium text-foreground">{summary()}</Text>
         <Text class="text-xs text-muted-foreground">{open() ? "收起" : "展开"}</Text>
@@ -261,7 +261,7 @@ export function ToolPanel(props: {
         testID="tool-panel-toggle"
         selected={open()}
         onPress={() => toggleSection(openKey())}
-        class="h-8 flex-row items-center justify-between rounded-md border border-border bg-background px-2 hover:bg-accent"
+        class="h-10 flex-row items-center justify-between rounded-full border border-md-sys-color-outline-variant px-4 hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12"
       >
         <Text class="text-sm text-foreground">本机信任与运行设置</Text>
         <Text class="text-xs text-muted-foreground">{open() ? "收起" : "展开"}</Text>

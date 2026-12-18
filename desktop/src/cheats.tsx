@@ -43,7 +43,9 @@ import {
   StatusLine,
 } from "./cheat-ui";
 import { errorText } from "./launch";
-import { inputClass } from "./library-styles";
+import { inputClass, secondaryButton } from "./library-styles";
+import { AppTopBar, type Page } from "./app-top-bar";
+import { Icon, icons } from "./icons";
 
 type Save = (change: Change) => Promise<boolean>;
 /** Writes a migration export of `scope` to a folder the player picks. */
@@ -990,6 +992,8 @@ function Resource(props: {
 
 /** The cheats page: catalog, import/export, prompts, tools and trust, authors and trash. */
 export function CheatsPage(props: {
+  page?: Page;
+  onPage?: (page: Page) => void;
   api?: CheatsApi;
   initialGame?: number | null;
   /** Opens the reference window for a game; rejects with a message for the page's error line. */
@@ -1174,18 +1178,13 @@ export function CheatsPage(props: {
     " 份未关联";
 
   return (
-    <View testID="page-cheats" class="flex flex-1 flex-col min-h-0">
-      <View class="flex flex-row items-center gap-2 border-b border-border px-4 py-3">
+    <View testID="page-cheats" class="flex flex-1 flex-col min-h-0 gap-5 px-8 py-6">
+      <AppTopBar title="金手指" page={props.page} onPage={props.onPage}>
         <If when={game()}>
-          <Button testID="cheats-all-games" onPress={() => select(null)} class={smallButton}>
+          <Button testID="cheats-all-games" onPress={() => select(null)} class={secondaryButton}>
             全部游戏
           </Button>
         </If>
-        <View testID="cheats-heading">
-          <Text class="text-base font-medium text-foreground">
-            {game() ? label(game()!) + " · 金手指" : "金手指"}
-          </Text>
-        </View>
         <If when={!catalog() && error() !== ""}>
           <Button
             testID="retry-catalog"
@@ -1193,13 +1192,29 @@ export function CheatsPage(props: {
               loading.set(true);
               void refresh();
             }}
-            class={smallButton}
+            class={secondaryButton}
           >
             重试
           </Button>
         </If>
+      </AppTopBar>
+      <View testID="cheats-heading" class="shrink-0 flex flex-row items-center gap-3">
+        <If when={game() && props.onPage}>
+          <Button
+            testID="cheats-back"
+            accessibilityLabel="返回游戏库"
+            onPress={() => props.onPage?.("library")}
+            class={secondaryButton}
+          >
+            <Icon src={icons.arrowBack} class="h-[18px] w-[18px] tint-md-sys-color-on-surface" />
+            <Text class="text-sm font-medium text-md-sys-color-on-surface">返回游戏库</Text>
+          </Button>
+        </If>
+        <Text class="text-2xl font-semibold tracking-tight text-md-sys-color-on-surface">
+          {game() ? label(game()!) + " · 金手指" : "金手指"}
+        </Text>
       </View>
-      <Scroll testID="cheats-scroll" class="flex-1 min-h-0" contentClass="flex flex-col gap-3 p-4">
+      <Scroll testID="cheats-scroll" class="flex-1 min-h-0" contentClass="flex flex-col gap-4">
         <If when={!catalog() && loading()}>
           <View testID="cheats-loading" role="status">
             <Text class="text-sm text-muted-foreground">正在读取金手指…</Text>
@@ -1418,7 +1433,7 @@ export function CheatsPage(props: {
           </View>
         ))}
       </Scroll>
-      <View class="flex flex-row flex-wrap items-center gap-2 border-t border-border px-4 py-2">
+      <View class="flex shrink-0 flex-row flex-wrap items-center gap-2">
         <If when={!game()}>
           <Button
             testID="refresh-cheats"
@@ -1472,7 +1487,7 @@ export function CheatsPage(props: {
           </Button>
         </If>
       </View>
-      <View class="px-4 pb-2">
+      <View class="shrink-0">
         <Text class="text-xs text-muted-foreground">
           在版本历史中设为默认后，可从游戏详情的「...」中的「金手指」菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。收藏作者只影响排序与提示词，不授信。删除的资源先进入回收站，到期或确认后才永久删除。导出会生成 README、可读清单与原件，可在其他电脑离线「导入迁移包」，不含本机信任。
         </Text>

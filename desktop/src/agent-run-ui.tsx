@@ -451,7 +451,7 @@ export function RunPanel(props: {
               <If when={current().command !== ""}>
                 <View class={columnClass}>
                   <Text class="text-sm font-medium text-foreground">将执行的命令</Text>
-                  <View testID="run-command" class="rounded-md border border-border bg-background px-3 py-2">
+                  <View testID="run-command" class="rounded-2xl border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low px-4 py-3">
                     <Text class="text-xs text-foreground">{current().command}</Text>
                   </View>
                   <If when={current().viaStdin}>
@@ -484,7 +484,7 @@ export function RunPanel(props: {
               <If when={current().logTail.length > 0 || current().phase === "running"}>
                 <View testID="run-log" class={columnClass}>
                   <Text class="text-sm font-medium text-foreground">{logTitle()}</Text>
-                  <View class="rounded-md border border-border bg-background px-3 py-2">
+                  <View class="rounded-2xl border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low px-4 py-3">
                     <View testID="run-log-tail">
                       <Text class="text-xs text-foreground">{logTail()}</Text>
                     </View>

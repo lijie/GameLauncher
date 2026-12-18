@@ -50,6 +50,60 @@ test("the library lists entries, selects the first and shows its details and sta
   expect(app.shows("id:game-total-played >> text:0 秒")).toBe(true);
 });
 
+test("selecting a game without a local installation keeps the page layout in place", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha", installed: true, added_unix_ms: 1_700_000_000_000 },
+      { id: 2, title: "Beta", installed: false, added_unix_ms: null },
+    ],
+  });
+  await app.waitFor("id:game-card-1");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Alpha"));
+  const installedPanel = app.layout("id:selected-game");
+  const installedList = app.layout("id:library-list");
+  expect(installedPanel).not.toBeNull();
+  expect(installedList).not.toBeNull();
+
+  await app.press("id:game-card-2");
+  await app.waitUntil(() => app.shows("id:play-reason >> text:未配置本机安装"));
+  expect(app.layout("id:selected-game")).toMatchObject({
+    y: installedPanel!.y,
+    height: installedPanel!.height,
+  });
+  expect(app.layout("id:library-list")).toMatchObject({ height: installedList!.height });
+});
+
+test("selecting a game with an always-cheat notice keeps the page layout in place", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha", installed: true },
+      { id: 2, title: "Beta", installed: true },
+    ],
+    cheatPlans: {
+      "1": {
+        always: true,
+        tool: { resource: "r1", version: "v1", name: "默认表", kind: "ct", timing: { mode: "after_game" } },
+        reason: null,
+      },
+    },
+  });
+  await app.waitFor("id:game-card-2");
+  await app.press("id:game-card-2");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Beta"));
+  const plainPanel = app.layout("id:selected-game");
+  const plainList = app.layout("id:library-list");
+  expect(plainPanel).not.toBeNull();
+  expect(plainList).not.toBeNull();
+
+  await app.press("id:game-card-1");
+  await app.waitFor("id:cheat-notice");
+  expect(app.layout("id:selected-game")).toMatchObject({
+    y: plainPanel!.y,
+    height: plainPanel!.height,
+  });
+  expect(app.layout("id:library-list")).toMatchObject({ height: plainList!.height });
+});
+
 test("search filters entries and reports matches and empty states", async () => {
   const app = await openLibrary({
     games: [
@@ -392,6 +446,25 @@ test("a cheat plan offers the default tool, opening it while running, and the al
   await app.waitFor("id:action-manage-cheats");
   await app.press("id:action-manage-cheats");
   await app.waitUntil(() => app.shows("id:opened-cheats >> text:1"));
+});
+
+test("a disabled action row dims its label and says why", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: false }],
+  });
+  await app.waitFor("id:game-card-1");
+  await app.press("id:game-more");
+  await app.waitFor("id:action-history");
+  expect(app.enabled("id:action-history")).toBe(true);
+  expect(app.enabled("id:action-cheat-always")).toBe(false);
+  const enabledLabel = app.spanStyle("id:action-history >> text:游玩记录");
+  const disabledLabel = app.spanStyle(
+    "id:action-cheat-always >> text:始终使用金手指启动（本机）",
+  );
+  expect(disabledLabel.color).not.toBe(enabledLabel.color);
+  expect(app.shows("id:action-cheat-always-reason")).toBe(true);
+  expect(app.shows("id:action-cheat-open-reason")).toBe(true);
+  expect(app.shows("id:action-history-reason")).toBe(false);
 });
 
 test("the play history dialog lists cheat sessions, restore points and exit saves", async () => {

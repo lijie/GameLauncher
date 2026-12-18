@@ -1,6 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button, Toggle, ToggleGroup } from "nsh/base";
 import { AboutUpdatesSection } from "./about-updates";
+import { AppTopBar, type Page } from "./app-top-bar";
 import { CoverSettingsSection } from "./cover-settings";
 import { nativeCoversApi, type CoversApi } from "./covers-api";
 import { DriveSettingsDialog } from "./drive-settings";
@@ -18,25 +19,48 @@ const themes: { choice: ThemeChoice; label: string }[] = [
   { choice: "system", label: "跟随系统" },
 ];
 
+/** A settings section: a large M3 card on the panel surface. */
+function SettingsCard(props: { testID?: string; title: string; children?: import("nsh").JSX.Element }) {
+  return (
+    <View
+      testID={props.testID}
+      class="flex flex-col gap-3 rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel p-6"
+    >
+      <Text class="text-base font-semibold text-md-sys-color-on-surface">{props.title}</Text>
+      {props.children}
+    </View>
+  );
+}
+
 /** The appearance choice: light, dark or the system's. */
 function AppearanceSection() {
   return (
     <View class="flex flex-col gap-2">
-      <Text class="text-sm font-medium text-foreground">外观</Text>
+      <Text class="text-sm text-md-sys-color-on-surface-variant">选择浅色、深色，或跟随系统的外观。</Text>
       <ToggleGroup
         axis="horizontal"
         accessibilityLabel="外观"
-        class="flex flex-row self-start rounded-md border border-border bg-card p-1"
+        class="flex flex-row self-start rounded-full border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low p-1"
       >
         {themes.map(({ choice, label }) => (
           <Toggle
             testID={"theme-" + choice}
             pressed={themeChoice() === choice}
             onChange={() => chooseTheme(choice)}
-            class="rounded-sm px-3 py-1 hover:bg-accent aria-pressed:bg-primary"
+            class={
+              "h-9 flex-row items-center rounded-full px-4 " +
+              (themeChoice() === choice
+                ? "bg-md-sys-color-secondary-container"
+                : "hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12")
+            }
           >
             <Text
-              class={"text-sm " + (themeChoice() === choice ? "text-primary-foreground" : "text-foreground")}
+              class={
+                "text-sm font-medium " +
+                (themeChoice() === choice
+                  ? "text-md-sys-color-on-secondary-container"
+                  : "text-md-sys-color-on-surface-variant")
+              }
             >
               {label}
             </Text>
@@ -95,6 +119,8 @@ function DriveSection(props: { api: SavesApi }) {
 
 /** The settings page: appearance, online covers, screenshots, cloud sync and about/updates. */
 export function SettingsPage(props: {
+  page?: Page;
+  onPage?: (page: Page) => void;
   savesApi?: SavesApi;
   coversApi?: CoversApi;
   updates?: UpdatesController;
@@ -103,25 +129,24 @@ export function SettingsPage(props: {
   const covers = props.coversApi ?? nativeCoversApi();
   const updates = props.updates ?? nativeUpdates();
   return (
-    <View testID="page-settings" class="flex flex-1 flex-col min-h-0">
-      <Scroll class="flex-1" contentClass="flex flex-col gap-6 p-6">
-        <AppearanceSection />
-        <View testID="settings-covers" class="flex flex-col gap-2">
-          <Text class="text-sm font-medium text-foreground">在线封面</Text>
+    <View testID="page-settings" class="flex flex-1 flex-col min-h-0 gap-5 px-8 py-6">
+      <AppTopBar title="设置" page={props.page} onPage={props.onPage} />
+      <Scroll class="flex-1 min-h-0" contentClass="flex flex-col gap-4 pb-2">
+        <SettingsCard title="外观">
+          <AppearanceSection />
+        </SettingsCard>
+        <SettingsCard testID="settings-covers" title="在线封面">
           <CoverSettingsSection api={covers} />
-        </View>
-        <View testID="settings-screenshots" class="flex flex-col gap-2">
-          <Text class="text-sm font-medium text-foreground">截图</Text>
+        </SettingsCard>
+        <SettingsCard testID="settings-screenshots" title="截图">
           <ScreenshotSettingsPanel api={saves} />
-        </View>
-        <View testID="settings-drive" class="flex flex-col gap-2">
-          <Text class="text-sm font-medium text-foreground">云同步</Text>
+        </SettingsCard>
+        <SettingsCard testID="settings-drive" title="云同步">
           <DriveSection api={saves} />
-        </View>
-        <View testID="settings-updates" class="flex flex-col gap-2">
-          <Text class="text-sm font-medium text-foreground">关于与更新</Text>
+        </SettingsCard>
+        <SettingsCard testID="settings-updates" title="关于与更新">
           <AboutUpdatesSection updates={updates} />
-        </View>
+        </SettingsCard>
       </Scroll>
     </View>
   );

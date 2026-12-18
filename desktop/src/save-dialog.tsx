@@ -265,8 +265,8 @@ export function SaveDialog(props: {
                   value={selected() === "" ? null : selected()}
                   placeholder="请选择存档版本"
                   disabled={busy()}
-                  popupClass="rounded-md border border-border bg-card p-1 shadow-lg"
-                  itemClass="h-8 min-w-40 flex-row items-center rounded-sm px-2 text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent"
+                  popupClass="rounded-2xl border border-md-sys-color-outline-variant bg-popover p-1.5 shadow-lg"
+                  itemClass="h-9 min-w-44 flex-row items-center rounded-full px-3 text-sm text-md-sys-color-on-surface hover:bg-md-sys-color-on-surface/8 focus:bg-md-sys-color-on-surface/8 selected:bg-md-sys-color-secondary-container"
                   onChange={(event) => selected.set(event.value ?? "")}
                   trigger={
                     <Button
