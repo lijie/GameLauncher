@@ -7,7 +7,7 @@ cd desktop
 nsh package --target windows
 ```
 
-Link `desktop/.nsh/out/游戏启动器/游戏启动器.exe` in the handoff. The nsh CLI is at `%LOCALAPPDATA%\nsh\bin\nsh.exe`; cargo comes from the repo-local toolchain (`CARGO_HOME=.local/cargo`, `RUSTUP_HOME=.local/rustup`, `PATH` including `.local/cargo/bin`). Run `cargo test --locked --workspace` and `nsh test desktop` for the automated checks.
+Link `desktop/.nsh/out/nsh_game_launcher/nsh_game_launcher.exe` in the handoff. The nsh CLI is at `%LOCALAPPDATA%\nsh\bin\nsh.exe`; cargo comes from the repo-local toolchain (`CARGO_HOME=.local/cargo`, `RUSTUP_HOME=.local/rustup`, `PATH` including `.local/cargo/bin`). Run `cargo test --locked --workspace` and `nsh test desktop` for the automated checks.
 
 ## Agent skills
 

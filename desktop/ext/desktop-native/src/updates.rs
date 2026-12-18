@@ -283,7 +283,7 @@ mod tests {
     use super::*;
 
     fn launcher_exe(root: &Path) -> PathBuf {
-        root.join("游戏启动器.exe")
+        root.join("nsh_game_launcher.exe")
     }
 
     fn args(items: &[&str]) -> Vec<OsString> {
