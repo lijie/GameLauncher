@@ -11,7 +11,7 @@ use windows_sys::Win32::Security::Cryptography::*;
 
 /// The launcher shell in the portable release; the updater restarts it for
 /// the trial and to report a failed install.
-pub const LAUNCHER: &str = "nsh_game_launcher.exe";
+pub const LAUNCHER: &str = "game-launcher-nsh.exe";
 /// The command-line launcher; the desktop shell starts games and sessions with it.
 pub const CLI: &str = "game-launcher.exe";
 /// The updater worker the shell copies into its staging folder.
@@ -155,7 +155,7 @@ mod tests {
         assert_eq!(FILES[0], LAUNCHER);
         assert_eq!(FILES[2], UPDATER);
         let mut expected = vec![
-            "nsh_game_launcher.exe".to_owned(),
+            "game-launcher-nsh.exe".to_owned(),
             "game-launcher.exe".to_owned(),
             "game-launcher-updater.exe".to_owned(),
             "nsh/app.json".to_owned(),

@@ -23,7 +23,7 @@ nsh package --target windows # portable directory and ZIP in .nsh/out
 ```
 
 `nsh package --target windows` writes the runner, the bundle, `dxcompiler.dll` and its licenses to
-`.nsh/out/nsh_game_launcher/`. The portable release ZIP is assembled by `../scripts/build_release.ps1`, which adds the
+`.nsh/out/game-launcher-nsh/`. The portable release ZIP is assembled by `../scripts/build_release.ps1`, which adds the
 CLI, the updater, the release notes and the Agent prompt templates beside those files.
 
 `nsh` describes the crate's exports with a small program of the crate and builds the app's hosts with it linked in.

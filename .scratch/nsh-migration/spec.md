@@ -39,7 +39,7 @@
 
 ```
 desktop-nsh/
-  nsh.json                       name nsh_game_launcher, id com.game-launcher.prototype
+  nsh.json                       name game-launcher-nsh, id com.game-launcher.prototype
   App.tsx                        主窗口入口
   App.test.tsx                   nsh test 用例
   ext/desktop-native/            nshm crate（#[native_module("desktop-native")]）

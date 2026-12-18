@@ -15,7 +15,7 @@ cargo build --locked --release --workspace
 cargo test --locked --workspace
 ```
 
-桌面端在 `desktop/` 中构建和运行：`nsh run desktop` 直接运行，`nsh test desktop` 运行界面测试；打包用 `cd desktop; nsh package --target windows`，产物在 `desktop/.nsh/out/nsh_game_launcher/`。桌面端启动游戏和管理游玩会话时需要与 `nsh_game_launcher.exe` 同目录的 `game-launcher.exe`；完整便携包由 `scripts/build_release.ps1` 组装。
+桌面端在 `desktop/` 中构建和运行：`nsh run desktop` 直接运行，`nsh test desktop` 运行界面测试；打包用 `cd desktop; nsh package --target windows`，产物在 `desktop/.nsh/out/game-launcher-nsh/`。桌面端启动游戏和管理游玩会话时需要与 `game-launcher-nsh.exe` 同目录的 `game-launcher.exe`；完整便携包由 `scripts/build_release.ps1` 组装。
 
 ## 打包换机测试
 
@@ -25,7 +25,7 @@ cargo test --locked --workspace
 .\scripts\build_release.ps1
 ```
 
-ZIP 默认输出到 `target/packages/`。可用 `-OutputDirectory` 指定其他目录。把 ZIP 复制到另一台 Windows 11 x64 电脑，完整解压后双击 `nsh_game_launcher.exe`。包内的 `README.txt` 包含运行时和存档接力的设置步骤。
+ZIP 默认输出到 `target/packages/`。可用 `-OutputDirectory` 指定其他目录。把 ZIP 复制到另一台 Windows 11 x64 电脑，完整解压后双击 `game-launcher-nsh.exe`。包内的 `README.txt` 包含运行时和存档接力的设置步骤。
 
 ZIP 根目录的 `import-local-games.md` 可直接交给 Agent。从 0.4.0 及更早的旧桌面端升级到新壳时，便携包布局已改变，首次升级请先退出启动器和游戏，手动完整解压覆盖安装目录。后续自动更新会一起替换提示词，自定义内容请另存副本。
 
@@ -49,7 +49,7 @@ $cli = '.\target\release\game-launcher.exe'
 & $cli launch 1
 & $cli sessions 1
 & $cli stats 1
-# 桌面端：在 desktop/ 中运行 nsh run，或解压便携包后运行 nsh_game_launcher.exe
+# 桌面端：在 desktop/ 中运行 nsh run，或解压便携包后运行 game-launcher-nsh.exe
 ```
 
 在桌面端点击「添加游戏」，按名称搜索已有条目。选中条目即可配置本机安装。需要新的共享条目时，点「新建游戏条目」，填写名称并选择游戏的 `.exe` 文件。启动参数和工作目录可留空。填写多个参数时，每行输入一个，参数内的空格会保留，空白行表示空参数。CLI 添加的条目会在打开桌面端或点击「刷新」时显示。没有封面的条目显示游戏名称。

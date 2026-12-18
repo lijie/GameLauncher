@@ -1,6 +1,6 @@
 # 发布 Windows 便携更新
 
-从旧版本首次升级需要手动完整解压。把程序放在当前用户可写的目录，nsh_game_launcher.exe、nsh 文件夹、dxcompiler.dll 与另外两个 EXE 保持相对位置，更新时会整组替换。正式发布和 RC 内置同一公钥，只自动安装 GitHub Latest 提供的更高稳定版。普通本地构建和 Debug 不启用更新。可在「设置 → 关于与更新」关闭自动检查、手动检查或打开发布页。
+从旧版本首次升级需要手动完整解压。把程序放在当前用户可写的目录，game-launcher-nsh.exe、nsh 文件夹、dxcompiler.dll 与另外两个 EXE 保持相对位置，更新时会整组替换。正式发布和 RC 内置同一公钥，只自动安装 GitHub Latest 提供的更高稳定版。普通本地构建和 Debug 不启用更新。可在「设置 → 关于与更新」关闭自动检查、手动检查或打开发布页。
 
 从 0.4.0 及更早的 Tauri 桌面端升级到 nsh 新壳需要手动完整解压一次：新壳的便携 ZIP 增加了 nsh 文件夹与 dxcompiler.dll，旧版更新器按内置的固定文件清单校验压缩包，会拒绝新布局（保留原版本）。把新 ZIP 解压到可写目录即可，库数据目录不变（%LOCALAPPDATA%\GameLauncherPrototype，或用 `GAME_LAUNCHER_DATA_DIR` 指定）。新壳沿用同一签名、便携 ZIP 与 trial/commit 回滚协议，升级到新壳之后的版本可自动更新。
 

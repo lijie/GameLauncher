@@ -283,7 +283,7 @@ mod tests {
     use super::*;
 
     fn launcher_exe(root: &Path) -> PathBuf {
-        root.join("nsh_game_launcher.exe")
+        root.join("game-launcher-nsh.exe")
     }
 
     fn args(items: &[&str]) -> Vec<OsString> {
