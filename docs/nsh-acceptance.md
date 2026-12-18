@@ -122,7 +122,7 @@
 - **封面打开官网**：`openCoverKeyPage` 仍用 `ShellExecuteW`；打开 Cheat Engine 官网改用 `rundll32 url.dll,FileProtocolHandler`，无法感知浏览器启动失败（只在 rundll32 无法启动时报错）。`CheatEngine.site` 未暴露给 TSX（旧界面也未使用）。
 - **日志**：nsh 桌面宿主与 headless 测试运行器占用全局 `log` logger，因此 `logs::init` 先尝试 core 的 logger 安装，失败时退回 nshm 自己的文件 logger；host 占用时 core 的 `log::*` 进入宿主 `app.log`，启动、封面、级别切换、UI 记录仍写入 `logs/desktop.log`。`uiLog` 已导出，但新 UI 的错误在界面内显示，尚未全局上报未处理的命令/页面错误。
 - **自动更新的忙碌门控**：以对话框挂载与库加载/启动标记近似旧 `isBusy()`；旧壳安装时 `document.body.inert` 的整页禁用改为禁用安装按钮。`nsh/` 子目录的备份、替换、回滚与清理由更新器支持。
-- **便携包布局**：从旧 11 文件变为 17 文件（`game-launcher-nsh.exe`、`game-launcher.exe`、`game-launcher-updater.exe`、`nsh/app.json`、`nsh/bundle.nshc`、`dxcompiler.dll` 及三份许可、`README.txt`、7 份提示词）。旧 0.4.0 更新器按旧清单校验并拒绝新布局，因此旧壳到新壳需手动完整解压一次，之后恢复自动更新。
+- **便携包布局**：从旧 11 文件变为 17 文件以上（`game-launcher-nsh.exe`、`game-launcher.exe`、`game-launcher-updater.exe`、`dxcompiler.dll` 及三份许可、`README.txt`、7 份提示词），外加 `nsh` 文件夹的全部产物：`nsh/app.json`、`nsh/bundle.nshc` 与运行期图标资源 `nsh/assets/**`。0.5.0/0.5.1 发布包漏掉了 `nsh/assets`，导致图标不显示且按钮文字偏移，后续版本随 ZIP 一并安装恢复。旧 0.4.0 更新器按旧清单校验并拒绝新布局，因此旧壳到新壳需手动完整解压一次，之后恢复自动更新。
 - **旧验证脚本**：`scripts/validate-windows.ps1`、`validate-reference.mjs`、`validate-window-drag.mjs` 依赖旧 Tauri exe / WebView CDP，已随旧壳删除；对应启动指标 `GAME_LAUNCHER_READY_FILE` 仍由 `Desktop.libraryReady` 支持，但新 UI 未调用 `libraryReady`，因此不再自动写启动耗时文件。
 - **测试入口**：旧 `tests/*.mjs`（Node 的纯 TS 测试）改为 `desktop/src/*.test.ts` 由 `nsh test desktop` 运行；旧 `npm ci`/`npm run build` 构建步骤移除，桌面端由 `nsh` 构建与打包。
 - **发布脚本**：`scripts/sync_version.ps1` 同步根 `Cargo.toml`/`Cargo.lock` 与 `desktop/nsh.json`、`desktop/nsh.lock`、`desktop/ext/desktop-native/Cargo.toml`/`Cargo.lock`；`scripts/build_release.ps1` 校验三处版本后调用 `nsh package --target windows`；`scripts/update_nsh.ps1` 用于升级 nsh CLI 与 nshm 依赖。

@@ -105,8 +105,15 @@ try {
     } finally {
         $archive.Dispose()
     }
-    foreach ($required in $launcherName,'game-launcher.exe','game-launcher-updater.exe','nsh/app.json','nsh/bundle.nshc','dxcompiler.dll','README.txt','import-local-games.md') {
+    foreach ($required in $launcherName,'game-launcher.exe','game-launcher-updater.exe','nsh/app.json','nsh/bundle.nshc','nsh/assets/src/icons/add.svg','dxcompiler.dll','README.txt','import-local-games.md') {
         if ($required -notin $files) { throw "Release ZIP is missing $required" }
+    }
+    $assetFiles = @(Get-ChildItem -LiteralPath "$work/old/nsh/assets" -Recurse -File | ForEach-Object {
+        'nsh/' + ([IO.Path]::GetRelativePath("$work/old/nsh", $_.FullName) -replace '\\', '/')
+    })
+    if ($assetFiles.Count -eq 0) { throw 'Release ZIP carries no nsh/assets' }
+    foreach ($asset in $assetFiles) {
+        if ($asset -notin $files) { throw "Release ZIP is missing $asset" }
     }
     Add-Content -LiteralPath "$work/old/import-local-games.md" -Value 'Old prompt fixture'
 
@@ -142,6 +149,8 @@ try {
         "$case verified"
     }
 
+    # 0.5.1 shipped without nsh/assets; the next release's archive must restore the icons.
+    Remove-Item -LiteralPath "$work/old/nsh/assets" -Recurse -Force
     $env:GAME_LAUNCHER_DATA_DIR = "$work/data"
     $stage = New-Item -ItemType Directory "$work/old/.launcher-update-smoke"
     Copy-Item "$work/old/game-launcher-updater.exe" "$stage/worker.exe"
@@ -173,6 +182,7 @@ try {
         if ((Get-FileHash "$work/old/$file").Hash -ne (Get-FileHash "$work/new/$file").Hash) { throw "mismatch $file" }
     }
     if ((Get-Content -Raw "$work/old/extras/added.txt").Trim() -ne 'new file') { throw 'extra release file was not installed' }
+    if (!(Test-Path -LiteralPath "$work/old/nsh/assets/src/icons/add.svg")) { throw 'icon assets were not installed' }
     $entries = @(& "$work/new/game-launcher.exe" list | ConvertFrom-Json)
     if ($entries.Count -ne 1 -or $entries[0].title -ne 'Update fixture') { throw 'fixture lost' }
     "Upgrade verified"

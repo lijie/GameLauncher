@@ -91,13 +91,22 @@ $files = [ordered]@{
     $launcher = Join-Path $package $launcher
     'game-launcher.exe' = Join-Path $binaries 'game-launcher.exe'
     'game-launcher-updater.exe' = Join-Path $binaries 'game-launcher-updater.exe'
-    'nsh/app.json' = Join-Path $package 'nsh/app.json'
-    'nsh/bundle.nshc' = Join-Path $package 'nsh/bundle.nshc'
     'dxcompiler.dll' = Join-Path $package 'dxcompiler.dll'
     'dxcompiler.LICENSE-LLVM.txt' = Join-Path $package 'dxcompiler.LICENSE-LLVM.txt'
     'dxcompiler.LICENSE-MIT.txt' = Join-Path $package 'dxcompiler.LICENSE-MIT.txt'
     'dxcompiler.LICENSE-MS.txt' = Join-Path $package 'dxcompiler.LICENSE-MS.txt'
     'README.txt' = Join-Path $root 'docs/portable-release.txt'
+}
+# Ship the whole nsh folder: the runner reads app.json, bundle.nshc and nsh/assets (bundled icons, images) from disk.
+$nshFolder = Join-Path $package 'nsh'
+foreach ($item in Get-ChildItem -LiteralPath $nshFolder -Recurse -File) {
+    $key = 'nsh/' + ([IO.Path]::GetRelativePath($nshFolder, $item.FullName) -replace '\\', '/')
+    $files[$key] = $item.FullName
+}
+foreach ($required in 'nsh/app.json', 'nsh/bundle.nshc') {
+    if (!$files.Contains($required)) {
+        throw "Missing release file $required"
+    }
 }
 # Every prompt template ships beside the binaries; the updater installs whatever the archive contains and requires only the shell, CLI and updater.
 foreach ($prompt in Get-ChildItem (Join-Path $root 'docs/prompts') -Filter '*.md') {
