@@ -261,7 +261,7 @@ pub fn track(directory: &Path, id: i64, receipt_file: &Path) -> Result<()> {
     let started = read_request(receipt_file)
         .and_then(|request| begin(directory, id, receipt_file, request.as_ref(), &mut owned));
     let Started {
-        library,
+        mut library,
         lock,
         exit,
         elapsed_ms,

@@ -234,7 +234,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 18 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 19 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -319,6 +319,29 @@ impl Library {
             }
             if version < 18 {
                 trash::migrate(&migration)?;
+            }
+            if version < 19 {
+                let has_column = |name: &str| -> Result<bool> {
+                    Ok(migration
+                        .prepare(
+                            "SELECT 1 FROM pragma_table_info('play_sessions') WHERE name = ?1",
+                        )?
+                        .exists([name])?)
+                };
+                if !has_column("session_id")? {
+                    migration.execute("ALTER TABLE play_sessions ADD COLUMN session_id TEXT", [])?;
+                }
+                if !has_column("sort_rank")? {
+                    migration.execute("ALTER TABLE play_sessions ADD COLUMN sort_rank REAL", [])?;
+                }
+                migration.execute_batch(
+                    "UPDATE play_sessions
+                     SET session_id = lower(hex(randomblob(16))) WHERE session_id IS NULL;
+                     UPDATE play_sessions SET sort_rank = CAST(id AS REAL) WHERE sort_rank IS NULL;
+                     CREATE UNIQUE INDEX IF NOT EXISTS one_session_per_id
+                     ON play_sessions(session_id) WHERE session_id IS NOT NULL;
+                     PRAGMA user_version = 19;",
+                )?;
             }
             migration.commit()?;
         }
@@ -473,7 +496,7 @@ impl Library {
              ORDER BY CASE WHEN ?2 THEN (
                  SELECT started_unix_ms FROM play_sessions
                  WHERE game_id = games.id AND ended_unix_ms IS NOT NULL
-                 ORDER BY id DESC LIMIT 1
+                 ORDER BY COALESCE(sort_rank, CAST(id AS REAL)) DESC LIMIT 1
              ) END DESC, title COLLATE NOCASE, games.id",
         )?;
         let rows = query.query_map([archived, recent], Game::from_row)?;
@@ -490,7 +513,7 @@ impl Library {
              ORDER BY MAX(COALESCE(added_unix_ms, -1), COALESCE((
                  SELECT started_unix_ms FROM play_sessions
                  WHERE game_id = games.id AND ended_unix_ms IS NOT NULL
-                 ORDER BY id DESC LIMIT 1
+                 ORDER BY COALESCE(sort_rank, CAST(id AS REAL)) DESC LIMIT 1
              ), -1)) DESC, title COLLATE NOCASE, games.id",
         )?;
         let rows = query.query_map([archived], |row| {
@@ -624,7 +647,7 @@ impl Library {
     }
 
     pub(crate) fn finish_session(
-        &self,
+        &mut self,
         id: i64,
         ended_unix_ms: u64,
         duration_ms: u64,
@@ -648,6 +671,8 @@ impl Library {
                 result?;
             }
         }
+        // A finished session is immutable, so publish it right away when Drive is configured.
+        self.sync_configured_entries().ok();
         Ok(())
     }
 
@@ -736,21 +761,27 @@ impl Library {
 
     pub fn play_stats(&self, id: i64) -> Result<PlayStats> {
         self.recover_interrupted_sessions()?;
-        // Session IDs preserve recording order across wall-clock adjustments.
+        // Recording order ranks local sessions across wall-clock adjustments; sessions
+        // received from other devices are placed by their start time when imported.
         self.0
             .query_row(
-                "WITH recorded AS (
-                     SELECT MIN(id) AS first_id, MAX(id) AS last_id,
-                            COALESCE(SUM(duration_ms), 0) AS total_played_ms
+                "WITH ranked AS (
+                     SELECT started_unix_ms, duration_ms,
+                            COALESCE(sort_rank, CAST(id AS REAL)) AS rank
                      FROM play_sessions
                      WHERE game_id = ?1 AND ended_unix_ms IS NOT NULL
+                 ), recorded AS (
+                     SELECT MIN(rank) AS first_rank, MAX(rank) AS last_rank,
+                            COALESCE(SUM(duration_ms), 0) AS total_played_ms
+                     FROM ranked
                  )
-                 SELECT first_session.started_unix_ms, last_session.started_unix_ms,
+                 SELECT (SELECT started_unix_ms FROM ranked
+                         WHERE rank = recorded.first_rank LIMIT 1),
+                        (SELECT started_unix_ms FROM ranked
+                         WHERE rank = recorded.last_rank LIMIT 1),
                         recorded.total_played_ms
                  FROM games
                  CROSS JOIN recorded
-                 LEFT JOIN play_sessions AS first_session ON first_session.id = recorded.first_id
-                 LEFT JOIN play_sessions AS last_session ON last_session.id = recorded.last_id
                  WHERE games.id = ?1",
                 [id],
                 |row| {
@@ -770,7 +801,8 @@ impl Library {
         let mut query = self.0.prepare(
             "SELECT id, game_pid, worker_pid, started_unix_ms, ended_unix_ms, duration_ms, exit_code,
                     interrupted
-             FROM play_sessions WHERE game_id = ?1 ORDER BY id DESC",
+             FROM play_sessions WHERE game_id = ?1
+             ORDER BY COALESCE(sort_rank, CAST(id AS REAL)) DESC, id DESC",
         )?;
         let rows = query.query_map([id], |row| {
             let ended_unix_ms: Option<u64> = row.get(4)?;
@@ -921,8 +953,11 @@ impl PendingSession<'_> {
     ) -> Result<(i64, GameDetails)> {
         self.transaction.execute(
             "INSERT INTO play_sessions
-                 (game_id, started_unix_ms, game_pid, worker_pid, worker_token, game_created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (game_id, started_unix_ms, game_pid, worker_pid, worker_token, game_created_at,
+                  session_id, sort_rank)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, lower(hex(randomblob(16))),
+                     (SELECT COALESCE(MAX(COALESCE(sort_rank, CAST(id AS REAL))), 0) + 1
+                      FROM play_sessions))",
             params![
                 self.game_id,
                 started_unix_ms,

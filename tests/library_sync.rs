@@ -619,3 +619,139 @@ fn the_synced_entry_launches_with_each_devices_installation_and_saves() {
         );
     }
 }
+
+fn wait_for_completed_session(data: &TempDir, id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let sessions = cli(data, &["sessions", id]);
+        if let Some(session) = sessions.as_array().and_then(|sessions| sessions.first())
+            && session["ended_unix_ms"].is_u64()
+        {
+            return session.clone();
+        }
+        assert!(Instant::now() < deadline, "Play session did not finish");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn play_sessions_merge_across_devices_once() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let shared = TempDir::new().unwrap();
+    let folder = shared.path().to_str().unwrap();
+    let id_a = new_installation(&a, "Merged plays", "--arg=exit 0");
+    cli(&a, &["sync-library", folder]);
+    cli(&b, &["sync-library", folder]);
+    let id_b = game_id(&cli(&b, &["list"])[0]);
+    setup_installation(&b, &id_b, "--arg=exit 0");
+
+    cli(&a, &["launch", &id_a]);
+    let session_a = wait_for_completed_session(&a, &id_a);
+    cli(&a, &["sync-library", folder]);
+    cli(&b, &["sync-library", folder]);
+    // The entry arrived on B first; a later play on A still reaches B.
+    let imported = cli(&b, &["sessions", &id_b]);
+    assert_eq!(imported.as_array().unwrap().len(), 1);
+    assert_eq!(imported[0]["status"], "completed");
+    assert_eq!(imported[0]["started_unix_ms"], session_a["started_unix_ms"]);
+    assert_eq!(imported[0]["duration_ms"], session_a["duration_ms"]);
+
+    std::thread::sleep(Duration::from_millis(20));
+    cli(&b, &["launch", &id_b]);
+    let session_b = wait_for_completed_session(&b, &id_b);
+    cli(&b, &["sync-library", folder]);
+    cli(&a, &["sync-library", folder]);
+
+    let expected_total = session_a["duration_ms"].as_u64().unwrap()
+        + session_b["duration_ms"].as_u64().unwrap();
+    for (data, id) in [(&a, &id_a), (&b, &id_b)] {
+        let sessions = cli(data, &["sessions", id]);
+        assert_eq!(sessions.as_array().unwrap().len(), 2);
+        let stats = cli(data, &["stats", id]);
+        assert_eq!(stats["first_played_unix_ms"], session_a["started_unix_ms"]);
+        assert_eq!(stats["last_played_unix_ms"], session_b["started_unix_ms"]);
+        assert_eq!(stats["total_played_ms"], expected_total);
+
+        // Exchanging the same files again keeps every session counted once.
+        cli(data, &["sync-library", folder]);
+        cli(data, &["sync-library", folder]);
+        assert_eq!(cli(data, &["sessions", id]).as_array().unwrap().len(), 2);
+        assert_eq!(
+            cli(data, &["stats", id])["total_played_ms"],
+            expected_total
+        );
+    }
+}
+
+#[test]
+fn interrupted_sessions_sync_with_their_status_and_duration() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let shared = TempDir::new().unwrap();
+    let folder = shared.path().to_str().unwrap();
+    let id_a = new_installation(&a, "Interrupted sync", "--arg=exit 0");
+    cli(&a, &["sync-library", folder]);
+    cli(&b, &["sync-library", folder]);
+    let id_b = game_id(&cli(&b, &["list"])[0]);
+    setup_installation(&b, &id_b, "--arg=exit 0");
+
+    cli(&a, &["launch", &id_a]);
+    let session = wait_for_completed_session(&a, &id_a);
+    // Record the session as recovered at its last checkpoint before it is published.
+    let database = rusqlite::Connection::open(a.path().join("library.sqlite3")).unwrap();
+    let started = session["started_unix_ms"].as_u64().unwrap();
+    database
+        .execute(
+            "UPDATE play_sessions
+             SET ended_unix_ms = ?1, duration_ms = 4200, exit_code = NULL, interrupted = 1
+             WHERE id = ?2",
+            rusqlite::params![started + 4200, session["id"].as_i64().unwrap()],
+        )
+        .unwrap();
+    drop(database);
+    cli(&a, &["sync-library", folder]);
+    cli(&b, &["sync-library", folder]);
+
+    let imported = cli(&b, &["sessions", &id_b]);
+    assert_eq!(imported.as_array().unwrap().len(), 1);
+    assert_eq!(imported[0]["status"], "interrupted");
+    assert_eq!(imported[0]["duration_ms"], 4200);
+    assert!(imported[0]["exit_code"].is_null());
+    let stats = cli(&b, &["stats", &id_b]);
+    assert_eq!(stats["first_played_unix_ms"], started);
+    assert_eq!(stats["last_played_unix_ms"], started);
+    assert_eq!(stats["total_played_ms"], 4200);
+}
+
+#[test]
+fn a_finished_session_publishes_when_drive_is_configured() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let shared = TempDir::new().unwrap();
+    let root = shared.path();
+    drive(&a, root);
+    let id_a = new_installation(&a, "Auto publish", "--arg=exit 0");
+    cli(&a, &["drive", "sync"]);
+    drive(&b, root);
+    cli(&b, &["drive", "sync"]);
+    let id_b = game_id(&cli(&b, &["list"])[0]);
+    setup_installation(&b, &id_b, "--arg=exit 0");
+
+    cli(&a, &["launch", &id_a]);
+    let session = wait_for_completed_session(&a, &id_a);
+    // The game exited without another sync command on A.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cli(&b, &["drive", "sync"]);
+        let imported = cli(&b, &["sessions", &id_b]);
+        if let Some(received) = imported.as_array().and_then(|sessions| sessions.first()) {
+            assert_eq!(received["status"], "completed");
+            assert_eq!(received["started_unix_ms"], session["started_unix_ms"]);
+            assert_eq!(received["duration_ms"], session["duration_ms"]);
+            break;
+        }
+        assert!(Instant::now() < deadline, "Session was not published on exit");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

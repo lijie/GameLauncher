@@ -8,12 +8,15 @@ use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 const EXCHANGE_DIRECTORY: &str = "game-launcher-library-v1";
+const SESSIONS_DIRECTORY: &str = "game-launcher-sessions-v1";
 
 #[derive(Serialize)]
 pub struct LibrarySync {
     pub published: usize,
     pub imported: usize,
     pub updated: usize,
+    pub sessions_published: usize,
+    pub sessions_imported: usize,
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -64,6 +67,24 @@ struct Entry {
     archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     added_unix_ms: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SessionRecord {
+    started_unix_ms: u64,
+    ended_unix_ms: u64,
+    duration_ms: u64,
+    exit_code: Option<i32>,
+    #[serde(default)]
+    interrupted: bool,
+}
+
+fn parse_session_filename(filename: &str) -> Option<(&str, &str)> {
+    let mut parts = filename.strip_suffix(".json")?.split('.');
+    let entry_id = parts.next()?;
+    let session_id = parts.next()?;
+    (valid_id(entry_id) && valid_id(session_id) && parts.next().is_none())
+        .then_some((entry_id, session_id))
 }
 
 pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
@@ -133,6 +154,8 @@ impl Library {
             published: 0,
             imported: 0,
             updated: 0,
+            sessions_published: 0,
+            sessions_imported: 0,
         };
         let mut errors = Vec::new();
 
@@ -182,12 +205,139 @@ impl Library {
                 Err(error) => errors.push(format!("{error:#}")),
             }
         }
+        self.sync_play_sessions(folder, &mut summary, &mut errors)?;
         ensure!(
             errors.is_empty(),
-            "部分游戏条目未能同步：{}",
+            "部分游戏数据未能同步：{}",
             errors.join("；")
         );
         Ok(summary)
+    }
+
+    /// Exchanges immutable finished sessions by their shared entry and session IDs.
+    /// A session is published once and skipped by session ID when received again.
+    fn sync_play_sessions(
+        &mut self,
+        folder: &Path,
+        summary: &mut LibrarySync,
+        errors: &mut Vec<String>,
+    ) -> Result<()> {
+        let exchange = folder.join(SESSIONS_DIRECTORY);
+        fs::create_dir_all(&exchange)?;
+        let local = {
+            let mut query = self.0.prepare(
+                "SELECT entry_id, session_id, started_unix_ms, ended_unix_ms,
+                        COALESCE(duration_ms, 0), exit_code, interrupted
+                 FROM play_sessions
+                 JOIN entry_revisions ON entry_revisions.game_id = play_sessions.game_id
+                 WHERE ended_unix_ms IS NOT NULL AND session_id IS NOT NULL
+                   AND play_sessions.game_id NOT IN (SELECT source_id FROM entry_links)
+                 ORDER BY play_sessions.id",
+            )?;
+            query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        SessionRecord {
+                            started_unix_ms: row.get(2)?,
+                            ended_unix_ms: row.get(3)?,
+                            duration_ms: row.get(4)?,
+                            exit_code: row.get(5)?,
+                            interrupted: row.get(6)?,
+                        },
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (entry_id, session_id, record) in local {
+            if !valid_id(&entry_id) || !valid_id(&session_id) {
+                continue;
+            }
+            let path = exchange.join(format!("{entry_id}.{session_id}.json"));
+            match path.try_exists() {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    errors.push(format!("{} · {error}", path.display()));
+                    continue;
+                }
+            }
+            match publish(&path, &record) {
+                Ok(written) => summary.sessions_published += usize::from(written),
+                Err(error) => errors.push(format!("{} · {error:#}", path.display())),
+            }
+        }
+
+        let mut files = fs::read_dir(&exchange)?
+            .collect::<std::io::Result<Vec<_>>>()?;
+        files.sort_by_key(|file| file.file_name());
+        for file in files {
+            if !file.file_type()?.is_file() {
+                continue;
+            }
+            let name = file.file_name();
+            let Some((entry_id, session_id)) = name.to_str().and_then(parse_session_filename)
+            else {
+                continue;
+            };
+            match self.import_session(entry_id, session_id, &file.path()) {
+                Ok(imported) => summary.sessions_imported += usize::from(imported),
+                Err(error) => errors.push(format!("{error:#}")),
+            }
+        }
+        Ok(())
+    }
+
+    fn import_session(&mut self, entry_id: &str, session_id: &str, path: &Path) -> Result<bool> {
+        let record = read_session(path)?;
+        // Only lock SQLite after the Drive file has been read and validated.
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let known: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM play_sessions WHERE session_id = ?1)",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        if known {
+            return Ok(false);
+        }
+        let Some(game_id) = transaction
+            .query_row(
+                "SELECT game_id FROM entry_revisions WHERE entry_id = ?1",
+                [entry_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+        else {
+            // The entry has not arrived on this device yet; a later sync picks the session up.
+            return Ok(false);
+        };
+        let game_id: i64 = transaction.query_row(
+            "SELECT COALESCE((SELECT target_id FROM entry_links WHERE source_id = ?1), ?1)",
+            [game_id],
+            |row| row.get(0),
+        )?;
+        let rank = place_rank(&transaction, record.started_unix_ms)?;
+        transaction.execute(
+            "INSERT INTO play_sessions
+                 (game_id, game_pid, worker_pid, started_unix_ms, ended_unix_ms, duration_ms,
+                  exit_code, interrupted, session_id, sort_rank)
+             VALUES (?1, 0, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                game_id,
+                record.started_unix_ms,
+                record.ended_unix_ms,
+                record.duration_ms,
+                record.exit_code,
+                record.interrupted,
+                session_id,
+                rank
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(true)
     }
 
     fn apply_revision(
@@ -298,21 +448,86 @@ fn read_entry(path: &Path) -> Result<Entry> {
     read().with_context(|| format!("无法读取游戏条目版本 {}", path.display()))
 }
 
-fn publish(path: &Path, entry: &Entry) -> Result<bool> {
+fn read_session(path: &Path) -> Result<SessionRecord> {
+    let read = || -> Result<SessionRecord> {
+        let record: SessionRecord = serde_json::from_reader(BufReader::new(File::open(path)?))?;
+        ensure!(record.started_unix_ms <= 8_640_000_000_000_000, "无效的开始时间");
+        ensure!(
+            record.ended_unix_ms <= 8_640_000_000_000_000
+                && record.duration_ms <= 8_640_000_000_000_000,
+            "无效的会话时长"
+        );
+        Ok(record)
+    };
+    read().with_context(|| format!("无法读取游玩会话 {}", path.display()))
+}
+
+/// Places a received session by its start time among the sessions already in this
+/// library, keeping the relative recording order of local sessions.
+fn place_rank(transaction: &rusqlite::Transaction<'_>, started_unix_ms: u64) -> Result<f64> {
+    let rows = |transaction: &rusqlite::Transaction<'_>| -> Result<Vec<(i64, f64, u64)>> {
+        let mut query = transaction.prepare(
+            "SELECT id, COALESCE(sort_rank, CAST(id AS REAL)), started_unix_ms
+             FROM play_sessions ORDER BY 2 ASC, id ASC",
+        )?;
+        Ok(query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let rows = rows(transaction)?;
+    if rows.is_empty() {
+        return Ok(1.0);
+    }
+    let position = |rows: &[(i64, f64, u64)]| {
+        rows.iter()
+            .position(|(_, _, started)| *started > started_unix_ms)
+            .unwrap_or(rows.len())
+    };
+    if let Some(rank) = slot_rank(&rows, position(&rows)) {
+        return Ok(rank);
+    }
+    // Repeated midpoints can exhaust floating point gaps; spread the existing ranks again.
+    for (index, (id, _, _)) in rows.iter().enumerate() {
+        transaction.execute(
+            "UPDATE play_sessions SET sort_rank = ?1 WHERE id = ?2",
+            params![(index as f64 + 1.0) * 1024.0, id],
+        )?;
+    }
+    let spaced = rows
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _, started))| (*id, (index as f64 + 1.0) * 1024.0, *started))
+        .collect::<Vec<_>>();
+    slot_rank(&spaced, position(&spaced)).context("无法安排游玩会话顺序")
+}
+
+fn slot_rank(rows: &[(i64, f64, u64)], position: usize) -> Option<f64> {
+    if position == 0 {
+        let next = rows[0].1;
+        let candidate = if next > 0.0 { next / 2.0 } else { next - 1.0 };
+        (candidate.is_finite() && candidate < next).then_some(candidate)
+    } else if position == rows.len() {
+        Some(rows[position - 1].1 + 1.0)
+    } else {
+        let (previous, next) = (rows[position - 1].1, rows[position].1);
+        let candidate = (previous + next) / 2.0;
+        (candidate.is_finite() && candidate > previous && candidate < next).then_some(candidate)
+    }
+}
+
+fn publish<T: Serialize>(path: &Path, value: &T) -> Result<bool> {
     let mut staging = tempfile::Builder::new()
-        .prefix(".entry-")
+        .prefix(".sync-")
         .suffix(".tmp")
-        .tempfile_in(path.parent().context("游戏条目版本缺少父目录")?)?;
+        .tempfile_in(path.parent().context("同步数据缺少父目录")?)?;
     let mut writer = BufWriter::new(staging.as_file_mut());
-    serde_json::to_writer(&mut writer, entry)?;
+    serde_json::to_writer(&mut writer, value)?;
     writer.flush()?;
     drop(writer);
     staging.as_file().sync_all()?;
     match staging.persist_noclobber(path) {
         Ok(_) => Ok(true),
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => {
-            Err(error).with_context(|| format!("无法发布游戏条目版本 {}", path.display()))
-        }
+        Err(error) => Err(error).with_context(|| format!("无法发布同步数据 {}", path.display())),
     }
 }
