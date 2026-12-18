@@ -2,8 +2,17 @@
 # All requests explicitly target the same repository as the desktop updater.
 function Invoke-GitHub {
     if ($env:GH_HOST -and $env:GH_HOST -ne 'github.com') { throw 'Expected GH_HOST=github.com' }
-    $result = gh.exe @args
-    if ($LASTEXITCODE) { throw "GitHub command failed: gh $($args[0]) $($args[1])" }
+    # gh writes UTF-8. A Windows console may default to a legacy code page (e.g. GBK),
+    # which corrupts non-ASCII output such as release bodies before ConvertFrom-Json.
+    $encoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $result = gh.exe @args
+        $code = $LASTEXITCODE
+    } finally {
+        [Console]::OutputEncoding = $encoding
+    }
+    if ($code) { throw "GitHub command failed: gh $($args[0]) $($args[1])" }
     $result
 }
 

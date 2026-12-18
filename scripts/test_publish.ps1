@@ -133,6 +133,42 @@ function Test-FindNsh {
     Write-Host 'nsh lookup test passed.'
 }
 
+# gh emits UTF-8; a legacy console code page must not corrupt release bodies.
+function Test-GitHubEncoding {
+    $fixture = Join-Path $dir 'gh-utf8'
+    [IO.Directory]::CreateDirectory($fixture) | Out-Null
+    # Add-Type cannot emit a console exe here; the .NET Framework compiler is always present on Windows.
+    $source = Join-Path $fixture 'gh.cs'
+    [IO.File]::WriteAllText($source, @'
+using System;
+using System.Text;
+public static class GhUtf8Fixture {
+    public static void Main() {
+        var text = "{\"name\":\"" + (char)0x652F + (char)0x6301 + " Windows\"}" + (char)10;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        using (var stdout = Console.OpenStandardOutput()) { stdout.Write(bytes, 0, bytes.Length); }
+    }
+}
+'@)
+    & "$env:SystemRoot/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo "/out:$fixture/gh.exe" $source
+    if ($LASTEXITCODE -or !(Test-Path -LiteralPath "$fixture/gh.exe")) { throw 'Cannot build gh fixture' }
+    $mock = Get-Item Function:\gh.exe
+    $savedPath = $env:Path
+    $savedEncoding = [Console]::OutputEncoding
+    try {
+        Remove-Item Function:\gh.exe
+        $env:Path = "$fixture;$savedPath"
+        [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936)
+        $line = Invoke-GitHub api test
+        if ((($line | ConvertFrom-Json).name) -cne '支持 Windows') { throw "Corrupted gh output: $line" }
+        if ([Console]::OutputEncoding.CodePage -ne 936) { throw 'Console encoding not restored' }
+    } finally {
+        Set-Item Function:\gh.exe $mock.ScriptBlock
+        $env:Path = $savedPath
+        [Console]::OutputEncoding = $savedEncoding
+    }
+}
+
 $dir = Join-Path $PSScriptRoot "../target/publish-test-$([guid]::NewGuid())"
 [IO.Directory]::CreateDirectory($dir) | Out-Null
 try {
@@ -164,6 +200,7 @@ try {
     }
     Test-SyncVersion
     Test-FindNsh
+    Test-GitHubEncoding
     Write-Host 'Publish tests passed (mock GitHub).'
     Test-StalePath
     Write-Host 'Stale PATH setup test passed.'
