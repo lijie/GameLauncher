@@ -2,8 +2,12 @@ import { signal, Text, View } from "nsh";
 import { Button, Tab, Tabs, TitleBar } from "nsh/base";
 import type { WindowControl } from "nsh/desktop";
 import { CheatsPage } from "./cheats";
+import type { CheatsApi } from "./cheats-api";
+import type { CoversApi } from "./covers-api";
 import { LibraryPage } from "./library";
+import type { LibraryApi } from "./library-api";
 import type { ReferenceController } from "./reference-controller";
+import type { SavesApi } from "./saves-api";
 import { SettingsPage } from "./settings";
 import { nativeUpdates, type UpdatesController } from "./updates";
 
@@ -63,10 +67,23 @@ function MainTitleBar(props: { page: Page; onPage: (page: Page) => void }) {
   );
 }
 
+/** The pages' core interfaces; the native modules unless a test passes stand-ins. */
+export interface ShellApis {
+  library?: LibraryApi;
+  cheats?: CheatsApi;
+  saves?: SavesApi;
+  covers?: CoversApi;
+}
+
 /** The main window's content: the title bar over the page chosen in it. */
-export function Shell(props: { reference: ReferenceController; updates?: UpdatesController }) {
+export function Shell(props: {
+  reference: ReferenceController;
+  updates?: UpdatesController;
+  apis?: ShellApis;
+}) {
   const reference = props.reference;
   const updates = props.updates ?? nativeUpdates();
+  const apis = props.apis ?? {};
   const page = signal<Page>("library");
   // The game the cheats page opens focused on (from the library's cheat menu).
   const cheatGame = signal<number | null>(null);
@@ -89,6 +106,10 @@ export function Shell(props: { reference: ReferenceController; updates?: Updates
       <MainTitleBar page={page()} onPage={changePage} />
       <If when={page() === "library"}>
         <LibraryPage
+          api={apis.library}
+          cheatsApi={apis.cheats}
+          savesApi={apis.saves}
+          coversApi={apis.covers}
           onOpenCheats={openCheats}
           onOpenReference={(gameId) => reference.openFor(gameId)}
           onFollowReference={(gameId) => reference.follow(gameId)}
@@ -96,12 +117,13 @@ export function Shell(props: { reference: ReferenceController; updates?: Updates
       </If>
       <If when={page() === "cheats"}>
         <CheatsPage
+          api={apis.cheats}
           initialGame={cheatGame()}
           onOpenReference={(gameId) => reference.openFor(gameId)}
         />
       </If>
       <If when={page() === "settings"}>
-        <SettingsPage updates={updates} />
+        <SettingsPage savesApi={apis.saves} coversApi={apis.covers} updates={updates} />
       </If>
       <If when={updates.notice() !== "" && page() !== "settings"}>
         <View testID="update-notice-bar" class="border-t border-border bg-card px-4 py-2">

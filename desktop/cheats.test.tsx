@@ -1,7 +1,14 @@
 import { expect, open, test } from "nsh/test";
 import type { Catalog } from "./src/cheats-api";
 import type { FakeCheatsConfig } from "./test/fake-cheats";
-import { cheatGame, cheatResource, cheatVersion, idleRunView, textEntry } from "./test/fake-cheats";
+import {
+  catalogOf,
+  cheatGame,
+  cheatResource,
+  cheatVersion,
+  idleRunView,
+  textEntry,
+} from "./test/fake-cheats";
 
 function openCheats(config: FakeCheatsConfig, initialGame?: number, openReferenceError?: string) {
   return open("./test/cheats-harness.tsx", {
@@ -17,11 +24,6 @@ function openCheats(config: FakeCheatsConfig, initialGame?: number, openReferenc
     },
   });
 }
-
-const catalogOf = (resources: Catalog["resources"], games: Catalog["games"] = []): Catalog => ({
-  games,
-  resources,
-});
 
 test("the catalog lists games and orphan resources, filters and focuses on one game", async () => {
   const catalog = catalogOf(

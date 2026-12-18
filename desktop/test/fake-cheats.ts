@@ -24,6 +24,15 @@ import type { Entry, Fields, Item, PromptItem, Version } from "../src/cheats-api
 import type { FavoriteAuthor } from "../src/cheat-library";
 import type { TextEntry } from "../src/cheat-import";
 
+/** A catalog with the given resources and games. */
+export const catalogOf = (
+  resources: Catalog["resources"],
+  games: Catalog["games"] = [],
+): Catalog => ({
+  games,
+  resources,
+});
+
 /** A text entry fixture. */
 export const textEntry = (content: string, name = "", category = "", usage = ""): TextEntry => ({
   name,
