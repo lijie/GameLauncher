@@ -16,28 +16,72 @@ pub const LAUNCHER: &str = "game-launcher-nsh.exe";
 pub const CLI: &str = "game-launcher.exe";
 /// The updater worker the shell copies into its staging folder.
 pub const UPDATER: &str = "game-launcher-updater.exe";
+/// Files every release archive must contain; any other files it carries are
+/// installed as well. The shell is started last by the updater.
+pub const REQUIRED: [&str; 3] = [LAUNCHER, CLI, UPDATER];
 
-/// The portable release layout. `FILES[0]` is the shell the updater restarts
-/// and `FILES[2]` the updater itself; the shell is replaced last.
-pub const FILES: [&str; 17] = [
-    LAUNCHER,
-    CLI,
-    UPDATER,
-    "nsh/app.json",
-    "nsh/bundle.nshc",
-    "dxcompiler.dll",
-    "dxcompiler.LICENSE-LLVM.txt",
-    "dxcompiler.LICENSE-MIT.txt",
-    "dxcompiler.LICENSE-MS.txt",
-    "README.txt",
-    "import-local-games.md",
-    "find-game-cheats.md",
-    "find-missing-cheats.md",
-    "update-game-cheats.md",
-    "organize-local-cheats.md",
-    "translate-game-cheats.md",
-    "verify-cheat-sources.md",
-];
+/// Lists the files a release archive installs. A release may add or remove
+/// files freely; paths must stay inside the launcher folder, be unique and
+/// include the required programs.
+pub fn entries(zip: &[u8]) -> Result<Vec<String>> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip))?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
+    for i in 0..archive.len() {
+        let item = archive.by_index(i)?;
+        ensure!(!item.is_symlink(), "Invalid archive entry");
+        if item.is_dir() {
+            continue;
+        }
+        let name = item.name()?.into_owned();
+        check_entry_path(&name)?;
+        ensure!(
+            seen.insert(name.to_uppercase()),
+            "Duplicate archive entry {name}"
+        );
+        files.push(name);
+    }
+    for name in REQUIRED {
+        ensure!(
+            files.iter().any(|file| file == name),
+            "Release archive is missing {name}"
+        );
+    }
+    Ok(files)
+}
+
+fn check_entry_path(name: &str) -> Result<()> {
+    ensure!(
+        name.len() <= 1024 && name.split('/').count() <= 64,
+        "Invalid archive path {name}"
+    );
+    for part in name.split('/') {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_uppercase();
+        let device = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+        });
+        ensure!(
+            !part.is_empty()
+                && !part.ends_with([' ', '.'])
+                && !device
+                && !part
+                    .chars()
+                    .any(|c| c.is_control() || r#"<>:"\|?*"#.contains(c)),
+            "Invalid archive path {name}"
+        );
+    }
+    Ok(())
+}
+
 pub const LIMIT: u64 = 128 * 1024 * 1024;
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 pub const KEY: Option<&str> = if cfg!(debug_assertions) {
@@ -150,32 +194,66 @@ mod tests {
         }
     }
 
-    #[test]
-    fn portable_layout_matches_the_new_shell_artifacts() {
-        assert_eq!(FILES[0], LAUNCHER);
-        assert_eq!(FILES[2], UPDATER);
-        let mut expected = vec![
-            "game-launcher-nsh.exe".to_owned(),
-            "game-launcher.exe".to_owned(),
-            "game-launcher-updater.exe".to_owned(),
-            "nsh/app.json".to_owned(),
-            "nsh/bundle.nshc".to_owned(),
-            "dxcompiler.dll".to_owned(),
-            "dxcompiler.LICENSE-LLVM.txt".to_owned(),
-            "dxcompiler.LICENSE-MIT.txt".to_owned(),
-            "dxcompiler.LICENSE-MS.txt".to_owned(),
-            "README.txt".to_owned(),
-        ];
-        for prompt in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/prompts")).unwrap() {
-            let path = prompt.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "md") {
-                expected.push(path.file_name().unwrap().to_str().unwrap().to_owned());
-            }
+    fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
         }
-        let mut actual: Vec<String> = FILES.iter().map(|name| (*name).to_owned()).collect();
-        expected.sort_unstable();
-        actual.sort_unstable();
-        assert_eq!(actual, expected);
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn entries_accepts_any_number_of_files() {
+        let bytes = archive(&[
+            (LAUNCHER, b"shell"),
+            (CLI, b"cli"),
+            (UPDATER, b"updater"),
+            ("nsh/app.json", b"{}"),
+            ("extra/new/file.txt", b"extra"),
+        ]);
+        let files = entries(&bytes).unwrap();
+        assert_eq!(files.len(), 5);
+        assert!(files.iter().any(|name| name == "extra/new/file.txt"));
+    }
+
+    #[test]
+    fn entries_rejects_missing_required_files() {
+        let bytes = archive(&[(LAUNCHER, b"shell"), ("README.txt", b"readme")]);
+        let error = entries(&bytes).unwrap_err().to_string();
+        assert!(error.contains(CLI), "{error}");
+    }
+
+    #[test]
+    fn entries_rejects_unsafe_or_duplicate_paths() {
+        let required: [(&str, &[u8]); 3] = [
+            (LAUNCHER, b"shell"),
+            (CLI, b"cli"),
+            (UPDATER, b"updater"),
+        ];
+        for bad in [
+            "../evil.txt",
+            "/absolute.txt",
+            "nsh/nested/../../../evil.txt",
+            "nsh\\app.json",
+            "nsh/app.json:stream",
+            "nsh/trailing.",
+            "nsh/trailing ",
+            "CON",
+        ] {
+            let mut items: Vec<(&str, &[u8])> = required.to_vec();
+            items.push((bad, b"x"));
+            let error = entries(&archive(&items)).unwrap_err().to_string();
+            assert!(error.contains("Invalid archive path"), "{bad}: {error}");
+        }
+        let mut items: Vec<(&str, &[u8])> = required.to_vec();
+        items.push(("dup.txt", b"one"));
+        items.push(("DUP.txt", b"two"));
+        let error = entries(&archive(&items)).unwrap_err().to_string();
+        assert!(error.contains("Duplicate"), "{error}");
     }
 
     #[test]

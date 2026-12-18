@@ -258,11 +258,7 @@ pub fn release_page() -> Result<(), String> {
 
 /// Removes what the updater staged once the new version has committed.
 fn cleanup(stage: &Path) {
-    let previous = stage.join("previous");
-    for name in FILES {
-        let _ = fs::remove_file(previous.join(name));
-    }
-    let _ = fs::remove_dir_all(&previous);
+    let _ = fs::remove_dir_all(stage.join("previous"));
     for name in [
         "restored",
         "latest.json",

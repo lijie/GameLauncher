@@ -105,10 +105,6 @@ try {
     } finally {
         $archive.Dispose()
     }
-    $declared = [regex]::Match((Get-Content -Raw "$work/src/update.rs"), 'pub const FILES: \[&str; (\d+)\]')
-    if (!$declared.Success) { throw 'Cannot find FILES in src/update.rs' }
-    $expected = [int]$declared.Groups[1].Value
-    if ($files.Count -ne $expected) { throw "Expected $expected release files, got $($files.Count): $($files -join ', ')" }
     foreach ($required in $launcherName,'game-launcher.exe','game-launcher-updater.exe','nsh/app.json','nsh/bundle.nshc','dxcompiler.dll','README.txt','import-local-games.md') {
         if ($required -notin $files) { throw "Release ZIP is missing $required" }
     }
@@ -150,6 +146,9 @@ try {
     $stage = New-Item -ItemType Directory "$work/old/.launcher-update-smoke"
     Copy-Item "$work/old/game-launcher-updater.exe" "$stage/worker.exe"
     $package = "$stage/GameLauncher-0.2.0-windows-x64.zip"
+    # A release may add files: the updater installs whatever the archive contains.
+    New-Item -ItemType Directory "$work/new/extras" -Force | Out-Null
+    Set-Content -LiteralPath "$work/new/extras/added.txt" -Value 'new file'
     [IO.Compression.ZipFile]::CreateFromDirectory("$work/new", $package)
     ./scripts/sign_release.ps1 -Version 0.2.0 -Directory $stage.FullName
     Copy-Item $package "$stage/download.zip"
@@ -173,6 +172,7 @@ try {
     foreach ($file in $files) {
         if ((Get-FileHash "$work/old/$file").Hash -ne (Get-FileHash "$work/new/$file").Hash) { throw "mismatch $file" }
     }
+    if ((Get-Content -Raw "$work/old/extras/added.txt").Trim() -ne 'new file') { throw 'extra release file was not installed' }
     $entries = @(& "$work/new/game-launcher.exe" list | ConvertFrom-Json)
     if ($entries.Count -ne 1 -or $entries[0].title -ne 'Update fixture') { throw 'fixture lost' }
     "Upgrade verified"

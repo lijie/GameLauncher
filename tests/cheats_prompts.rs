@@ -328,19 +328,6 @@ fn a_link_only_resource_is_summarised_without_inventing_a_version() {
 }
 
 #[test]
-fn the_shipped_file_list_names_every_template_the_release_carries() {
-    // The updater refuses an archive whose length differs from FILES, so a template shipped
-    // without being listed would break every update.
-    let listed: Vec<&str> = game_launcher::update::FILES.to_vec();
-    for template in &TEMPLATES {
-        assert!(listed.contains(&template.file().as_str()), "{}", template.id);
-    }
-    assert!(listed.contains(&"import-local-games.md"));
-    let prompts = listed.iter().filter(|name| name.ends_with(".md")).count();
-    assert_eq!(prompts, TEMPLATES.len() + 1, "{listed:?}");
-}
-
-#[test]
 fn the_plain_output_is_the_prompt_itself_so_it_can_be_redirected() {
     let data = TempDir::new().unwrap();
     let game = add_game(data.path(), "Example Game");

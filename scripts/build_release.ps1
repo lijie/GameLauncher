@@ -99,7 +99,7 @@ $files = [ordered]@{
     'dxcompiler.LICENSE-MS.txt' = Join-Path $package 'dxcompiler.LICENSE-MS.txt'
     'README.txt' = Join-Path $root 'docs/portable-release.txt'
 }
-# Every prompt template ships beside the binaries; src/update.rs FILES lists the same names.
+# Every prompt template ships beside the binaries; the updater installs whatever the archive contains and requires only the shell, CLI and updater.
 foreach ($prompt in Get-ChildItem (Join-Path $root 'docs/prompts') -Filter '*.md') {
     $files[$prompt.Name] = $prompt.FullName
 }

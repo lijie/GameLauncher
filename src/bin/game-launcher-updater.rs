@@ -18,19 +18,19 @@ fn ensure_parent(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn unpack(zip: &[u8], stage: &Path) -> Result<()> {
+fn unpack(zip: &[u8], stage: &Path) -> Result<Vec<String>> {
+    let files = entries(zip)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(zip))?;
-    ensure!(archive.len() == FILES.len(), "Unexpected archive layout");
-    for name in FILES {
+    for name in &files {
         let entry = archive.by_name(name)?;
         let path = stage.join(name);
         ensure_parent(&path)?;
         let mut output = fs::File::create_new(&path)?;
         let n = io::copy(&mut entry.take(LIMIT + 1), &mut output)?;
-        ensure!(n > 0 && n <= LIMIT, "Invalid file size");
+        ensure!(n <= LIMIT, "Invalid file size");
         output.sync_all()?;
     }
-    Ok(())
+    Ok(files)
 }
 
 fn trial(root: &Path, stage: &Path) -> Result<()> {
@@ -70,7 +70,7 @@ fn replace_file(from: &Path, to: &Path) -> Result<()> {
     unreachable!()
 }
 
-fn replace(root: &Path, stage: &Path, data: &Path) -> Result<()> {
+fn replace(root: &Path, stage: &Path, data: &Path, files: &[String]) -> Result<()> {
     let backup = stage.join("previous");
     fs::create_dir(&backup)?;
     let db = data.join("library.sqlite3");
@@ -83,7 +83,7 @@ fn replace(root: &Path, stage: &Path, data: &Path) -> Result<()> {
         "VACUUM INTO ?1",
         [snapshot.to_str().context("Invalid database path")?],
     )?;
-    for name in FILES {
+    for name in files {
         let path = root.join(name);
         if path.exists() {
             let saved = backup.join(name);
@@ -95,7 +95,10 @@ fn replace(root: &Path, stage: &Path, data: &Path) -> Result<()> {
     let mut installed = Vec::new();
     let result = (|| -> Result<()> {
         // Replace the desktop executable last, after all supporting files.
-        for name in FILES.into_iter().rev() {
+        let (shell, others): (Vec<&String>, Vec<&String>) = files
+            .iter()
+            .partition(|name| name.as_str() == LAUNCHER);
+        for name in others.into_iter().chain(shell) {
             replace_file(&stage.join(name), &root.join(name))?;
             installed.push(name);
         }
@@ -103,7 +106,7 @@ fn replace(root: &Path, stage: &Path, data: &Path) -> Result<()> {
         trial(root, stage)
     })();
     if let Err(error) = result {
-        let ran = installed.len() == FILES.len();
+        let ran = installed.len() == files.len();
         let mut failures = vec![];
         for name in installed.into_iter().rev() {
             let prev = backup.join(name);
@@ -139,11 +142,11 @@ fn run(root: &Path, stage: &Path, data: &Path) -> Result<()> {
     let manifest: Manifest = serde_json::from_slice(&fs::read(stage.join("latest.json"))?)?;
     let zip = fs::read(stage.join("download.zip"))?;
     manifest.verify(&zip)?;
-    unpack(&zip, stage)?;
+    let files = unpack(&zip, stage)?;
     let lock = lock_file(data)?;
     for _ in 0..100 {
         if lock.try_lock().is_ok() {
-            let result = replace(root, stage, data);
+            let result = replace(root, stage, data, &files);
             if result.is_err() && stage.join("testing").exists() && stage.join("restored").exists()
             {
                 fs::write(data.join("update-blocked"), manifest.version)?;
@@ -210,41 +213,46 @@ mod tests {
     }
 
     #[test]
-    fn unpack_creates_the_nested_shell_files() {
+    fn unpack_creates_every_nested_file() {
         let stage = tempfile::tempdir().unwrap();
-        let payloads: Vec<(&str, Vec<u8>)> = FILES
-            .iter()
-            .map(|name| (*name, name.as_bytes().to_vec()))
-            .collect();
-        let entries: Vec<(&str, &[u8])> = payloads
-            .iter()
-            .map(|(name, data)| (*name, data.as_slice()))
-            .collect();
+        let entries = [
+            (LAUNCHER, b"shell".as_slice()),
+            (CLI, b"cli"),
+            (UPDATER, b"updater"),
+            ("nsh/app.json", b"{}"),
+            ("nsh/nested/bundle.nshc", b"bundle"),
+            ("nsh/empty.txt", b""),
+            ("extras/notes.txt", b"extra"),
+        ];
         let bytes = archive(&entries);
-        unpack(&bytes, stage.path()).unwrap();
-        for name in FILES {
-            assert_eq!(
-                fs::read(stage.path().join(name)).unwrap(),
-                name.as_bytes(),
-                "{name}"
-            );
+        let files = unpack(&bytes, stage.path()).unwrap();
+        assert_eq!(files.len(), entries.len());
+        for (name, data) in entries {
+            assert_eq!(fs::read(stage.path().join(name)).unwrap(), data, "{name}");
         }
     }
 
     #[test]
-    fn unpack_rejects_an_archive_with_an_unexpected_layout() {
+    fn unpack_rejects_archives_outside_the_launcher_folder() {
         let stage = tempfile::tempdir().unwrap();
-        let payloads: Vec<(&str, Vec<u8>)> = FILES
-            .iter()
-            .map(|name| (*name, b"x".to_vec()))
-            .collect();
-        let mut entries: Vec<(&str, &[u8])> = payloads
-            .iter()
-            .map(|(name, data)| (*name, data.as_slice()))
-            .collect();
-        entries.push(("extra.txt", b"x"));
-        let bytes = archive(&entries);
-        assert!(unpack(&bytes, stage.path()).is_err());
+        let entries = [
+            (LAUNCHER, b"shell".as_slice()),
+            (CLI, b"cli"),
+            (UPDATER, b"updater"),
+            ("../escape.txt", b"bad"),
+        ];
+        assert!(unpack(&archive(&entries), stage.path()).is_err());
+        assert!(!stage.path().join("../escape.txt").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_an_archive_without_the_shell() {
+        let stage = tempfile::tempdir().unwrap();
+        let entries = [(CLI, b"cli".as_slice()), (UPDATER, b"updater")];
+        let error = unpack(&archive(&entries), stage.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(LAUNCHER), "{error}");
     }
 
     #[test]
