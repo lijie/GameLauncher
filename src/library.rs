@@ -3,6 +3,9 @@ pub mod catalog;
 mod cheat_sync;
 pub mod compatibility;
 pub use cheat_sync::{Availability, CheatSync, Conflict};
+mod guide_sync;
+pub use guide_sync::{GuideChange, GuideSync};
+pub use crate::guide::GuideImportMode;
 pub mod packages;
 mod drive;
 pub mod import;
@@ -61,6 +64,9 @@ pub struct GameOverview {
     #[serde(flatten)]
     pub game: Game,
     pub added_unix_ms: Option<u64>,
+    pub guide_kind: Option<String>,
+    pub guide_total_nodes: Option<u32>,
+    pub guide_completed_nodes: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -234,7 +240,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 19 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 20 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -342,6 +348,9 @@ impl Library {
                      ON play_sessions(session_id) WHERE session_id IS NOT NULL;
                      PRAGMA user_version = 19;",
                 )?;
+            }
+            if version < 20 {
+                guide_sync::migrate(&migration)?;
             }
             migration.commit()?;
         }
@@ -506,20 +515,32 @@ impl Library {
     pub fn browse_overview(&self, archived: bool) -> Result<Vec<GameOverview>> {
         self.recover_interrupted_sessions()?;
         let mut query = self.0.prepare(
-            "SELECT games.id, title, cover IS NOT NULL, installations.game_id IS NOT NULL,
-                    added_unix_ms
-             FROM games LEFT JOIN installations ON installations.game_id = games.id
+            "SELECT games.id, games.title, cover IS NOT NULL, installations.game_id IS NOT NULL,
+                    added_unix_ms,
+                    guide_summaries.guide_kind,
+                    CASE WHEN guide_summaries.guide_kind = 'walkthrough' THEN guide_summaries.total_nodes END,
+                    CASE WHEN guide_summaries.guide_kind = 'walkthrough' THEN guide_summaries.completed_nodes END
+             FROM games
+             LEFT JOIN installations ON installations.game_id = games.id
+             LEFT JOIN entry_revisions ON entry_revisions.game_id = games.id
+             LEFT JOIN guide_summaries
+               ON guide_summaries.entry_id = entry_revisions.entry_id
+              AND guide_summaries.deleted = 0
+              AND guide_summaries.guide_rev > 0
              WHERE archived = ?1 AND games.id NOT IN (SELECT source_id FROM entry_links)
              ORDER BY MAX(COALESCE(added_unix_ms, -1), COALESCE((
                  SELECT started_unix_ms FROM play_sessions
                  WHERE game_id = games.id AND ended_unix_ms IS NOT NULL
                  ORDER BY COALESCE(sort_rank, CAST(id AS REAL)) DESC LIMIT 1
-             ), -1)) DESC, title COLLATE NOCASE, games.id",
+             ), -1)) DESC, games.title COLLATE NOCASE, games.id",
         )?;
         let rows = query.query_map([archived], |row| {
             Ok(GameOverview {
                 game: Game::from_row(row)?,
                 added_unix_ms: row.get(4)?,
+                guide_kind: row.get(5)?,
+                guide_total_nodes: row.get(6)?,
+                guide_completed_nodes: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

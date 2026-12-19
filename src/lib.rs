@@ -21,7 +21,7 @@ pub use library::{
     CoverEdit, CoverImage, DirectoryEdit, DriveSettings, Game, GameDetails, GameEdit, GameOverview,
     Installation, InstallationChoice, Library, PlayStats, SaveSync, cover_content_type, data_dir,
 };
-pub use library::{Availability, CheatSync, Conflict, EntryDetails, LibrarySync};
+pub use library::{Availability, CheatSync, Conflict, EntryDetails, GuideChange, GuideImportMode, GuideSync, LibrarySync};
 pub use library::{authors, catalog, compatibility, packages, tools, trash};
 pub use library::import;
 pub use saves::{

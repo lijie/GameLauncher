@@ -515,7 +515,7 @@ fn slot_rank(rows: &[(i64, f64, u64)], position: usize) -> Option<f64> {
     }
 }
 
-fn publish<T: Serialize>(path: &Path, value: &T) -> Result<bool> {
+pub(super) fn publish<T: Serialize>(path: &Path, value: &T) -> Result<bool> {
     let mut staging = tempfile::Builder::new()
         .prefix(".sync-")
         .suffix(".tmp")

@@ -1,4 +1,4 @@
-use crate::{CheatSync, InstallationChoice, Library, LibrarySync, save_archive, saves};
+use crate::{CheatSync, GuideSync, InstallationChoice, Library, LibrarySync, save_archive, saves};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::fs;
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub struct DriveSync {
     pub library: Option<LibrarySync>,
     pub cheats: Option<CheatSync>,
+    pub guides: Option<GuideSync>,
     pub warnings: Vec<String>,
 }
 
@@ -18,6 +19,7 @@ pub fn sync_drive(data: &Path) -> Result<DriveSync> {
         return Ok(DriveSync {
             library: None,
             cheats: None,
+            guides: None,
             warnings: Vec::new(),
         });
     };
@@ -38,6 +40,17 @@ pub fn sync_drive(data: &Path) -> Result<DriveSync> {
         }
         Err(error) => {
             warnings.push(format!("无法同步金手指 · {error:#}"));
+            None
+        }
+    };
+    // Guides after entries, so associations can find their canonical game entry.
+    let guides = match shared_folder(&root).and_then(|folder| library.sync_guides(&folder)) {
+        Ok(guides) => {
+            warnings.extend(guides.warnings.iter().map(|w| format!("攻略 · {w}")));
+            Some(guides)
+        }
+        Err(error) => {
+            warnings.push(format!("无法同步攻略 · {error:#}"));
             None
         }
     };
@@ -62,6 +75,7 @@ pub fn sync_drive(data: &Path) -> Result<DriveSync> {
     Ok(DriveSync {
         library: entries,
         cheats,
+        guides,
         warnings,
     })
 }

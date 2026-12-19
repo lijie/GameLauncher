@@ -1,9 +1,12 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
+use game_launcher::guide::{
+    GuideError, GuideKind, MAX_FILE_BYTES, validate_json,
+};
 use game_launcher::{
-    CoverEdit, DirectoryEdit, GameEdit, Installation, InstallationChoice, LaunchChoice, Library,
-    RestoreSelection, SaveSource, associate_game, configure_save_sync, data_dir,
-    ToolRequest, launch_with_tool, list_save_versions, open_tool_while_running,
+    CoverEdit, DirectoryEdit, GameEdit, GuideImportMode, Installation, InstallationChoice,
+    LaunchChoice, Library, RestoreSelection, SaveSource, ToolRequest, associate_game,
+    configure_save_sync, data_dir, launch_with_tool, list_save_versions, open_tool_while_running,
     restore_and_launch, save_status, snapshot_game, sync_drive, track, track_tool,
 };
 use game_launcher::agent;
@@ -164,6 +167,11 @@ enum Action {
         /// Print one JSON object: {"schemaVersion":1,"items":[],"errors":[]}.
         #[arg(long, global = true)]
         json: bool,
+    },
+    /// Validate, export, and import structured game guides.
+    Guide {
+        #[command(subcommand)]
+        command: GuideAction,
     },
     #[command(hide = true)]
     Track { id: i64, receipt: PathBuf },
@@ -397,6 +405,44 @@ fn report_cheats(report: &agent::Report, json: bool) -> Result<ExitCode> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+#[derive(Subcommand)]
+enum GuideAction {
+    /// Validate a guide JSON file without touching the library database.
+    Validate {
+        #[arg(long)]
+        file: PathBuf,
+        /// Print a machine-readable JSON validation report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export the current guide JSON (without progress) for a game entry.
+    Export {
+        #[arg(long)]
+        game: i64,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Validate and import a guide JSON file into a game entry.
+    Import {
+        #[arg(long)]
+        game: i64,
+        #[arg(long)]
+        file: PathBuf,
+        /// Allow overwriting when completed progress or guide kind would be lost.
+        #[arg(long, conflicts_with = "reset_progress")]
+        allow_progress_loss: bool,
+        /// Discard existing progress and start a fresh epoch on import.
+        #[arg(long, conflicts_with = "allow_progress_loss")]
+        reset_progress: bool,
+        /// Validate and reconcile without writing to the database.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print a machine-readable JSON report.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -782,10 +828,262 @@ fn dispatch(command: Action, directory: PathBuf) -> Result<ExitCode> {
             let report = cheats(&directory, command).unwrap_or_else(|e| agent::Report::failure(&e));
             return report_cheats(&report, json);
         }
+        Action::Guide { command } => {
+            return run_guide(&directory, command);
+        }
         Action::Track { id, receipt } => track(&std::env::current_dir()?, id, &receipt)?,
         Action::TrackTool { id, receipt } => track_tool(&std::env::current_dir()?, id, &receipt)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn read_guide_bytes(path: &std::path::Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("无法读取攻略文件 {}", path.display()))?;
+    let mut bytes = Vec::new();
+    // Cap at MAX_FILE_BYTES + 1 so oversized inputs trigger `file_too_large` without blowing memory.
+    file.take((MAX_FILE_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("无法读取攻略文件 {}", path.display()))?;
+    Ok(bytes)
+}
+
+fn write_atomic_utf8(path: &std::path::Path, content: &str) -> Result<()> {
+    use std::io::Write;
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("无法创建输出目录 {}", dir.display()))?;
+            dir
+        }
+        _ => std::path::Path::new("."),
+    };
+    let mut staging = tempfile::Builder::new()
+        .prefix(".guide-export-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .with_context(|| format!("无法在 {} 创建临时文件", parent.display()))?;
+    staging.write_all(content.as_bytes())?;
+    staging.flush()?;
+    staging.as_file().sync_all()?;
+    staging
+        .persist(path)
+        .map_err(|e| anyhow::Error::new(e.error))
+        .with_context(|| format!("无法写入攻略文件 {}", path.display()))?;
+    Ok(())
+}
+
+fn guide_kind_label(kind: GuideKind) -> &'static str {
+    match kind {
+        GuideKind::Walkthrough => "walkthrough",
+        GuideKind::Reference => "reference",
+    }
+}
+
+fn print_validation_errors(errors: &[game_launcher::guide::ValidationError]) {
+    for error in errors {
+        eprintln!("[{}] {} - {}", error.code, error.path, error.message);
+    }
+}
+
+fn emit_guide_json_error(error: &str, message: String) -> Result<ExitCode> {
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": false,
+            "error": error,
+            "message": message,
+        })
+    );
+    Ok(ExitCode::FAILURE)
+}
+
+fn run_guide(directory: &std::path::Path, command: GuideAction) -> Result<ExitCode> {
+    match command {
+        GuideAction::Validate { file, json } => {
+            let bytes = match read_guide_bytes(&file) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "ok": false,
+                                "errors": [{
+                                    "path": "$",
+                                    "code": "io_error",
+                                    "message": format!("{err:#}"),
+                                }],
+                                "summary": null,
+                            })
+                        );
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    return Err(err);
+                }
+            };
+            let report = validate_json(&bytes);
+            if json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else if report.ok {
+                if let Some(summary) = &report.summary {
+                    println!(
+                        "校验通过 · 类型={} 节点={} 事件={} 不可逆={} 参考分区={}",
+                        guide_kind_label(summary.guide_kind),
+                        summary.nodes,
+                        summary.events,
+                        summary.missables,
+                        summary.sections,
+                    );
+                } else {
+                    println!("校验通过");
+                }
+            } else {
+                print_validation_errors(&report.errors);
+            }
+            Ok(if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        GuideAction::Export { game, out } => {
+            let library = Library::open(directory)?;
+            let Some(guide_json) = library.export_guide(game)? else {
+                anyhow::bail!("游戏条目 {game} 当前没有有效攻略");
+            };
+            write_atomic_utf8(&out, &guide_json)?;
+            println!("已导出游戏条目 {game} 的攻略至 {}", out.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        GuideAction::Import {
+            game,
+            file,
+            allow_progress_loss,
+            reset_progress,
+            dry_run,
+            json,
+        } => {
+            let bytes = match read_guide_bytes(&file) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    if json {
+                        return emit_guide_json_error("io_error", format!("{err:#}"));
+                    }
+                    return Err(err);
+                }
+            };
+            let mode = if allow_progress_loss {
+                GuideImportMode::AllowProgressLoss
+            } else if reset_progress {
+                GuideImportMode::ResetProgress
+            } else {
+                GuideImportMode::Safe
+            };
+            let mut library = match Library::open(directory) {
+                Ok(lib) => lib,
+                Err(err) => {
+                    if json {
+                        return emit_guide_json_error("io_error", format!("{err:#}"));
+                    }
+                    return Err(err);
+                }
+            };
+            match library.import_guide(game, &bytes, mode, dry_run) {
+                Ok(report) => {
+                    if json {
+                        println!("{}", serde_json::to_string(&report)?);
+                    } else {
+                        let prefix = if report.dry_run {
+                            "预演通过（未写入）"
+                        } else {
+                            "导入成功"
+                        };
+                        println!(
+                            "{prefix} · 匹配节点={} 新增节点={} 移除已完成节点={} 移除已完成事件={} 类型变更={} 重置进度={}",
+                            report.reconciliation.matched_nodes,
+                            report.reconciliation.added_nodes,
+                            report.reconciliation.removed_completed_nodes,
+                            report.reconciliation.removed_completed_events,
+                            if report.reconciliation.kind_changed {
+                                "是"
+                            } else {
+                                "否"
+                            },
+                            if report.progress_reset { "是" } else { "否" },
+                        );
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(GuideError::Validation(report)) => {
+                    if json {
+                        println!("{}", serde_json::to_string(&report)?);
+                    } else {
+                        print_validation_errors(&report.errors);
+                    }
+                    Ok(ExitCode::FAILURE)
+                }
+                Err(GuideError::ProgressLossBlocked(rec)) => {
+                    let hint = format!(
+                        "如需保留原攻略，请先运行 game-launcher guide export --game {game} --out <path>"
+                    );
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "ok": false,
+                                "error": "progress_loss_blocked",
+                                "removed_completed_nodes": rec.removed_completed_nodes,
+                                "removed_completed_events": rec.removed_completed_events,
+                                "removed_completed_node_ids": rec.removed_completed_node_ids,
+                                "removed_completed_event_ids": rec.removed_completed_event_ids,
+                                "kind_changed": rec.kind_changed,
+                                "hint": hint,
+                            })
+                        );
+                    } else {
+                        eprintln!("导入已阻止：为保护已有游玩进度，未覆盖当前攻略。");
+                        eprintln!(
+                            "受影响计数：移除已完成节点={} 移除已完成事件={} 类型变更={}",
+                            rec.removed_completed_nodes,
+                            rec.removed_completed_events,
+                            if rec.kind_changed { "是" } else { "否" },
+                        );
+                        if !rec.removed_completed_node_ids.is_empty() {
+                            eprintln!(
+                                "受影响已完成节点 ID：{}",
+                                rec.removed_completed_node_ids.join(", ")
+                            );
+                        }
+                        if !rec.removed_completed_event_ids.is_empty() {
+                            eprintln!(
+                                "受影响已完成事件 ID：{}",
+                                rec.removed_completed_event_ids.join(", ")
+                            );
+                        }
+                        eprintln!("{hint}");
+                    }
+                    Ok(ExitCode::FAILURE)
+                }
+                Err(err) => {
+                    let code = match err {
+                        GuideError::StaleGuide(_) => "stale_guide",
+                        GuideError::InvalidOperation(_) => "invalid_operation",
+                        GuideError::Validation(_) | GuideError::ProgressLossBlocked(_) => {
+                            unreachable!()
+                        }
+                    };
+                    if json {
+                        emit_guide_json_error(code, err.to_string())
+                    } else {
+                        eprintln!("{err}");
+                        Ok(ExitCode::FAILURE)
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -811,5 +1109,54 @@ mod tests {
             resolve_log_level(Some("invalid"), Some(Level::Error)),
             Level::Error
         );
+    }
+
+    #[test]
+    fn guide_import_flags_allow_progress_loss_and_reset_progress_conflict() {
+        let err = Cli::try_parse_from([
+            "game-launcher",
+            "guide",
+            "import",
+            "--game",
+            "1",
+            "--file",
+            "g.json",
+            "--allow-progress-loss",
+            "--reset-progress",
+        ]);
+        assert!(err.is_err());
+
+        let parsed = Cli::try_parse_from([
+            "game-launcher",
+            "guide",
+            "import",
+            "--game",
+            "7",
+            "--file",
+            "g.json",
+            "--dry-run",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.command {
+            Action::Guide {
+                command:
+                    GuideAction::Import {
+                        game,
+                        allow_progress_loss,
+                        reset_progress,
+                        dry_run,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(game, 7);
+                assert!(!allow_progress_loss);
+                assert!(!reset_progress);
+                assert!(dry_run);
+                assert!(json);
+            }
+            _ => panic!("expected guide import"),
+        }
     }
 }

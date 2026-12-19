@@ -309,6 +309,21 @@ impl Library {
             [source, target],
         )?;
         transaction.execute("INSERT INTO entry_links VALUES (?1, ?2)", [source, target])?;
+        let source_entry_id: String = transaction.query_row(
+            "SELECT entry_id FROM entry_revisions WHERE game_id = ?1",
+            [source],
+            |row| row.get(0),
+        )?;
+        let target_entry_id: String = transaction.query_row(
+            "SELECT entry_id FROM entry_revisions WHERE game_id = ?1",
+            [target],
+            |row| row.get(0),
+        )?;
+        super::guide_sync::migrate_guides_on_associate(
+            &transaction,
+            &source_entry_id,
+            &target_entry_id,
+        )?;
         transaction.commit()?;
         Ok(())
     }
