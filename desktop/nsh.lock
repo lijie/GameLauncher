@@ -3,7 +3,7 @@
   "packages": [
     {
       "name": "desktop-native",
-      "version": "0.5.3",
+      "version": "0.6.0",
       "path": "ext/desktop-native",
       "module": "desktop-native"
     }
