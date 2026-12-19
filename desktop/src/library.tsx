@@ -58,6 +58,66 @@ type StatsState =
   | { state: "ready"; stats: { last_played_unix_ms?: number | null; total_played_ms: number } }
   | { state: "error" };
 
+/** Summary text and entry button label for a game's guide row in the detail panel. */
+export function guideSummary(
+  game: Pick<GameOverview, "guide_kind" | "guide_total_nodes" | "guide_completed_nodes">,
+): {
+  kind: "walkthrough" | "reference" | "none";
+  label: string;
+  buttonLabel: string;
+  percent: number | null;
+} {
+  if (game.guide_kind === "walkthrough") {
+    const total = game.guide_total_nodes ?? 0;
+    const completed = game.guide_completed_nodes ?? 0;
+    const percent = total > 0 ? Math.floor((completed * 100) / total) : 0;
+    return {
+      kind: "walkthrough",
+      label: `攻略进度 ${completed}/${total} 节点（${percent}%）`,
+      buttonLabel: "查看攻略",
+      percent,
+    };
+  }
+  if (game.guide_kind === "reference") {
+    return {
+      kind: "reference",
+      label: "参考攻略",
+      buttonLabel: "查看攻略",
+      percent: null,
+    };
+  }
+  return {
+    kind: "none",
+    label: "未添加攻略",
+    buttonLabel: "添加攻略",
+    percent: null,
+  };
+}
+
+/** Whether two library overview snapshots match on every field displayed by the library page. */
+export function libraryOverviewUnchanged(
+  previous: readonly GameOverview[],
+  next: readonly GameOverview[],
+): boolean {
+  return (
+    next.length === previous.length &&
+    next.every((game, index) => {
+      const old = previous[index];
+      return (
+        old !== undefined &&
+        game.id === old.id &&
+        game.title === old.title &&
+        game.has_cover === old.has_cover &&
+        game.installed === old.installed &&
+        game.added_unix_ms === old.added_unix_ms &&
+        (game.guide_kind ?? null) === (old.guide_kind ?? null) &&
+        (game.guide_total_nodes ?? null) === (old.guide_total_nodes ?? null) &&
+        (game.guide_completed_nodes ?? null) === (old.guide_completed_nodes ?? null)
+      );
+    })
+  );
+}
+
 function filterEntries(entries: readonly GameOverview[], text: string): GameOverview[] {
   const query = text.trim().toLowerCase();
   return entries.filter((game) => game.title.toLowerCase().includes(query));
@@ -190,6 +250,7 @@ function DetailPanel(props: {
   onArchive: () => void;
   onManageCheats: () => void;
   onOpenReference: () => void;
+  onOpenGuide: () => void;
   onOpenScreenshots: () => void;
   onSaves: () => void;
   onLink: () => void;
@@ -222,6 +283,7 @@ function DetailPanel(props: {
     const at = props.game.added_unix_ms;
     return at === null || at === undefined ? "未知" : formatDateTime(at);
   };
+  const guide = () => guideSummary(props.game);
   const stat = (icon: ImageAsset, label: string, value: string, testID: string) => (
     <View class="flex flex-1 flex-col gap-1.5">
       <View class="flex flex-row items-center gap-1.5">
@@ -237,7 +299,7 @@ function DetailPanel(props: {
   return (
     <View
       testID="selected-game"
-      class="flex shrink-0 flex-col rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel px-8 py-6"
+      class="flex shrink-0 flex-col rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel px-8 py-5"
     >
       <View class="flex flex-row items-center justify-between gap-4">
         <View testID="selected-title" class="flex-1 min-w-0">
@@ -408,11 +470,46 @@ function DetailPanel(props: {
         </If>
       </View>
 
-      <View class="my-5 h-px bg-md-sys-color-outline-variant" />
+      <View class="my-3.5 h-px bg-md-sys-color-outline-variant" />
       <View class="flex flex-row gap-6">
         {stat(icons.calendarMonth, "添加时间", added(), "game-added")}
         {stat(icons.history, "最近游玩", lastPlayed(), "game-last-played")}
         {stat(icons.timer, "累计游玩时长", totalPlayed(), "game-total-played")}
+      </View>
+
+      <View class="mt-3.5 border-t border-md-sys-color-outline-variant pt-3">
+        <View testID="guide-summary" class="flex h-8 flex-row items-center justify-between gap-4">
+          <View class="flex min-w-0 flex-1 flex-row items-center gap-3">
+            <Text
+              testID="guide-summary-text"
+              class="text-[13px] font-medium text-md-sys-color-on-surface-variant"
+              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            >
+              {guide().label}
+            </Text>
+            <If when={guide().kind === "walkthrough"}>
+              <View
+                testID="guide-progress-bar"
+                class="h-1.5 w-32 shrink-0 overflow-hidden rounded-full bg-md-sys-color-outline-variant"
+              >
+                <View
+                  class="h-full rounded-full bg-md-sys-color-primary"
+                  style={{ width: `${Math.max(0, Math.min(100, guide().percent ?? 0))}%` }}
+                />
+              </View>
+            </If>
+          </View>
+          <Button
+            testID="guide-entry"
+            accessibilityLabel={guide().buttonLabel}
+            onPress={props.onOpenGuide}
+            class="h-8 shrink-0 flex-row items-center justify-center rounded-full bg-md-sys-color-secondary-container px-4 text-xs font-medium text-md-sys-color-on-secondary-container hover:bg-md-sys-color-on-secondary-container/10 active:bg-md-sys-color-on-secondary-container/16"
+          >
+            <Text class="text-xs font-medium text-md-sys-color-on-secondary-container">
+              {guide().buttonLabel}
+            </Text>
+          </Button>
+        </View>
       </View>
     </View>
   );
@@ -432,6 +529,10 @@ export function LibraryPage(props: {
   onOpenReference?: (gameId: number) => Promise<void> | void;
   /** Follows a launched game in the reference window, so the toggle key opens it. */
   onFollowReference?: (gameId: number) => Promise<void> | void;
+  /** Opens or focuses the standalone guide window for a game. */
+  onOpenGuide?: (gameId: number) => void;
+  /** Incremented when the in-process guide window changes guide data or progress. */
+  guideRevision?: () => number;
 }) {
   const api = props.api ?? nativeLibraryApi();
   const cheats = props.cheatsApi ?? nativeCheatsApi();
@@ -466,6 +567,7 @@ export function LibraryPage(props: {
 
   let loadVersion = 0;
   let checking = false;
+  let recheckQueued = false;
 
   const filtered = computed(() => filterEntries(entries(), search()));
   const selected = computed(() => {
@@ -591,33 +693,27 @@ export function LibraryPage(props: {
         busy.set(false);
         loadingSelected.set(false);
         initialLoading.set(false);
+        if (recheckQueued) {
+          recheckQueued = false;
+          void checkLibraryActivity();
+        }
       }
     }
   }
 
-  async function checkLibraryActivity(): Promise<void> {
-    if (checking || busy() || initialLoading()) return;
+  async function checkLibraryActivity(forceRecheck = false): Promise<void> {
+    if (checking || busy() || initialLoading()) {
+      if (forceRecheck) recheckQueued = true;
+      return;
+    }
     checking = true;
+    recheckQueued = false;
     const version = loadVersion;
     const archived = showingArchive();
     try {
       const { entries: next } = await api.libraryOverview(archived);
       if (version !== loadVersion || busy()) return;
-      const previous = entries();
-      const unchanged =
-        next.length === previous.length &&
-        next.every((game, index) => {
-          const old = previous[index];
-          return (
-            old !== undefined &&
-            game.id === old.id &&
-            game.title === old.title &&
-            game.has_cover === old.has_cover &&
-            game.installed === old.installed &&
-            game.added_unix_ms === old.added_unix_ms
-          );
-        });
-      if (!unchanged) {
+      if (!libraryOverviewUnchanged(entries(), next)) {
         entries.set(next);
         coverEpoch.update((count) => count + 1);
         status.set(libraryStatus(filterEntries(next, search()).length, archived, search()));
@@ -627,6 +723,10 @@ export function LibraryPage(props: {
       console.warn("无法更新游戏库", error);
     } finally {
       checking = false;
+      if (recheckQueued && !busy() && !initialLoading()) {
+        recheckQueued = false;
+        void checkLibraryActivity();
+      }
     }
   }
 
@@ -680,6 +780,17 @@ export function LibraryPage(props: {
           () => {},
         );
       });
+    });
+  });
+
+  // Refresh immediately when the in-process guide window mutates guide data or progress.
+  let seenGuideRevision = untracked(() => props.guideRevision?.() ?? 0);
+  effect(() => {
+    const revision = props.guideRevision?.();
+    if (revision === undefined || revision === seenGuideRevision) return;
+    seenGuideRevision = revision;
+    queueMicrotask(() => {
+      void untracked(() => checkLibraryActivity(true));
     });
   });
 
@@ -1026,6 +1137,7 @@ export function LibraryPage(props: {
             onArchive={() => void changeArchiveStatus(game(), !showingArchive())}
             onManageCheats={() => props.onOpenCheats?.(game().id)}
             onOpenReference={() => openReference(game())}
+            onOpenGuide={() => props.onOpenGuide?.(game().id)}
             onOpenScreenshots={() => void openScreenshots(game())}
             onSaves={() => saveDialog.set({ id: game().id, title: game().title })}
             onLink={() => openLinkPicker(game())}

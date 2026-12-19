@@ -32,7 +32,7 @@ pub struct GameList {
     pub measure_startup: bool,
 }
 
-#[derive(JsObject)]
+#[derive(serde::Serialize, JsObject)]
 pub struct GameOverview {
     pub id: i64,
     pub title: String,
@@ -41,6 +41,15 @@ pub struct GameOverview {
     pub installed: bool,
     #[prop(rename = "added_unix_ms")]
     pub added_unix_ms: Option<u64>,
+    #[prop(rename = "guide_kind", skip_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide_kind: Option<String>,
+    #[prop(rename = "guide_total_nodes", skip_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide_total_nodes: Option<u32>,
+    #[prop(rename = "guide_completed_nodes", skip_none)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide_completed_nodes: Option<u32>,
 }
 
 impl From<gl::GameOverview> for GameOverview {
@@ -51,6 +60,9 @@ impl From<gl::GameOverview> for GameOverview {
             has_cover: entry.game.has_cover,
             installed: entry.game.installed,
             added_unix_ms: entry.added_unix_ms,
+            guide_kind: entry.guide_kind,
+            guide_total_nodes: entry.guide_total_nodes,
+            guide_completed_nodes: entry.guide_completed_nodes,
         }
     }
 }
@@ -644,6 +656,8 @@ pub enum PathKind {
     CheatExport,
     #[prop(rename = "cheat_migration")]
     CheatMigration,
+    #[prop(rename = "guide_file")]
+    GuideFile,
 }
 
 /// A SteamGridDB game match returned by title search.
@@ -688,4 +702,68 @@ pub struct UpdateStart {
     pub version: String,
     pub enabled: bool,
     pub result: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_overview_serializes_guide_fields_when_some_and_omits_when_none() {
+        let none_dto: GameOverview = gl::GameOverview {
+            game: gl::Game {
+                id: 1,
+                title: "No Guide".into(),
+                has_cover: false,
+                installed: true,
+            },
+            added_unix_ms: Some(10),
+            guide_kind: None,
+            guide_total_nodes: None,
+            guide_completed_nodes: None,
+        }
+        .into();
+        let none_val = serde_json::to_value(&none_dto).unwrap();
+        let none_obj = none_val.as_object().unwrap();
+        assert!(!none_obj.contains_key("guide_kind"));
+        assert!(!none_obj.contains_key("guide_total_nodes"));
+        assert!(!none_obj.contains_key("guide_completed_nodes"));
+
+        let wt_dto: GameOverview = gl::GameOverview {
+            game: gl::Game {
+                id: 2,
+                title: "Walkthrough".into(),
+                has_cover: true,
+                installed: true,
+            },
+            added_unix_ms: Some(20),
+            guide_kind: Some("walkthrough".into()),
+            guide_total_nodes: Some(10),
+            guide_completed_nodes: Some(4),
+        }
+        .into();
+        let wt_val = serde_json::to_value(&wt_dto).unwrap();
+        assert_eq!(wt_val["guide_kind"], "walkthrough");
+        assert_eq!(wt_val["guide_total_nodes"], 10);
+        assert_eq!(wt_val["guide_completed_nodes"], 4);
+
+        let ref_dto: GameOverview = gl::GameOverview {
+            game: gl::Game {
+                id: 3,
+                title: "Reference".into(),
+                has_cover: false,
+                installed: false,
+            },
+            added_unix_ms: None,
+            guide_kind: Some("reference".into()),
+            guide_total_nodes: None,
+            guide_completed_nodes: None,
+        }
+        .into();
+        let ref_val = serde_json::to_value(&ref_dto).unwrap();
+        let ref_obj = ref_val.as_object().unwrap();
+        assert_eq!(ref_obj.get("guide_kind").and_then(|v| v.as_str()), Some("reference"));
+        assert!(!ref_obj.contains_key("guide_total_nodes"));
+        assert!(!ref_obj.contains_key("guide_completed_nodes"));
+    }
 }

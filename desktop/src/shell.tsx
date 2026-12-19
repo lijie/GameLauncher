@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import { CheatsPage } from "./cheats";
 import type { CheatsApi } from "./cheats-api";
 import type { CoversApi } from "./covers-api";
+import type { GuideApi } from "./guide-api";
 import { LibraryPage } from "./library";
 import type { LibraryApi } from "./library-api";
 import type { ReferenceController } from "./reference-controller";
@@ -19,6 +20,7 @@ export interface ShellApis {
   cheats?: CheatsApi;
   saves?: SavesApi;
   covers?: CoversApi;
+  guide?: GuideApi;
 }
 
 /** The main window's content: the page chosen in its top app bar. */
@@ -26,10 +28,14 @@ export function Shell(props: {
   reference: ReferenceController;
   updates?: UpdatesController;
   apis?: ShellApis;
+  openGuide?: (gameId: number) => void;
+  guideRevision?: () => number;
 }) {
   const reference = props.reference;
   const updates = props.updates ?? nativeUpdates();
   const apis = props.apis ?? {};
+  const openGuide = props.openGuide ?? (() => {});
+  const guideRevision = props.guideRevision ?? (() => 0);
   const page = signal<Page>("library");
   // The game the cheats page opens focused on (from the library's cheat menu).
   const cheatGame = signal<number | null>(null);
@@ -80,6 +86,8 @@ export function Shell(props: {
             onOpenCheats={openCheats}
             onOpenReference={(gameId) => reference.openFor(gameId)}
             onFollowReference={(gameId) => reference.follow(gameId)}
+            onOpenGuide={openGuide}
+            guideRevision={guideRevision}
           />
         </View>
         <If when={page() === "cheats"}>

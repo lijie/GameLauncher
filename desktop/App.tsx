@@ -1,11 +1,13 @@
-import { mount } from "nsh";
-import { Application } from "nsh/desktop";
+import { mount, signal } from "nsh";
+import { Application, Window } from "nsh/desktop";
 import { Shell } from "./src/shell";
 import { MainWindow } from "./src/main-window";
 import { restoreTheme } from "./src/theme";
 import { nativeUpdates } from "./src/updates";
 import { nativeReference } from "./src/reference-controller";
 import { ReferenceScene } from "./src/reference-window";
+import { nativeGuideApi } from "./src/guide-api";
+import { GuideScene } from "./src/guide-window";
 import { nativeDesktop } from "./src/desktop-client";
 
 // Open the native core first: the launcher lock and the updater's trial check happen before the
@@ -22,6 +24,14 @@ void reference.start();
 const updates = nativeUpdates();
 void updates.start();
 
+const guideApi = nativeGuideApi();
+const guideGameId = signal<number | null>(null);
+const guideRevision = signal(0);
+const openGuide = (id: number) => {
+  guideGameId.set(id);
+  Window.get("guide")?.focus();
+};
+
 mount(() => (
   <>
     <MainWindow
@@ -31,8 +41,20 @@ mount(() => (
         if (!event.open) Application.quit();
       }}
     >
-      <Shell reference={reference} updates={updates} />
+      <Shell
+        reference={reference}
+        updates={updates}
+        apis={{ guide: guideApi }}
+        openGuide={openGuide}
+        guideRevision={guideRevision}
+      />
     </MainWindow>
     <ReferenceScene controller={reference} />
+    <GuideScene
+      gameId={guideGameId}
+      onClose={() => guideGameId.set(null)}
+      onProgressChanged={() => guideRevision.update((n) => n + 1)}
+      api={guideApi}
+    />
   </>
 ));

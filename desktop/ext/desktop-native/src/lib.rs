@@ -3,6 +3,7 @@
 
 mod cheats;
 mod covers;
+mod guide;
 mod logs;
 mod reference;
 mod updates;
@@ -87,6 +88,9 @@ impl Desktop {
                 .filter(FileFilter::new("Cheat Engine", ["exe"])),
             PathKind::CheatExport => OpenDialog::folders().title("选择导出位置"),
             PathKind::CheatMigration => OpenDialog::folders().title("选择金手指迁移导出目录"),
+            PathKind::GuideFile => OpenDialog::files()
+                .title("选择攻略 JSON 文件")
+                .filter(FileFilter::new("攻略 JSON", ["json"])),
         };
         let picked = pick_paths(dialog).await.map_err(|error| error.to_string())?;
         Ok(picked
@@ -262,7 +266,7 @@ impl Desktop {
         let root = root.map(PathBuf::from);
         run(directory, move |directory| {
             gl::Library::open(directory)?.configure_drive(root)?;
-            gl::sync_drive(directory).map(Into::into)
+            sync_drive_logged(directory).map(Into::into)
         })
         .await
     }
@@ -271,7 +275,7 @@ impl Desktop {
     pub async fn drive_sync(this: Instance<Self>) -> Result<DriveSync, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
         run(directory, |directory| {
-            gl::sync_drive(directory).map(Into::into)
+            sync_drive_logged(directory).map(Into::into)
         })
         .await
     }
@@ -287,7 +291,7 @@ impl Desktop {
         let choice = choice.map(InstallationChoice::into_core);
         run(directory, move |directory| {
             gl::associate_game(directory, source, target, choice)?;
-            gl::sync_drive(directory).map(Into::into)
+            sync_drive_logged(directory).map(Into::into)
         })
         .await
     }
@@ -311,7 +315,7 @@ impl Desktop {
         let folder = PathBuf::from(folder);
         run(directory, move |directory| {
             gl::configure_save_sync(directory, id, Some(folder))?;
-            gl::sync_drive(directory).map(Into::into)
+            sync_drive_logged(directory).map(Into::into)
         })
         .await
     }
@@ -862,6 +866,89 @@ impl Desktop {
     pub fn release_page(&self) -> Result<(), String> {
         updates::release_page()
     }
+
+    // -- Game guides: bridge to `src/guide.rs` and `src/library/guide_sync.rs`.
+
+    /// Validates and opens an external `http://` or `https://` URL in the default browser.
+    pub fn open_external_url(&self, url: String) -> Result<(), String> {
+        guide::open_http_url(&url)
+    }
+
+    /// Fills a game-guide Agent prompt template (`create-game-guide` or `update-game-guide`).
+    pub async fn guide_prompt(
+        this: Instance<Self>,
+        game_id: i64,
+        template_id: String,
+        user_feedback: Option<String>,
+    ) -> Result<String, String> {
+        let (directory, cli) = this.with(|desktop| {
+            (desktop.directory.clone(), desktop.cli.clone())
+        });
+        blocking(move || {
+            guide::guide_prompt(
+                &directory,
+                &cli,
+                game_id,
+                &template_id,
+                user_feedback.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// Returns the projected `GuideView` JSON object for `game_id`, or `null` when none exists.
+    pub async fn guide_view(
+        this: Instance<Self>,
+        game_id: i64,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        blocking(move || guide::guide_view(&directory, game_id))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Imports a guide JSON file for `game_id` with mode `safe`, `allow_progress_loss`, or `reset_progress`.
+    pub async fn guide_import(
+        this: Instance<Self>,
+        game_id: i64,
+        path: String,
+        mode: String,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        let path = PathBuf::from(path);
+        blocking(move || guide::guide_import(&directory, game_id, &path, &mode))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Applies one `GuideChange` action JSON payload to `game_id`'s guide.
+    pub async fn guide_change(
+        this: Instance<Self>,
+        game_id: i64,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        blocking(move || guide::guide_change(&directory, game_id, payload))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+}
+
+fn sync_drive_logged(directory: &Path) -> anyhow::Result<gl::DriveSync> {
+    let sync = gl::sync_drive(directory)?;
+    if let Some(guides) = sync.guides.as_ref() {
+        let summary = guide::format_guide_sync_log(guides);
+        if guides.skipped_corrupt > 0 || !guides.warnings.is_empty() {
+            logs::warn("guide_sync", &summary);
+            for warning in &guides.warnings {
+                logs::warn("guide_sync", &format!("warning={warning}"));
+            }
+        } else {
+            logs::info("guide_sync", &summary);
+        }
+    }
+    Ok(sync)
 }
 
 fn anyhow_text(error: anyhow::Error) -> String {

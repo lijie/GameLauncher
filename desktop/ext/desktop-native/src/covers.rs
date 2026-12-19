@@ -12,8 +12,6 @@ use std::io;
 use std::sync::OnceLock;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows_sys::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
     CredWriteW,
@@ -147,23 +145,10 @@ pub fn configure_cover_key(key: Option<String>) -> Result<(), String> {
 
 /// Opens the SteamGridDB API settings page in the default browser.
 pub fn open_cover_key_page() -> Result<(), String> {
-    let url: Vec<u16> = KEY_PAGE.encode_utf16().chain([0]).collect();
-    // SAFETY: the URL buffer stays valid for the call.
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            url.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result as isize <= 32 {
+    crate::guide::open_http_url(KEY_PAGE).map_err(|_| {
         crate::logs::warn("covers", "无法打开 SteamGridDB API 设置页");
-        return Err("无法打开 SteamGridDB API 设置页".to_owned());
-    }
-    Ok(())
+        "无法打开 SteamGridDB API 设置页".to_owned()
+    })
 }
 
 fn client() -> Result<&'static Client, LookupError> {
