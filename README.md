@@ -56,7 +56,7 @@ $cli = '.\target\release\game-launcher.exe'
 
 `launch`、`sessions` 和 `stats` 接收 `list` 显示的游戏条目 ID。`add` 接受可选的 `--cover`（JPEG 或 PNG 封面）、`--cwd`（工作目录）和可重复提供的 `--arg`（每次一个启动参数）。两个入口都能离线使用同一份本机 SQLite 游戏库，无需 Google 登录。游戏库默认存放在 `%LOCALAPPDATA%\GameLauncherPrototype`，可设定 `GAME_LAUNCHER_DATA_DIR` 使用独立游戏库。
 
-在桌面端添加或编辑游戏时，可选择、替换或移除本地封面。用搜索框按名称查找游戏。桌面端对每款游戏取添加时间和最近游玩时间中较新的一个，按时间从新到旧排序。打开时选中第一款游戏，主动添加后选中新游戏。点击卡片或用左右方向键切换游戏，再点击 `PlayGame` 启动。使用键盘时，按 Tab 从卡片移到 `PlayGame`，再按 Enter 启动。
+在桌面端添加或编辑游戏时，可选择、替换或移除本地封面。用搜索框按名称查找游戏。桌面端对每款游戏取添加时间和最近游玩时间中较新的一个，按时间从新到旧排序。打开时选中第一款游戏，主动添加后选中新游戏。点击卡片切换游戏，再点击「启动游戏」启动。
 
 ```powershell
 & $cli edit 1 --cover 'C:\Games\Example\Cover.png'
@@ -125,3 +125,39 @@ CLI 用 `list --search` 查找已有条目，用 `edit <ID> --exe <路径> --sav
 ## 自动更新
 
 GitHub 发布版通过签名 ZIP 更新。首次配置、版本同步、发布流程、隔离测试和故障处理见[便携版自动更新](docs/portable-updates.md)。
+
+## System Overview
+
+Windows 11 x64 personal game launcher structured into three top-level code boundaries:
+- A Windows-only Rust core crate and CLI (`game-launcher`) plus standalone self-updater worker (`game-launcher-updater`) in `src/`, owning SQLite storage, play-session tracking, Google Drive sync/save handoff, cheat library/sync/packages, Agent prompt and headless run orchestration, reference sheet/layout management, Windows Graphics Capture screenshots, rotating logging, and ECDSA P-256 update verification.
+- An `nsh` TSX desktop application (`game-launcher-nsh`) with a standalone Rust `nshm` native extension (`desktop-native`) in `desktop/`, exposing the core library, SteamGridDB cover lookups, Windows Credential Manager storage, global shortcuts, floating reference overlay, and self-updater orchestration to TSX views.
+- PowerShell 7 release, version-synchronization, ECDSA signing key management, DPAPI/AES-GCM key backup, portable ZIP packaging, GitHub Release publishing, and `nsh` upgrade scripts in `scripts/`.
+
+## Subdirectories & System Boundaries
+
+- `src`: [./src/README.md](./src/README.md) - Windows-only Rust core library (`game_launcher`), CLI (`game-launcher`), updater binary (`game-launcher-updater`), and subsystems (`agent`, `agent_run`, `bin`, `library`, `saves`, `screenshots`).
+- `desktop`: [./desktop/README.md](./desktop/README.md) - `nsh` TSX desktop frontend (`desktop/src`) and standalone `desktop-native` Rust `nshm` crate (`desktop/ext/desktop-native`).
+- `scripts`: [./scripts/README.md](./scripts/README.md) - PowerShell 7 build, version sync, signing, encrypted key backup, portable ZIP packaging, GitHub Release publishing, and `nsh` upgrade automation.
+
+## Global Invariants
+
+- **Shared data directory & locking**: Both CLI and desktop resolve data from `GAME_LAUNCHER_DATA_DIR` or `%LOCALAPPDATA%\GameLauncherPrototype` and hold a shared `launcher.lock` (`update::usage`) while running; `desktop/App.tsx` calls `nativeDesktop()` before `mount()` so lock acquisition and updater trial checks run before window creation `[src/library.rs:data_dir]`, `[src/update.rs:usage]`, `[src/main.rs:main]`, `[desktop/App.tsx:nativeDesktop]`, `[desktop/ext/desktop-native/src/lib.rs:Desktop::new]`.
+- **SQLite integrity & migrations**: `Library::open` enables WAL, `FULL` synchronous, `foreign_keys = ON`, `busy_timeout = 5s`, migrates sequentially to `user_version = 19` (skipping 4), and recovers interrupted play sessions via `worker_event_exists` / `process_is_running` `[src/library.rs:Library::open]`, `[src/library.rs:Library::recover_interrupted_sessions]`.
+- **Non-overlapping paths & safe file handling**: Save directories, data dirs, lock dirs, executables, and Drive roots must remain separate (`validate_local_directory`, `validate_separate_directories`); save archives, cheat packages, and migration imports reject reparse points, symlinks, Windows reserved device names, and private paths `[src/saves.rs:validate_local_directory]`, `[src/saves.rs:validate_separate_directories]`, `[src/save_archive.rs:valid_windows_name]`, `[src/library/packages/input.rs:check_path]`, `[src/library/packages/input.rs:check_disk]`, `[src/library/packages/input.rs:private_path]`.
+- **Manual-review safety for cheats & Agents**: Local trust (`local_cheat_trust`) is never transferred via sync or migration exports and is re-checked immediately before opening tools; headless Agent runs stay read-only against the library (writing only one `manifest.json` inside `run_dir`) and close `Library` before spawning the Agent inside a kill-on-close Job Object `[src/library/packages/copies.rs:Library::verified_entry]`, `[src/library/packages/migration.rs:Library::export_cheats]`, `[src/agent_run/headless.rs:section]`, `[src/agent_run/run.rs:new_job]`, `[src/agent.rs:run]`.
+- **Signed update verification & rollback**: Debug builds disable updates (`KEY = None`); release updates verify ECDSA P-256 signatures over SHA-256(`"GameLauncher/windows-x64/{version}\n" || zip`), require all three `REQUIRED` binaries (`game-launcher-nsh.exe`, `game-launcher.exe`, `game-launcher-updater.exe`), replace `game-launcher-nsh.exe` last after snapshotting `library.sqlite3`, and roll back on trial failure `[src/update.rs:KEY]`, `[src/update.rs:REQUIRED]`, `[src/update.rs:Manifest::verify]`, `[src/bin/game-launcher-updater.rs:replace]`, `[src/bin/game-launcher-updater.rs:trial]`, `[scripts/sign_release.ps1:WriteAllText]`.
+- **Cross-manifest version lockstep**: `build_release.ps1` enforces case-sensitive equality of `Cargo.toml`, `desktop/nsh.json`, `desktop/nsh.lock`, and `desktop/ext/desktop-native/Cargo.toml` versions `[scripts/build_release.ps1:$version]`.
+- **Mutual hotkey exclusivity**: Screenshot (`screenshots.json`) and reference overlay (`reference.json`) shortcuts cannot collide, and non-function keys require `ctrl || alt` `[src/reference.rs:Shortcut::check]`, `[src/screenshots.rs:Settings::save]`, `[desktop/src/screenshots.ts:normaliseScreenshotKey]`.
+
+## Global Side Effects
+
+- **Local persistent state**: Reads/writes `<data_dir>` (`library.sqlite3`, `launcher.lock`, `logs.json`, `logs/*.log` including `logs/desktop.log`, `update-check.log`, `update-error.log`, `update-blocked`, `agent.json`, `agent-runs/`, `reference.json`, `screenshots.json`, `screenshots.log`, `game-locks/`, `save-versions/`, `save-backups/`) `[src/library.rs:data_dir]`, `[src/logging.rs:Settings::save]`, `[desktop/ext/desktop-native/src/logs.rs:Logger::write]`, `[desktop/ext/desktop-native/src/updates.rs:Updates::check_update]`, `[src/bin/game-launcher-updater.rs:replace]`.
+- **Cloud Drive & external filesystem**: Syncs `<root>/GameLauncher/` (`game-launcher-library-v1`, `game-launcher-sessions-v1`, `Cheats/{Objects,Resources,Defaults,Authors,Settings}`, `saves/<shared_entry_id>`), writes PNG screenshots, migration exports, and prompt files `[src/drive.rs:sync_drive]`, `[src/library/sync.rs:EXCHANGE_DIRECTORY]`, `[src/library/cheat_sync.rs:sync_cheats_at]`, `[src/screenshots.rs:save_png]`, `[src/agent.rs:write_prompts]`.
+- **Processes & Win32 OS integration**: Spawns games, detached tracker workers (`CreateProcessW`), cheat tools (`ShellExecuteExW`), headless Agent CLI trees (Job Objects), `game-launcher-updater.exe`, `explorer.exe`, and `rundll32.exe`; reads/writes Windows Credential Manager (`GameLauncher/SteamGridDB`), Registry (CE/Windows version), global hotkeys, Windows Graphics Capture/D3D11, audio feedback (`PlaySoundW`), and modal `MessageBoxW` on panic `[src/session.rs:spawn_worker]`, `[src/library/tools.rs:shell::open]`, `[src/agent_run/run.rs:new_job]`, `[desktop/ext/desktop-native/src/covers.rs:configure_cover_key]`, `[src/screenshots/capture.rs:capture]`, `[desktop/ext/desktop-native/src/logs.rs:set_hook]`.
+- **Outbound network & release automation**: Performs HTTPS GET requests to SteamGridDB API/image CDNs and GitHub Releases (`latest.json`, update ZIPs); release scripts run `git`/`gh`/`cargo`/`nsh`, store DPAPI keys at `%LOCALAPPDATA%\GameLauncher\publish-key.dpapi`, and publish signed GitHub Releases `[desktop/ext/desktop-native/src/covers.rs:api_list]`, `[desktop/ext/desktop-native/src/updates.rs:download]`, `[scripts/publish.ps1:push]`, `[scripts/publish_common.ps1:$keyPath]`.
+
+## System Verification
+
+- Run: `cargo test --locked --workspace`
+- Run: `nsh test desktop`
+- Run: `cargo test --manifest-path desktop/ext/desktop-native/Cargo.toml`

@@ -17,18 +17,44 @@ nsh.json             "dependencies": { "desktop-native": { "path": "ext/desktop-
 
 ```sh
 nsh run                      # this machine's backend; --target windows, macos, linux, ...
-nsh check                    # type checks App.tsx against the declarations generated from the crate
+nsh check                    # type checks App.tsx and runs cargo check on the Rust crates
 nsh test                     # App.test.tsx and the other TSX tests, headless (cargo test in ext/<crate> for the Rust)
 nsh package --target windows # portable directory and ZIP in .nsh/out
 ```
 
-`nsh package --target windows` writes the runner, the bundle, `dxcompiler.dll` and its licenses to
-`.nsh/out/game-launcher-nsh/`. The portable release ZIP is assembled by `../scripts/build_release.ps1`, which adds the
-CLI, the updater, the release notes and the Agent prompt templates beside those files.
+`nsh package --target windows` writes the runner, `nsh/` (`app.json`, `bundle.nshc`, assets), `dxcompiler.dll` and its licenses
+to `.nsh/out/game-launcher-nsh/` (alongside `.iss` and `.zip`). The portable release ZIP (`target/packages/GameLauncher-<version>-windows-x64.zip`)
+is assembled by `../scripts/build_release.ps1`, which packages `target/nsh-package/game-launcher-nsh/` together with the CLI, the updater,
+`README.txt` (`docs/portable-release.txt`, setup/upgrade/usage instructions) and the Agent prompt templates (placed at archive root).
 
 `nsh` describes the crate's exports with a small program of the crate and builds the app's hosts with it linked in.
 TSX edits are hot updates; Rust edits rebuild and restart the app. The first build writes the crate's TypeScript
 declarations into `.nsh/types/desktop-native.d.ts`, doc comments included.
 
 Keep the `nsh-*` crate dependencies in `ext/desktop-native/Cargo.toml` at the version of the `nsh` CLI you run;
-`scripts/update_nsh.ps1` upgrades the CLI and realigns them.
+`../scripts/update_nsh.ps1` upgrades the CLI and realigns them.
+
+## Overview
+Root package of the `nsh` desktop application (`game-launcher-nsh`, `com.game-launcher.prototype`, v0.5.3). Bootstraps the native Rust core before mounting the main window shell and floating reference overlay window, and defines the Material 3 light/dark theme tokens and TypeScript configuration.
+
+## Interface
+- `App.tsx` — Root entry module (no exports); initializes `nativeDesktop()`, `restoreTheme()`, `nativeReference()`, and `nativeUpdates()`, then mounts `<MainWindow><Shell ... /></MainWindow>` alongside `<ReferenceScene ... />` `[App.tsx:mount]`, `[App.tsx:nativeDesktop]`, `[App.tsx:nativeReference]`, `[App.tsx:nativeUpdates]`
+- `nsh.json` — App manifest (`name: "game-launcher-nsh"`, `id: "com.game-launcher.prototype"`, `version: "0.5.3"`, `build: 1`), `theme.cssVars` (radius `"1rem"`, 39 light/dark CSS variables each), and local path dependency `"desktop-native": { "path": "ext/desktop-native" }` `[nsh.json:name]`, `[nsh.json:cssVars]`, `[nsh.json:desktop-native]`
+- `tsconfig.json` — Extends `./.nsh/tsconfig.json` and includes `**/*.ts` and `**/*.tsx` `[tsconfig.json:extends]`, `[tsconfig.json:include]`
+- Subdirectories:
+  - `src`: [./src/README.md](./src/README.md) — `nsh` TSX views, controllers, state helpers, and lazy `desktop-native` API wrappers.
+  - `ext`: [./ext/README.md](./ext/README.md) — Native Rust `nshm` extensions (`desktop-native`).
+
+## Invariants
+- `nativeDesktop()` must run before `mount()` creates the window so the launcher lock and updater trial check execute before UI creation `[App.tsx:nativeDesktop]`.
+- Closing `MainWindow` (`!event.open`) unconditionally calls `Application.quit()`; the reference window never keeps the app alive on its own `[App.tsx:onOpenChange]`.
+- Single module-scoped `reference` and `updates` controller instances are created once at startup and shared between `Shell` and `ReferenceScene` `[App.tsx:reference]`.
+- Light and dark `theme.cssVars` maps define identical 39-key sets (19 semantic tokens and 20 `md-sys-color-*` tokens) `[nsh.json:cssVars]`.
+
+## Side Effects
+- Synchronously calls `nativeDesktop()` at module load to initialize the native core and launcher lock `[App.tsx:nativeDesktop]`.
+- Fires unawaited `restoreTheme()`, `reference.start()` (registers global toggle hotkey), and `updates.start()` (checks updates when enabled, storage `"automatic-updates"` is readable and not `"off"`, and `result` is neither `"updated"` nor `"failed"`) at module load `[App.tsx:restoreTheme]`, `[App.tsx:reference.start]`, `[App.tsx:updates.start]`.
+- Mounts the desktop UI via `mount()` and terminates the app via `Application.quit()` when `MainWindow` closes `[App.tsx:mount]`, `[App.tsx:Application.quit]`.
+
+## Verification
+- Run: `nsh test desktop`
