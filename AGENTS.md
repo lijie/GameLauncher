@@ -22,3 +22,8 @@ Use the default role names for ticket statuses. See `docs/agents/triage-labels.m
 ### Domain docs
 
 This repo uses a single-context layout. See `docs/agents/domain.md` before exploring the codebase.
+
+### 语言约束
+
+* 优先使用中文回复我
+* 常用名词, 关键词或者习惯表达可以保留英文
