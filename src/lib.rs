@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod agent_run;
+pub mod guide;
 pub mod logging;
 pub mod prompts;
 pub mod reference;

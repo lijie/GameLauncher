@@ -1,4 +1,5 @@
-//! The six Agent prompt templates shipped with the release, and the fields the launcher fills.
+//! The Agent prompt templates shipped with the release (six cheat templates and two guide
+//! templates), and the fields the launcher fills.
 //!
 //! Each template is embedded from `docs/prompts/` at compile time and the same files ship in the
 //! release archive, so the GUI, the CLI and the packaged copy stay one source.
@@ -210,16 +211,48 @@ fn kind_label(kind: Kind) -> &'static str {
     }
 }
 
-/// A game name is only a hint: a title written with Chinese fills the Chinese name, anything else
-/// the English one. Both stay editable, since a translated title is not the store's name.
-pub fn name_field(fields: &mut Fields, title: &str) {
+pub const GUIDE_TEMPLATES: [Template; 2] = [
+    Template::new(
+        "create-game-guide",
+        include_str!("../docs/prompts/create-game-guide.md"),
+    ),
+    Template::new(
+        "update-game-guide",
+        include_str!("../docs/prompts/update-game-guide.md"),
+    ),
+];
+
+pub fn find_guide(id: &str) -> Option<&'static Template> {
+    GUIDE_TEMPLATES.iter().find(|t| t.id == id)
+}
+
+fn non_blank(value: &str) -> &str {
+    if value.trim().is_empty() {
+        UNKNOWN
+    } else {
+        value
+    }
+}
+
+fn split_title_cjk(title: &str) -> (&str, &str) {
     let cjk = title
         .chars()
         .any(|c| matches!(c as u32, 0x3400..=0x9FFF | 0xF900..=0xFAFF));
     if cjk {
-        fields.game_name_zh = title.into();
+        (title, "")
     } else {
-        fields.game_name = title.into();
+        ("", title)
+    }
+}
+
+/// A game name is only a hint: a title written with Chinese fills the Chinese name, anything else
+/// the English one. Both stay editable, since a translated title is not the store's name.
+pub fn name_field(fields: &mut Fields, title: &str) {
+    let (zh, en) = split_title_cjk(title);
+    if !zh.is_empty() {
+        fields.game_name_zh = zh.into();
+    } else {
+        fields.game_name = en.into();
     }
 }
 
@@ -256,9 +289,9 @@ pub fn resource_line(resource: &Resource, current: Option<&Version>) -> String {
 
 /// Replaces every known placeholder in one pass. An unknown placeholder is left as written, so a
 /// template edited by hand still reads as intended.
-pub fn fill(template: &Template, fields: &Fields) -> String {
-    let mut out = String::with_capacity(template.body.len() + 256);
-    let mut rest = template.body;
+fn fill_with<'a>(body: &str, lookup: impl Fn(&str) -> Option<&'a str>) -> String {
+    let mut out = String::with_capacity(body.len() + 256);
+    let mut rest = body;
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
@@ -266,7 +299,7 @@ pub fn fill(template: &Template, fields: &Fields) -> String {
             out.push_str(&rest[start..]);
             return out;
         };
-        match fields.value(&after[..end]) {
+        match lookup(&after[..end]) {
             Some(value) => out.push_str(value),
             None => out.push_str(&rest[start..start + 2 + end + 2]),
         }
@@ -274,6 +307,41 @@ pub fn fill(template: &Template, fields: &Fields) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Replaces every known placeholder in one pass. An unknown placeholder is left as written, so a
+/// template edited by hand still reads as intended.
+pub fn fill(template: &Template, fields: &Fields) -> String {
+    fill_with(template.body, |name| fields.value(name))
+}
+
+/// Fills a game-guide template without mirroring a full cheat form struct.
+pub fn fill_guide(
+    template: &Template,
+    title: &str,
+    game_id: i64,
+    cli_command: &str,
+    user_feedback: Option<&str>,
+) -> String {
+    let (zh, en) = split_title_cjk(title);
+    let game_name_zh = non_blank(zh);
+    let game_name = non_blank(en);
+    let game_id = game_id.to_string();
+    let cli = if cli_command.trim().is_empty() {
+        "game-launcher"
+    } else {
+        cli_command.trim()
+    };
+    let feedback = user_feedback.map(non_blank).unwrap_or(UNKNOWN);
+    fill_with(template.body, |name| match name {
+        "gameNameZh" => Some(game_name_zh),
+        "gameName" => Some(game_name),
+        "gameVersion" => Some(UNKNOWN),
+        "gameId" => Some(game_id.as_str()),
+        "cliCommand" => Some(cli),
+        "userFeedback" => Some(feedback),
+        _ => None,
+    })
 }
 
 /// Every placeholder a template uses, in the order it appears.
@@ -379,5 +447,83 @@ mod tests {
             ]
         );
         assert!(find("missing").is_none());
+    }
+
+    #[test]
+    fn guide_templates_have_unique_ids_known_placeholders_and_clean_fills() {
+        let ids: Vec<_> = GUIDE_TEMPLATES.iter().map(|t| t.id).collect();
+        for (i, id) in ids.iter().enumerate() {
+            assert!(!ids[..i].contains(id), "{id}");
+        }
+        assert_eq!(ids, ["create-game-guide", "update-game-guide"]);
+        assert!(find_guide("missing").is_none());
+        assert!(find_guide("find-game-cheats").is_none());
+
+        let create = find_guide("create-game-guide").unwrap();
+        let update = find_guide("update-game-guide").unwrap();
+        assert!(!create.title().is_empty());
+        assert!(!update.title().is_empty());
+        assert_eq!(create.file(), "create-game-guide.md");
+        assert_eq!(update.file(), "update-game-guide.md");
+        assert_eq!(
+            placeholders(create.body),
+            ["gameNameZh", "gameName", "gameVersion", "gameId", "cliCommand"]
+        );
+        assert_eq!(
+            placeholders(update.body),
+            [
+                "gameNameZh",
+                "gameName",
+                "gameVersion",
+                "gameId",
+                "cliCommand",
+                "userFeedback",
+            ]
+        );
+
+        let cli = r"C:\Apps\GameLauncher\game-launcher.exe";
+        let create_text = fill_guide(create, "皇家骑士团：重生", 42, cli, None);
+        assert!(!create_text.contains("{{"), "create leftover placeholder");
+        assert!(create_text.contains("游戏中文名：皇家骑士团：重生"));
+        assert!(create_text.contains(&format!("游戏英文名：{UNKNOWN}")));
+        assert!(create_text.contains(&format!("已知游戏版本：{UNKNOWN}")));
+        assert!(create_text.contains("本机游戏 ID：42"));
+        assert!(create_text.contains(&format!("{cli} guide validate --file <path>")));
+        assert!(create_text.contains(&format!("{cli} guide import --game 42 --file <path>")));
+
+        let update_default = fill_guide(update, "Tactics Ogre: Reborn", 7, "   ", None);
+        assert!(!update_default.contains("{{"), "update default leftover placeholder");
+        assert!(update_default.contains(&format!("游戏中文名：{UNKNOWN}")));
+        assert!(update_default.contains("游戏英文名：Tactics Ogre: Reborn"));
+        assert!(update_default.contains(&format!("已知游戏版本：{UNKNOWN}")));
+        assert!(update_default.contains("CLI 命令：game-launcher"));
+        assert!(update_default.contains("game-launcher guide export --game 7 --out <path>"));
+        assert!(update_default.contains(&format!("玩家反馈：{UNKNOWN}")));
+
+        let update_blank_feedback =
+            fill_guide(update, "Tactics Ogre: Reborn", 7, "", Some("  \n "));
+        assert!(update_blank_feedback.contains(&format!("玩家反馈：{UNKNOWN}")));
+
+        let update_with_feedback = fill_guide(
+            update,
+            "   ",
+            99,
+            "game-launcher.exe",
+            Some("第 2 章酒馆 NPC 对话条件有误"),
+        );
+        assert!(update_with_feedback.contains(&format!("游戏中文名：{UNKNOWN}")));
+        assert!(update_with_feedback.contains(&format!("游戏英文名：{UNKNOWN}")));
+        assert!(update_with_feedback.contains("玩家反馈：第 2 章酒馆 NPC 对话条件有误"));
+        assert!(update_with_feedback.contains("game-launcher.exe guide import --game 99 --file <path>"));
+
+        // Verify name_field keeps CJK / non-CJK split behavior unchanged.
+        let mut zh_fields = Fields::default();
+        name_field(&mut zh_fields, "皇家骑士团");
+        assert_eq!(zh_fields.game_name_zh, "皇家骑士团");
+        assert_eq!(zh_fields.game_name, "");
+        let mut en_fields = Fields::default();
+        name_field(&mut en_fields, "Tactics Ogre");
+        assert_eq!(en_fields.game_name_zh, "");
+        assert_eq!(en_fields.game_name, "Tactics Ogre");
     }
 }
