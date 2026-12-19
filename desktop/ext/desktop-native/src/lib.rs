@@ -845,13 +845,16 @@ impl Desktop {
     }
 
     /// Installs a prepared update; `false` while a game or another copy is running.
+    ///
+    /// Returns `true` once the updater worker is started. The caller then quits
+    /// the app (TS: `Application.quit()`): the shell's exclusive lock on
+    /// `launcher.lock` has to go before the worker can replace the files. This
+    /// cannot quit from here: a synchronous class method runs in the JS call,
+    /// where the core's reactive runtime is not entered.
     pub fn install_update(&self) -> Result<bool, String> {
         match self.updates.install(&self.directory)? {
             updates::Installed::Busy => Ok(false),
-            updates::Installed::Started => {
-                nsh_core::element::desktop::quit();
-                Ok(true)
-            }
+            updates::Installed::Started => Ok(true),
         }
     }
 

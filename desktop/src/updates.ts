@@ -4,6 +4,7 @@
  * for an idle moment before installing, and the log-level controls beside it.
  */
 import { appInfo, signal, Storage } from "nsh";
+import { Application } from "nsh/desktop";
 import { errorText } from "./launch";
 import { nativeLogsApi, type LogsApi } from "./logs-api";
 import { nativeUpdatesApi, type UpdatesApi } from "./updates-api";
@@ -152,8 +153,13 @@ export function createUpdatesController(
         }
         return;
       }
+      if (installed) {
+        // The updater worker replaces the files once the launcher exits:
+        // quit now so it can take the launcher lock.
+        Application.quit();
+        return;
+      }
       if (generation !== loopGeneration) return;
-      if (installed) return;
       installing.set(false);
       show("正在等待游玩会话或其他窗口结束");
       await delay(15_000);

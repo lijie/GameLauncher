@@ -146,6 +146,35 @@ test("a manual check shows download progress and installs the ready update at on
   await app.waitUntil(() => hasText(app, "installUpdate"));
 });
 
+test("a successful install quits the launcher so the updater can take the lock", async () => {
+  const app = await openSettings({
+    storage: off,
+    updates: { next: "0.5.0", install: true },
+  });
+  await app.waitFor("id:check-update");
+  await app.press("id:check-update");
+  await app.waitUntil(() => app.shows("id:install-update"));
+  expect(app.quit()).toBe(false);
+  await app.press("id:install-update");
+  await app.waitUntil(() => hasText(app, "installUpdate"));
+  await app.waitUntil(() => app.quit());
+  expect(app.quit()).toBe(true);
+});
+
+test("a busy install leaves the launcher running", async () => {
+  const app = await openSettings({
+    storage: off,
+    updates: { next: "0.5.0", install: false },
+  });
+  await app.waitFor("id:check-update");
+  await app.press("id:check-update");
+  await app.waitUntil(() => app.shows("id:install-update"));
+  await app.press("id:install-update");
+  await app.waitUntil(() => hasText(app, "installUpdate"));
+  await app.waitUntil(() => app.shows("id:update-status >> text:正在等待游玩会话或其他窗口结束"));
+  expect(app.quit()).toBe(false);
+});
+
 test("an idle app installs a ready update after the delay", async () => {
   const app = await openSettings({
     storage: off,
