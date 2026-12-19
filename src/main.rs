@@ -18,9 +18,9 @@ struct Cli {
     /// Write records to this log file. The launcher passes one to the workers it starts.
     #[arg(long, global = true)]
     log_file: Option<PathBuf>,
-    /// Log level: off, error, warn, info or debug.
-    #[arg(long, global = true, default_value = "info")]
-    log_level: String,
+    /// Log level: off, error, warn, info or debug. Falls back to GAME_LAUNCHER_LOG, then info.
+    #[arg(long, global = true)]
+    log_level: Option<String>,
     #[command(subcommand)]
     command: Action,
 }
@@ -481,13 +481,23 @@ fn main() -> Result<ExitCode> {
     }
 }
 
+fn resolve_log_level(
+    flag: Option<&str>,
+    env: Option<game_launcher::logging::Level>,
+) -> game_launcher::logging::Level {
+    flag.and_then(game_launcher::logging::Level::parse)
+        .or(env)
+        .unwrap_or(game_launcher::logging::Level::Info)
+}
+
 fn install_logging(cli: &Cli) {
     let Some(file) = cli.log_file.clone().or_else(game_launcher::logging::env_file) else {
         return;
     };
-    let level = game_launcher::logging::Level::parse(&cli.log_level)
-        .or_else(game_launcher::logging::env_level)
-        .unwrap_or(game_launcher::logging::Level::Info);
+    let level = resolve_log_level(
+        cli.log_level.as_deref(),
+        game_launcher::logging::env_level(),
+    );
     if let Err(error) = game_launcher::logging::install(&file, level) {
         eprintln!("日志不可用 · {error:#}");
     }
@@ -776,4 +786,30 @@ fn dispatch(command: Action, directory: PathBuf) -> Result<ExitCode> {
         Action::TrackTool { id, receipt } => track_tool(&std::env::current_dir()?, id, &receipt)?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use game_launcher::logging::Level;
+
+    #[test]
+    fn cli_without_log_level_leaves_flag_unset() {
+        let cli = Cli::try_parse_from(["game-launcher", "list"]).unwrap();
+        assert_eq!(cli.log_level, None);
+    }
+
+    #[test]
+    fn resolve_log_level_prefers_flag_then_env_then_info() {
+        assert_eq!(resolve_log_level(None, Some(Level::Debug)), Level::Debug);
+        assert_eq!(
+            resolve_log_level(Some("warn"), Some(Level::Debug)),
+            Level::Warn
+        );
+        assert_eq!(resolve_log_level(None, None), Level::Info);
+        assert_eq!(
+            resolve_log_level(Some("invalid"), Some(Level::Error)),
+            Level::Error
+        );
+    }
 }

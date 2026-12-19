@@ -6,7 +6,9 @@ use super::run::LOG;
 use anyhow::Result;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 /// The package an Agent is asked to leave at the root of its run directory.
 pub const MANIFEST: &str = "manifest.json";
@@ -121,7 +123,9 @@ const SEARCH_DEPTH: usize = 2;
 /// levels below. Links are not followed, so nothing outside the run directory is taken.
 pub fn locate_manifest(run_dir: &Path) -> Located {
     let expected = run_dir.join(MANIFEST);
-    if expected.is_file() {
+    if fs::symlink_metadata(&expected).is_ok_and(|meta| {
+        meta.file_type().is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    }) {
         return Located::Found(expected);
     }
     // The run directory always exists while a run is being judged; if it cannot be listed, say so
@@ -474,6 +478,37 @@ mod tests {
                 assert!(!reason.is_empty());
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_symlink_or_reparse_point_root_manifest_is_not_followed() {
+        let outside = tempfile::tempdir().unwrap();
+        let target = touch(&outside.path().join("manifest.json"));
+        let run = tempfile::tempdir().unwrap();
+        let link = run.path().join("manifest.json");
+        match std::os::windows::fs::symlink_file(&target, &link) {
+            Ok(()) => {
+                let located = locate_manifest(run.path());
+                assert_ne!(located, Located::Found(link));
+            }
+            Err(error) if error.raw_os_error() == Some(1314) => {
+                // Unprivileged Windows environment without Developer Mode cannot create symlinks;
+                // verify non-regular directory junctions still fail the root fast path.
+                let nested_target = outside.path().join("dir");
+                touch(&nested_target.join("manifest.json"));
+                let junction = run.path().join("manifest.json");
+                let status = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&junction)
+                    .arg(&nested_target)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                let located = locate_manifest(run.path());
+                assert_ne!(located, Located::Found(junction));
+            }
+            Err(error) => panic!("unexpected symlink error: {error}"),
         }
     }
 }

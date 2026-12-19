@@ -62,9 +62,8 @@ pub fn save_status(data: &Path, game: i64) -> Result<SaveStatus> {
     let details = library.game_details(game)?;
     let root = library.drive_root()?;
     let state = library.save_state(game)?;
-    let mut versions =
+    let versions =
         list_save_versions_with_paths(&version_folders(&library, data, game, SaveSource::Local)?)?;
-    versions.sort_unstable_by(|(a, _), (b, _)| a.newest_first(b));
     let directory = root
         .as_deref()
         .map(|root| drive::cloud_folder(&library, root, game))
@@ -168,6 +167,7 @@ fn list_save_versions_with_paths(folders: &[PathBuf]) -> Result<Vec<(SaveVersion
                 .map(|version| (version, folder.clone())),
         );
     }
+    versions.sort_by(|(a, _), (b, _)| a.newest_first(b));
     Ok(versions)
 }
 
@@ -558,4 +558,33 @@ pub(crate) fn prepare_for_launch(
         versions,
         heads,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_save_versions_with_paths_sorts_globally_newest_first() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        for (dir, name) in [
+            (a.path(), "v2_100_00000000000000000000000000000001_PC.zip"),
+            (a.path(), "v2_300_00000000000000000000000000000003_PC.zip"),
+            (b.path(), "v2_200_00000000000000000000000000000002_PC.zip"),
+            (b.path(), "v2_400_00000000000000000000000000000004_PC.zip"),
+        ] {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        let listed = list_save_versions_with_paths(&[a.path().to_owned(), b.path().to_owned()])
+            .unwrap();
+        let times: Vec<u64> = listed.iter().map(|(v, _)| v.created_unix_ms).collect();
+        assert_eq!(times, vec![400, 300, 200, 100]);
+        let upload_order: Vec<u64> = listed
+            .into_iter()
+            .rev()
+            .map(|(v, _)| v.created_unix_ms)
+            .collect();
+        assert_eq!(upload_order, vec![100, 200, 300, 400]);
+    }
 }
