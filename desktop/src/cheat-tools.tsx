@@ -3,7 +3,7 @@ import { Button, Input } from "nsh/base";
 import type { CheatEngine, CheatsApi, TrustReview } from "./cheats-api";
 import type { Item, Timing, Version } from "./cheat-library";
 import {
-  cardClass,
+  cardRecipe,
   Choice,
   columnClass,
   multiInput,
@@ -47,6 +47,7 @@ export function CeSettings(props: { api: CheatsApi }) {
   const error = signal("");
   const busy = signal(false);
   const open = () => sectionOpen("ce-settings");
+  const card = () => cardRecipe();
 
   async function run(task: () => Promise<CheatEngine | null>) {
     busy.set(true);
@@ -77,7 +78,15 @@ export function CeSettings(props: { api: CheatsApi }) {
   };
 
   return (
-    <View class={cardClass}>
+    <View
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <Button
         testID="ce-toggle"
         selected={open()}
@@ -254,9 +263,18 @@ export function ToolPanel(props: {
     return result.trusted ? "本机已信任此内容" : "本机尚未信任此内容，请核对后确认";
   };
   const ids = () => ({ resource: props.item.id, version: props.version.id });
+  const card = () => cardRecipe();
 
   return (
-    <View class={cardClass}>
+    <View
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <Button
         testID="tool-panel-toggle"
         selected={open()}

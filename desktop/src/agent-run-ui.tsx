@@ -17,7 +17,7 @@ import {
 } from "./agent-run";
 import { copyText } from "./cheat-clipboard";
 import {
-  cardClass,
+  cardRecipe,
   columnClass,
   rowClass,
   Section,
@@ -56,6 +56,7 @@ export function AgentSettings(props: { api: CheatsApi }) {
     });
   });
 
+  const card = () => cardRecipe();
   const saved = () => {
     const current = template();
     return !!current && current.command === command() && !current.example;
@@ -94,7 +95,16 @@ export function AgentSettings(props: { api: CheatsApi }) {
 
   return (
     <Section testID="agent-settings-toggle" stateKey="agent-settings" title={title()}>
-      <View testID="agent-settings" class={cardClass}>
+      <View
+        testID="agent-settings"
+        class={card().class}
+        style={card().style}
+        hoverStyle={card().hoverStyle}
+        activeStyle={card().activeStyle}
+        focusStyle={card().focusStyle}
+        focusVisibleStyle={card().focusVisibleStyle}
+        disabledStyle={card().disabledStyle}
+      >
         <Text class="text-sm text-muted-foreground">
           {"启动器按这个模板拉起外部 Agent，不内置模型、不保存密钥。{prompt} 会替换成提示词文件的绝对路径；没有占位符时提示词经标准输入传入。命令不经过 shell，&、|、> 都按普通字符处理。"}
         </Text>
@@ -280,6 +290,7 @@ export function RunPanel(props: {
   onImport: (manifest: string) => void;
 }) {
   const run = props.run;
+  const card = () => cardRecipe();
 
   // Opening the panel for a game with no run at all fills its prompt straight away, so the whole
   // command line is on screen before 「运行」 is pressed. A summary already there is left alone.
@@ -295,7 +306,18 @@ export function RunPanel(props: {
 
   if (!props.game) {
     return (
-      <View testID="run-panel" class={cardClass} role="group" accessibilityLabel="代跑">
+      <View
+        testID="run-panel"
+        class={card().class}
+        style={card().style}
+        hoverStyle={card().hoverStyle}
+        activeStyle={card().activeStyle}
+        focusStyle={card().focusStyle}
+        focusVisibleStyle={card().focusVisibleStyle}
+        disabledStyle={card().disabledStyle}
+        role="group"
+        accessibilityLabel="代跑"
+      >
         <Text class="text-sm text-muted-foreground">
           代跑针对单款游戏。请先在游戏库里选择一款游戏，再从它的金手指页运行。
         </Text>
@@ -315,7 +337,18 @@ export function RunPanel(props: {
   };
 
   return (
-    <View testID="run-panel" class={cardClass} role="group" accessibilityLabel="代跑">
+    <View
+      testID="run-panel"
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+      role="group"
+      accessibilityLabel="代跑"
+    >
       <View class={rowClass}>
         <View testID="run-heading">
           <Text class="text-sm font-medium text-foreground">

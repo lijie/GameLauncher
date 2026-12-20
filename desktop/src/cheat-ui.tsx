@@ -1,10 +1,27 @@
 import { signal, Text, View, type JSX } from "nsh";
 import { AlertDialog, Button, Select } from "nsh/base";
 import { secondaryButton } from "./library-styles";
+import { useSurfaceMode, type SkinRecipe } from "./skins";
+import { activeSkin } from "./theme";
 
 /** Class strings the cheat page's cards, chips and inputs share (Material 3). */
 export const cardClass =
   "flex flex-col gap-3 rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel p-5";
+
+/** Reactive card/plaque recipe following the active skin and `SurfaceContext` (call inside JSX props). */
+export function cardRecipe(extra?: string): SkinRecipe {
+  const skin = activeSkin();
+  if (!skin) {
+    return { class: extra ? `${cardClass} ${extra}` : cardClass };
+  }
+  const mode = useSurfaceMode();
+  const base = skin.recipes.plaque(mode);
+  const layoutClass = "flex flex-col gap-3 rounded-3xl p-5";
+  return {
+    ...base,
+    class: [layoutClass, base.class, extra].filter(Boolean).join(" "),
+  };
+}
 export const rowClass = "flex flex-row flex-wrap items-center gap-2";
 export const columnClass = "flex flex-col gap-3";
 export const smallButton =

@@ -1,5 +1,5 @@
-import { Scroll, signal, Text, View } from "nsh";
-import { Button, Toggle, ToggleGroup } from "nsh/base";
+import { reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { Button, Checkbox, Toggle, ToggleGroup } from "nsh/base";
 import { AboutUpdatesSection } from "./about-updates";
 import { AppTopBar, type Page } from "./app-top-bar";
 import { CoverSettingsSection } from "./cover-settings";
@@ -10,63 +10,122 @@ import { secondaryButton } from "./library-styles";
 import { ScreenshotSettingsPanel } from "./screenshot-settings";
 import { driveConfiguredMessage } from "./saves";
 import { nativeSavesApi, type DriveSettings, type SavesApi } from "./saves-api";
-import { chooseTheme, themeChoice, type ThemeChoice } from "./theme";
+import { appearanceOptions, useSurfaceMode } from "./skins";
+import { motionPaused, setMotionPaused } from "./skins/motion-controller";
+import { activeSkin, chooseTheme, themeChoice } from "./theme";
 import { nativeUpdates, type UpdatesController } from "./updates";
-
-const themes: { choice: ThemeChoice; label: string }[] = [
-  { choice: "light", label: "浅色" },
-  { choice: "dark", label: "深色" },
-  { choice: "system", label: "跟随系统" },
-];
 
 /** A settings section: a large M3 card on the panel surface. */
 function SettingsCard(props: { testID?: string; title: string; children?: import("nsh").JSX.Element }) {
+  const plaque = () => activeSkin()?.recipes.plaque(useSurfaceMode()) ?? null;
+  const titleRecipe = () => activeSkin()?.recipes.displayTitle() ?? null;
   return (
     <View
       testID={props.testID}
-      class="flex flex-col gap-3 rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel p-6"
+      class={
+        plaque()
+          ? ["flex flex-col gap-3 rounded-3xl p-6", plaque()!.class].filter(Boolean).join(" ")
+          : "flex flex-col gap-3 rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel p-6"
+      }
+      style={plaque()?.style}
+      hoverStyle={plaque()?.hoverStyle}
+      activeStyle={plaque()?.activeStyle}
+      focusStyle={plaque()?.focusStyle}
+      focusVisibleStyle={plaque()?.focusVisibleStyle}
+      disabledStyle={plaque()?.disabledStyle}
     >
-      <Text class="text-base font-semibold text-md-sys-color-on-surface">{props.title}</Text>
+      <Text
+        class={["text-base font-semibold text-md-sys-color-on-surface", titleRecipe()?.class]
+          .filter(Boolean)
+          .join(" ")}
+        style={titleRecipe()?.style}
+      >
+        {props.title}
+      </Text>
       {props.children}
     </View>
   );
 }
 
-/** The appearance choice: light, dark or the system's. */
+/** The appearance choice: base light/dark/system modes alongside built-in skins. */
 function AppearanceSection() {
+  const hasAnimatedBackdrop = () => activeSkin()?.hasAnimatedBackdrop === true;
+  const motionChecked = () => !motionPaused() && !reduceMotion();
   return (
-    <View class="flex flex-col gap-2">
-      <Text class="text-sm text-md-sys-color-on-surface-variant">选择浅色、深色，或跟随系统的外观。</Text>
+    <View class="flex flex-col gap-3">
+      <Text class="text-sm text-md-sys-color-on-surface-variant">
+        选择浅色、深色、跟随系统或内置皮肤；此设置仅保存在本机，不同步。
+      </Text>
       <ToggleGroup
         axis="horizontal"
         accessibilityLabel="外观"
-        class="flex flex-row self-start rounded-full border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low p-1"
+        class="flex flex-row flex-wrap self-start gap-1.5 rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low p-1.5"
       >
-        {themes.map(({ choice, label }) => (
-          <Toggle
-            testID={"theme-" + choice}
-            pressed={themeChoice() === choice}
-            onChange={() => chooseTheme(choice)}
-            class={
-              "h-9 flex-row items-center rounded-full px-4 " +
-              (themeChoice() === choice
-                ? "bg-md-sys-color-secondary-container"
-                : "hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12")
-            }
-          >
-            <Text
+        {appearanceOptions.map((option) => {
+          const pressed = () => themeChoice() === option.id;
+          return (
+            <Toggle
+              testID={"theme-" + option.id}
+              pressed={pressed()}
+              onChange={() => chooseTheme(option.id)}
               class={
-                "text-sm font-medium " +
-                (themeChoice() === choice
-                  ? "text-md-sys-color-on-secondary-container"
-                  : "text-md-sys-color-on-surface-variant")
+                "flex-row items-center gap-2.5 rounded-2xl px-3.5 py-2 " +
+                (pressed()
+                  ? "bg-md-sys-color-secondary-container"
+                  : "hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12")
               }
             >
-              {label}
-            </Text>
-          </Toggle>
-        ))}
+              <View class="flex flex-row overflow-hidden rounded-full border border-md-sys-color-outline-variant">
+                {option.previewColors.map((hex) => (
+                  <View class="h-4 w-2.5" style={{ backgroundColor: hex }} />
+                ))}
+              </View>
+              <View class="flex flex-col items-start">
+                <Text
+                  class={
+                    "text-sm font-medium leading-tight " +
+                    (pressed()
+                      ? "text-md-sys-color-on-secondary-container"
+                      : "text-md-sys-color-on-surface")
+                  }
+                >
+                  {option.label}
+                </Text>
+                <Text class="text-[11px] leading-tight text-md-sys-color-on-surface-variant">
+                  {option.subtitle}
+                </Text>
+              </View>
+            </Toggle>
+          );
+        })}
       </ToggleGroup>
+      <If when={hasAnimatedBackdrop()}>
+        <View class="flex flex-row flex-wrap items-center gap-3 pt-1">
+          <Checkbox
+            testID="skin-motion-toggle"
+            checked={motionChecked()}
+            disabled={reduceMotion()}
+            onChange={(event) => setMotionPaused(!event.checked)}
+            class="flex-row items-center gap-2 disabled:opacity-60"
+            indicatorClass="h-4 w-4 items-center justify-center rounded border border-md-sys-color-outline bg-md-sys-color-card-selected checked:border-md-sys-color-primary checked:bg-md-sys-color-primary"
+            indicator={
+              <If when={motionChecked()}>
+                <Text class="text-[10px] font-bold text-md-sys-color-on-primary">✓</Text>
+              </If>
+            }
+          >
+            <Text class="text-sm text-md-sys-color-on-surface">启用背景动效</Text>
+          </Checkbox>
+          <If when={reduceMotion()}>
+            <Text
+              testID="skin-motion-reduce-note"
+              class="text-xs text-md-sys-color-on-surface-variant"
+            >
+              已随系统「减弱动态效果」设置暂停
+            </Text>
+          </If>
+        </View>
+      </If>
     </View>
   );
 }

@@ -3,7 +3,7 @@ import { Button, Input } from "nsh/base";
 import { AppDialog as Dialog } from "./app-dialog";
 import type { CoversApi } from "./covers-api";
 import { errorText } from "./launch";
-import { dialogClass, inputClass, primaryButton, secondaryButton } from "./library-styles";
+import { dialogClass, inputClass, primaryButtonRecipe, secondaryButton } from "./library-styles";
 
 /** The online-cover settings dialog: save or clear the SteamGridDB API key. */
 export function CoverSettingsDialog(props: {
@@ -17,6 +17,7 @@ export function CoverSettingsDialog(props: {
   const configured = signal(props.configured);
   const error = signal("");
   const busy = signal(false);
+  const primary = () => primaryButtonRecipe();
   let alive = true;
 
   effect(() => {
@@ -69,7 +70,6 @@ export function CoverSettingsDialog(props: {
         if (!event.open && !busy()) props.onClose();
       }}
       class={dialogClass}
-      backdropClass="bg-black/40"
       closeOnBackdropPress={false}
     >
       <View class="flex flex-col gap-3">
@@ -132,7 +132,13 @@ export function CoverSettingsDialog(props: {
             testID="cover-key-save"
             disabled={busy() || key().trim() === ""}
             onPress={() => void save(key())}
-            class={primaryButton}
+            class={primary().class}
+            style={primary().style}
+            hoverStyle={primary().hoverStyle}
+            activeStyle={primary().activeStyle}
+            focusStyle={primary().focusStyle}
+            focusVisibleStyle={primary().focusVisibleStyle}
+            disabledStyle={primary().disabledStyle}
           >
             保存
           </Button>

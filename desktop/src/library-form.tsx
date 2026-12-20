@@ -24,7 +24,7 @@ import { CoverSettingsDialog } from "./cover-settings";
 import { formatArguments, nameMatches, parseArguments } from "./format";
 import { errorText } from "./launch";
 import type { LibraryApi, PathKind } from "./library-api";
-import { dialogClass, inputClass, primaryButton, secondaryButton } from "./library-styles";
+import { dialogClass, inputClass, primaryButtonRecipe, secondaryButton } from "./library-styles";
 import { checkDrive, linkInstallationItems, linkMessage } from "./saves";
 import type { InstallationChoice, SavesApi } from "./saves-api";
 
@@ -50,6 +50,7 @@ export function EntryPickerDialog(props: {
   onLinked?: (message: string, archived: boolean) => void;
 }) {
   const linking = Boolean(props.linkSource);
+  const primary = () => primaryButtonRecipe();
   const query = signal(props.linkSource?.title ?? "");
   const candidates = signal<EntryCandidate[]>([]);
   const loading = signal(true);
@@ -174,7 +175,6 @@ export function EntryPickerDialog(props: {
         if (!event.open && !loading() && !busy()) props.onCancel();
       }}
       class={dialogClass}
-      backdropClass="bg-black/40"
     >
       <View class="flex flex-col gap-3">
         <View testID="entry-picker-heading">
@@ -261,7 +261,13 @@ export function EntryPickerDialog(props: {
               testID="entry-create"
               disabled={loading() || busy()}
               onPress={() => props.onCreate(query().trim())}
-              class={primaryButton}
+              class={primary().class}
+              style={primary().style}
+              hoverStyle={primary().hoverStyle}
+              activeStyle={primary().activeStyle}
+              focusStyle={primary().focusStyle}
+              focusVisibleStyle={primary().focusVisibleStyle}
+              disabledStyle={primary().disabledStyle}
             >
               新建游戏条目
             </Button>
@@ -271,7 +277,13 @@ export function EntryPickerDialog(props: {
               testID="entry-link"
               disabled={!canLink()}
               onPress={() => void link()}
-              class={primaryButton}
+              class={primary().class}
+              style={primary().style}
+              hoverStyle={primary().hoverStyle}
+              activeStyle={primary().activeStyle}
+              focusStyle={primary().focusStyle}
+              focusVisibleStyle={primary().focusVisibleStyle}
+              disabledStyle={primary().disabledStyle}
             >
               关联到所选条目
             </Button>
@@ -358,6 +370,7 @@ export function GameFormDialog(props: {
   onLoadError: (message: string) => void;
 }) {
   const coversApi = props.covers ?? nativeCoversApi();
+  const primary = () => primaryButtonRecipe();
   const game = props.target.game;
   const reuse = props.target.reuse;
   const mode: CoverMode = reuse ? "reuse" : game ? "edit" : "add";
@@ -759,7 +772,6 @@ export function GameFormDialog(props: {
         if (!event.open && !saving() && !picking()) props.onCancel();
       }}
       class={dialogClass}
-      backdropClass="bg-black/40"
       closeOnBackdropPress={false}
     >
       <View class="flex flex-col gap-3">
@@ -942,7 +954,18 @@ export function GameFormDialog(props: {
               {originalHasCover() ? "保留原封面并保存" : "不带封面保存"}
             </Button>
           </If>
-          <Button testID="save-game" disabled={fieldsDisabled()} onPress={() => void save()} class={primaryButton}>
+          <Button
+            testID="save-game"
+            disabled={fieldsDisabled()}
+            onPress={() => void save()}
+            class={primary().class}
+            style={primary().style}
+            hoverStyle={primary().hoverStyle}
+            activeStyle={primary().activeStyle}
+            focusStyle={primary().focusStyle}
+            focusVisibleStyle={primary().focusVisibleStyle}
+            disabledStyle={primary().disabledStyle}
+          >
             {saveLabel()}
           </Button>
         </View>
@@ -957,7 +980,6 @@ export function GameFormDialog(props: {
           if (!event.open) pickerOpen.set(false);
         }}
         class={dialogClass}
-        backdropClass="bg-black/40"
         closeOnBackdropPress={false}
       >
         <View class="flex flex-col gap-3">

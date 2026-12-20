@@ -2,19 +2,25 @@ import { mount, signal } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Shell } from "./src/shell";
 import { MainWindow } from "./src/main-window";
-import { restoreTheme } from "./src/theme";
+import { bindThemeLogger, restoreTheme } from "./src/theme";
+import { restoreMotionPreference } from "./src/skins/motion-controller";
 import { nativeUpdates } from "./src/updates";
 import { nativeReference } from "./src/reference-controller";
 import { ReferenceScene } from "./src/reference-window";
 import { nativeGuideApi } from "./src/guide-api";
 import { GuideScene } from "./src/guide-window";
 import { nativeDesktop } from "./src/desktop-client";
+import { nativeLogsApi } from "./src/logs-api";
 
 // Open the native core first: the launcher lock and the updater's trial check happen before the
 // window exists, as the Tauri shell did in its `main`.
 nativeDesktop();
 
+const logsApi = nativeLogsApi();
+bindThemeLogger(logsApi.uiLog);
+
 void restoreTheme();
+void restoreMotionPreference();
 
 const reference = nativeReference();
 // Register the saved global toggle key once at launch, even while the window is hidden.
@@ -47,6 +53,7 @@ mount(() => (
         apis={{ guide: guideApi }}
         openGuide={openGuide}
         guideRevision={guideRevision}
+        motionLogger={logsApi}
       />
     </MainWindow>
     <ReferenceScene controller={reference} />

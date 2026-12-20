@@ -3,7 +3,7 @@ import { Button, Select } from "nsh/base";
 import { AppDialog as Dialog } from "./app-dialog";
 import type { SaveSource, SaveStatus, SaveVersion } from "desktop-native";
 import { errorText } from "./launch";
-import { dialogClass, primaryButton, secondaryButton } from "./library-styles";
+import { dialogClass, primaryButtonRecipe, secondaryButton } from "./library-styles";
 import type { GameSummary } from "./library-types";
 import {
   saveActions,
@@ -45,6 +45,7 @@ export function SaveDialog(props: {
   const versions = signal<SaveVersion[]>([]);
   const choicesOpen = signal(false);
   const selected = signal("");
+  const primary = () => primaryButtonRecipe();
   let alive = true;
 
   const actions = (): SaveActions => (status() ? saveActions(status()!) : noActions);
@@ -186,7 +187,6 @@ export function SaveDialog(props: {
         if (!event.open) props.onClose();
       }}
       class={dialogClass}
-      backdropClass="bg-black/40"
     >
       <View class="flex flex-col gap-3">
         <View testID="save-heading">
@@ -285,7 +285,13 @@ export function SaveDialog(props: {
                   testID="save-restore-launch"
                   disabled={busy() || selected() === ""}
                   onPress={restore}
-                  class={primaryButton}
+                  class={primary().class}
+                  style={primary().style}
+                  hoverStyle={primary().hoverStyle}
+                  activeStyle={primary().activeStyle}
+                  focusStyle={primary().focusStyle}
+                  focusVisibleStyle={primary().focusVisibleStyle}
+                  disabledStyle={primary().disabledStyle}
                 >
                   恢复所选版本并启动
                 </Button>

@@ -13,7 +13,7 @@ import {
 } from "./cheat-import";
 import { kinds, label } from "./cheat-library";
 import {
-  cardClass,
+  cardRecipe,
   Choice,
   columnClass,
   Field,
@@ -30,6 +30,7 @@ const blank = (): TextEntry => ({ category: "", name: "", content: "", usage: ""
 /** Text cheats are only shown and copied. Unedited entries keep their exact original text. */
 export function TextEditor(props: { entries: TextEntry[]; onChange: (entries: TextEntry[]) => void }) {
   const batch = signal<string | null>(null);
+  const card = () => cardRecipe();
   const category = signal<string | null>(null);
   // Indexes into `entries`; cleared on every structural change or filter change.
   const selected = signal<number[]>([]);
@@ -175,7 +176,16 @@ export function TextEditor(props: { entries: TextEntry[]; onChange: (entries: Te
       {props.entries.map(
         (entry, i) =>
           (category() === null || entry.category === category()) && (
-            <View testID={"entry-" + i} class={cardClass}>
+            <View
+              testID={"entry-" + i}
+              class={card().class}
+              style={card().style}
+              hoverStyle={card().hoverStyle}
+              activeStyle={card().activeStyle}
+              focusStyle={card().focusStyle}
+              focusVisibleStyle={card().focusVisibleStyle}
+              disabledStyle={card().disabledStyle}
+            >
               <View class={rowClass}>
                 <Checkbox
                   testID={"entry-" + i + "-select"}
@@ -253,11 +263,21 @@ export function TextEditor(props: { entries: TextEntry[]; onChange: (entries: Te
 /** Read-only text view with copy buttons, used in resource history. */
 export function TextEntries(props: { entries: TextEntry[] }) {
   const notice = signal("");
+  const card = () => cardRecipe();
   return (
     <View testID="text-entries" class={columnClass}>
       <StatusLine testID="text-entries-notice" text={notice()} />
       {props.entries.map((entry, i) => (
-        <View testID={"text-entry-" + i} class={cardClass}>
+        <View
+          testID={"text-entry-" + i}
+          class={card().class}
+          style={card().style}
+          hoverStyle={card().hoverStyle}
+          activeStyle={card().activeStyle}
+          focusStyle={card().focusStyle}
+          focusVisibleStyle={card().focusVisibleStyle}
+          disabledStyle={card().disabledStyle}
+        >
           <Text class="text-sm font-medium text-foreground">
             {[entry.category, entry.name].filter(Boolean).join(" · ") || "第 " + (i + 1) + " 条"}
           </Text>
@@ -388,6 +408,7 @@ function Ready(props: {
   changeEntry: () => void;
 }) {
   const revision = signal<Revision>(props.preview.revision);
+  const card = () => cardRecipe();
   const target = signal(String(props.preview.game ?? props.game?.id ?? ""));
   const resource = signal(props.preview.resource ?? "");
   const error = signal("");
@@ -431,7 +452,16 @@ function Ready(props: {
   }
 
   return (
-    <View testID="import-preview" class={cardClass}>
+    <View
+      testID="import-preview"
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <View class={rowClass}>
         <Text class="text-sm font-medium text-foreground">
           {"预览 · " + kinds[props.preview.kind] + " · " + sourceName(props.source)}
@@ -494,7 +524,16 @@ function Ready(props: {
         </Text>
       </If>
       <If when={props.preview.duplicates.length > 0}>
-        <View testID="import-duplicates" class={cardClass}>
+        <View
+          testID="import-duplicates"
+          class={card().class}
+          style={card().style}
+          hoverStyle={card().hoverStyle}
+          activeStyle={card().activeStyle}
+          focusStyle={card().focusStyle}
+          focusVisibleStyle={card().focusVisibleStyle}
+          disabledStyle={card().disabledStyle}
+        >
           <Text class="text-sm font-medium text-foreground">发现可能重复的资源</Text>
           {props.preview.duplicates.map((d) => (
             <View class={columnClass}>
@@ -639,6 +678,7 @@ export function Importer(props: {
   initial?: string[];
 }) {
   const queue = props.state.queue;
+  const card = () => cardRecipe();
   const preview = props.state.preview;
   const error = props.state.error;
   const status = props.state.status;
@@ -733,7 +773,16 @@ export function Importer(props: {
   });
 
   return (
-    <View testID="import-panel" class={cardClass}>
+    <View
+      testID="import-panel"
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <View class={rowClass}>
         <Text testID="import-heading" class="text-sm font-medium text-foreground">
           {"导入金手指" + (props.game ? " · " + label(props.game) : "")}
@@ -744,7 +793,13 @@ export function Importer(props: {
       </View>
       <View
         testID="import-drop"
-        class={cardClass + (hover() ? " border-primary" : "")}
+        class={card().class + (hover() ? " border-primary" : "")}
+        style={card().style}
+        hoverStyle={card().hoverStyle}
+        activeStyle={card().activeStyle}
+        focusStyle={card().focusStyle}
+        focusVisibleStyle={card().focusVisibleStyle}
+        disabledStyle={card().disabledStyle}
         onFileDragEnter={() => hover.set(true)}
         onFileDragLeave={() => hover.set(false)}
         onFileDrop={(event) => drop(event)}
@@ -799,7 +854,16 @@ export function Importer(props: {
       </If>
       <If when={failed()}>
         {(source) => (
-          <View testID="import-error" class={cardClass}>
+          <View
+            testID="import-error"
+            class={card().class}
+            style={card().style}
+            hoverStyle={card().hoverStyle}
+            activeStyle={card().activeStyle}
+            focusStyle={card().focusStyle}
+            focusVisibleStyle={card().focusVisibleStyle}
+            disabledStyle={card().disabledStyle}
+          >
             <View role="alert">
               <Text class="text-sm text-destructive">
                 {"无法导入 " + sourceName(source()) + "：" + error()}
@@ -815,7 +879,16 @@ export function Importer(props: {
       </If>
       <If when={choosing()}>
         {(choice) => (
-          <View testID="import-choose-entry" class={cardClass}>
+          <View
+            testID="import-choose-entry"
+            class={card().class}
+            style={card().style}
+            hoverStyle={card().hoverStyle}
+            activeStyle={card().activeStyle}
+            focusStyle={card().focusStyle}
+            focusVisibleStyle={card().focusVisibleStyle}
+            disabledStyle={card().disabledStyle}
+          >
             <Text class="text-sm font-medium text-foreground">
               {sourceName(choice().source) + " 有 " + choice().shown.candidates.length + " 个可能的入口，请选择一个"}
             </Text>
@@ -893,8 +966,18 @@ export function TextCheatForm(props: {
   const entries = signal<TextEntry[]>(props.initial.entries.length ? props.initial.entries : [blank()]);
   const busy = signal(false);
   const renameable = () => props.renameable ?? true;
+  const card = () => cardRecipe();
   return (
-    <View testID="text-cheat-form" class={cardClass}>
+    <View
+      testID="text-cheat-form"
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <Text class="text-sm font-medium text-foreground">{props.title}</Text>
       <Input
         testID="text-cheat-name"

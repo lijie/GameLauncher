@@ -47,3 +47,10 @@ test("a saved theme applies at launch", async () => {
   });
   await app.waitUntil(() => app.viewStyle("id:shell")?.backgroundColor !== lightBackground);
 });
+
+test("sync mount wires settings appearance options including qingyaosuyue without blocking startup", async () => {
+  const app = await open("./App.tsx", { platform: "windows", colorScheme: "light" });
+  expect(app.shows("id:page-library")).toBe(true);
+  await app.press("id:nav-settings");
+  expect(app.shows("id:theme-qingyaosuyue")).toBe(true);
+});

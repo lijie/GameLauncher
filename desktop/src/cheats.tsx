@@ -32,7 +32,7 @@ import { createImporterState, Importer, TextCheatForm, TextEntries } from "./che
 import { Prompts } from "./cheat-prompts-ui";
 import { CeSettings, ToolPanel } from "./cheat-tools";
 import {
-  cardClass,
+  cardRecipe,
   Choice,
   columnClass,
   confirmDialog,
@@ -111,9 +111,21 @@ function LinkForm(props: { item?: Item; game?: Entry; save: Save }) {
 
 /** Fields two devices changed differently: both values are kept until the player picks one. */
 function Pending(props: { conflicts: Conflict[]; catalog: Catalog; save: Save }) {
+  const card = () => cardRecipe();
   return (
     <If when={props.conflicts.length > 0}>
-      <View testID="pending-conflicts" role="group" accessibilityLabel="待裁决" class={cardClass}>
+      <View
+        testID="pending-conflicts"
+        role="group"
+        accessibilityLabel="待裁决"
+        class={card().class}
+        style={card().style}
+        hoverStyle={card().hoverStyle}
+        activeStyle={card().activeStyle}
+        focusStyle={card().focusStyle}
+        focusVisibleStyle={card().focusVisibleStyle}
+        disabledStyle={card().disabledStyle}
+      >
         <Text class="text-sm font-medium text-foreground">
           待裁决 · 两台设备修改了同一项，选择要保留的内容
         </Text>
@@ -386,10 +398,22 @@ function Candidates(props: { item: Item; game?: Entry }) {
     const now = current();
     return items.length && now ? { items, now } : undefined;
   };
+  const card = () => cardRecipe();
   return (
     <If when={listed()}>
       {(value) => (
-        <View testID="candidate-updates" role="group" accessibilityLabel="候选更新" class={cardClass}>
+        <View
+          testID="candidate-updates"
+          role="group"
+          accessibilityLabel="候选更新"
+          class={card().class}
+          style={card().style}
+          hoverStyle={card().hoverStyle}
+          activeStyle={card().activeStyle}
+          focusStyle={card().focusStyle}
+          focusVisibleStyle={card().focusVisibleStyle}
+          disabledStyle={card().disabledStyle}
+        >
           <Text class="text-sm font-medium text-foreground">
             {"候选更新（" + value().items.length + "）· 默认版本与历史不变"}
           </Text>
@@ -436,6 +460,7 @@ function Candidates(props: { item: Item; game?: Entry }) {
 function History(props: { item: Item; game?: Entry; save: Save }) {
   const current = () => defaultVersion(props.item, props.game) ?? props.item.versions.at(-1);
   const versions = () => props.item.versions.slice().reverse();
+  const card = () => cardRecipe();
   return (
     <Section
       title={"版本历史与默认选择（" + props.item.versions.length + "）"}
@@ -472,7 +497,16 @@ function History(props: { item: Item; game?: Entry; save: Save }) {
             return game && v.id !== current()?.id ? game : undefined;
           };
           return (
-            <View testID={"version-" + v.id} class={cardClass}>
+            <View
+              testID={"version-" + v.id}
+              class={card().class}
+              style={card().style}
+              hoverStyle={card().hoverStyle}
+              activeStyle={card().activeStyle}
+              focusStyle={card().focusStyle}
+              focusVisibleStyle={card().focusVisibleStyle}
+              disabledStyle={card().disabledStyle}
+            >
               <Text class="text-sm font-medium text-foreground">{header()}</Text>
               <If when={summary() !== ""}>
                 <Text class="text-xs text-muted-foreground">{summary()}</Text>
@@ -547,6 +581,7 @@ function AuthorRow(props: { author: FavoriteAuthor; first: boolean; last: boolea
   const website = signal(props.author.website);
   const rating = signal(props.author.rating);
   const notes = signal(props.author.notes);
+  const card = () => cardRecipe();
   effect(() => {
     const key = JSON.stringify([
       props.author.id,
@@ -562,7 +597,16 @@ function AuthorRow(props: { author: FavoriteAuthor; first: boolean; last: boolea
     });
   });
   return (
-    <View testID={"author-" + props.author.id} class={cardClass}>
+    <View
+      testID={"author-" + props.author.id}
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <View class={rowClass}>
         <Text class="text-sm font-medium text-foreground">{props.author.name}</Text>
         <Text class="text-xs text-muted-foreground">
@@ -646,6 +690,7 @@ function AuthorRow(props: { author: FavoriteAuthor; first: boolean; last: boolea
 
 function Authors(props: { catalog: Catalog; save: Save }) {
   const authors = () => props.catalog.authors ?? [];
+  const card = () => cardRecipe();
   const name = signal("");
   const homepage = signal("");
   async function add() {
@@ -655,7 +700,16 @@ function Authors(props: { catalog: Catalog; save: Save }) {
     }
   }
   return (
-    <View testID="authors-panel" class={cardClass}>
+    <View
+      testID="authors-panel"
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <Text class="text-sm font-medium text-foreground">{"收藏作者（" + authors().length + "）"}</Text>
       <Text class="text-sm text-muted-foreground">
         只影响资源排序和提示词的搜索偏好，并按此顺序列出优先作者。不授信、不改变默认版本，也不证明兼容。同名不同主页是不同作者。
@@ -708,6 +762,7 @@ function Authors(props: { catalog: Catalog; save: Save }) {
 /** Deleted resources wait here for the shared retention period, then go for good. */
 function Trash(props: { catalog: Catalog; save: Save }) {
   const trash = () => props.catalog.trash ?? [];
+  const card = () => cardRecipe();
   const days = signal(String(props.catalog.trash_days ?? 30));
   const daysValid = () =>
     /^\d+$/.test(days().trim()) && Number(days()) >= 1 && Number(days()) <= 3650;
@@ -724,7 +779,16 @@ function Trash(props: { catalog: Catalog; save: Save }) {
     if (confirmed) await props.save({ kind: "purge", resource: item.id });
   }
   return (
-    <View testID="trash-panel" class={cardClass}>
+    <View
+      testID="trash-panel"
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <Text class="text-sm font-medium text-foreground">{"回收站（" + trash().length + "）"}</Text>
       <Text class="text-sm text-muted-foreground">
         删除的资源在这里保留，到期后在所有设备上永久删除。恢复后关联的游戏和默认选择照常可用。永久删除只回收没有其他资源、金手指历史或待裁决项仍在使用的原件。
@@ -792,6 +856,7 @@ function Resource(props: {
   busy: boolean;
 }) {
   const target = signal("");
+  const card = () => cardRecipe();
   const editingText = () => editingTextIds()[props.item.id] === true;
   const setEditingText = (value: boolean) =>
     editingTextIds.update((map) => ({ ...map, [props.item.id]: value }));
@@ -822,7 +887,16 @@ function Resource(props: {
   }
 
   return (
-    <View testID={"resource-" + props.item.id} class={cardClass}>
+    <View
+      testID={"resource-" + props.item.id}
+      class={card().class}
+      style={card().style}
+      hoverStyle={card().hoverStyle}
+      activeStyle={card().activeStyle}
+      focusStyle={card().focusStyle}
+      focusVisibleStyle={card().focusVisibleStyle}
+      disabledStyle={card().disabledStyle}
+    >
       <View class={rowClass}>
         <Text class="text-base font-medium text-foreground">
           {(chosen() ? "★ 默认 · " : "") + metadata().name}
@@ -1000,6 +1074,7 @@ export function CheatsPage(props: {
   onOpenReference?: (gameId: number) => Promise<void> | void;
 }) {
   const api = props.api ?? nativeCheatsApi();
+  const card = () => cardRecipe();
   const focus = signal<number | null>(props.initialGame ?? null);
   const catalog = signal<Catalog | null>(null);
   const loading = signal(true);
@@ -1392,7 +1467,13 @@ export function CheatsPage(props: {
         {groups().map((group) => (
           <View
             testID={"group-" + (group.game ? group.game.id : "orphans")}
-            class={cardClass}
+            class={card().class}
+            style={card().style}
+            hoverStyle={card().hoverStyle}
+            activeStyle={card().activeStyle}
+            focusStyle={card().focusStyle}
+            focusVisibleStyle={card().focusVisibleStyle}
+            disabledStyle={card().disabledStyle}
           >
             <View class={rowClass}>
               <Text class="text-sm font-medium text-foreground">

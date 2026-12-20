@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { createReferenceController } from "../src/reference-controller";
 import { ReferenceScene } from "../src/reference-window";
+import { restoreTheme } from "../src/theme";
 import { createFakeReferenceApi, createFakeShortcuts, type FakeReferenceConfig } from "./fake-reference";
 
 // Only the test harness reads these: the app itself never looks at host.params.
@@ -13,6 +14,7 @@ const controller = createReferenceController(api, shortcuts);
 
 const opened = signal("");
 
+void restoreTheme();
 void controller.start();
 
 function report(action: Promise<void>): void {

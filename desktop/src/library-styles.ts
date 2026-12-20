@@ -1,3 +1,6 @@
+import type { DialogRecipe, SkinRecipe } from "./skins";
+import { activeSkin } from "./theme";
+
 /** The class strings the app's dialogs and controls share (Material 3). */
 
 /** A large rounded dialog card: 28px corners, panel surface, 1px outline. */
@@ -7,6 +10,35 @@ export const dialogClass =
 /** Filled pill button: primary fill, on-primary label, M3 state layers. */
 export const primaryButton =
   "h-10 flex-row items-center justify-center gap-2 rounded-full bg-md-sys-color-primary px-5 text-sm font-medium text-md-sys-color-on-primary hover:bg-md-sys-color-primary/90 active:bg-md-sys-color-primary/80 disabled:opacity-50";
+
+/** Reactive primary button recipe following the active built-in skin (call inside JSX props). */
+export function primaryButtonRecipe(extra?: string): SkinRecipe {
+  const skin = activeSkin();
+  if (!skin) {
+    return { class: extra ? `${primaryButton} ${extra}` : primaryButton };
+  }
+  const base = skin.recipes.primaryButton();
+  return {
+    ...base,
+    class: extra ? `${base.class} ${extra}`.trim() : base.class,
+  };
+}
+
+/** Reactive modal dialog recipe following the active built-in skin (always opaque solid panel). */
+export function dialogRecipe(extra?: string): DialogRecipe {
+  const skin = activeSkin();
+  if (!skin) {
+    return {
+      class: extra ? `${dialogClass} ${extra}` : dialogClass,
+      backdropClass: "bg-black/40",
+    };
+  }
+  const base = skin.recipes.dialog();
+  return {
+    ...base,
+    class: extra ? `${base.class} ${extra}`.trim() : base.class,
+  };
+}
 
 /** Outlined pill button: transparent fill, outline stroke, on-surface label. */
 export const secondaryButton =

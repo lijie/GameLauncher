@@ -379,3 +379,18 @@ test("a slow saved state cannot overwrite a game opened before it arrives", asyn
   expect(app.texts()).toContain("甲秘籍");
   await app.waitUntil(() => hasText(app, '"game":1'));
 });
+
+test("reference window renders solid without any shader backdrop when qingyaosuyue is active", async () => {
+  const app = await open("./test/reference-harness.tsx", {
+    platform: "windows",
+    width: 900,
+    height: 600,
+    storage: { "game-launcher-theme": "qingyaosuyue" },
+    host: { params: { fakeReference: { games, sheets: { "1": sheetOf(1, "Alpha") } } } },
+  });
+  await app.press("id:main-open-1");
+  await app.waitFor("id:reference-window");
+  await app.waitUntil(() => app.window("reference").state()?.visible === true);
+  expect(opacityPercent(app)).toBe(92);
+  expect(app.shows("id:skin-backdrop-shader")).toBe(false);
+});

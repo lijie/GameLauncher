@@ -681,3 +681,16 @@ test("debounced Drive sync resets on consecutive edits, flushes on close, balanc
   expect(race.shows("id:guide-node-detail-g2_n1")).toBe(true);
   expect(race.shows("id:guide-node-detail-n1")).toBe(false);
 });
+
+test("guide window renders without any shader backdrop when qingyaosuyue is active", async () => {
+  const app = await open("../test/guide-harness.tsx", {
+    platform: "windows",
+    width: 960,
+    height: 680,
+    storage: { "game-launcher-theme": "qingyaosuyue" },
+    host: { params: { fakeGuide: { initialGameId: 1, views: { "1": makeWalkthrough([makeNode("n1", "起点")]) } } } },
+  });
+  await app.waitFor("id:guide-node-detail-n1");
+  expect(app.windowIds()).toContain("guide");
+  expect(app.shows("id:skin-backdrop-shader")).toBe(false);
+});

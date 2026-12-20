@@ -38,8 +38,11 @@ import {
   menuItemHintDisabledClass,
   menuItemTextClass,
   popupClass,
-  primaryButton,
+  primaryButtonRecipe,
 } from "./library-styles";
+import { useSurfaceMode } from "./skins";
+import { SkinPrimaryButton } from "./skins/skin-primary-button";
+import { activeSkin } from "./theme";
 import { AppTopBar, type Page } from "./app-top-bar";
 import { Icon, icons } from "./icons";
 import type { GameSummary } from "./library-types";
@@ -132,6 +135,15 @@ function GameCard(props: {
   cover: () => string | undefined;
   onSelect: () => void;
 }) {
+  const cardRecipe = () => {
+    const skin = activeSkin();
+    if (!skin) return null;
+    const mode = useSurfaceMode();
+    return props.selected() ? skin.recipes.cardSelected(mode) : skin.recipes.card(mode);
+  };
+  const selectedOverlay = () =>
+    props.selected() ? (activeSkin()?.ornaments.selectedCardOverlay ?? null) : null;
+
   return (
     <Button
       testID={"game-card-" + props.game().id}
@@ -139,23 +151,33 @@ function GameCard(props: {
       selected={props.selected()}
       onPress={props.onSelect}
       class={
-        "w-44 shrink-0 flex-col overflow-hidden rounded-2xl border p-2 text-left " +
-        (props.selected()
-          ? "border-2 border-md-sys-color-primary bg-md-sys-color-card-selected"
-          : "border-md-sys-color-outline-variant bg-md-sys-color-card hover:border-md-sys-color-primary/60 active:bg-md-sys-color-on-surface/8")
+        cardRecipe()
+          ? ["relative w-44 shrink-0 flex-col rounded-2xl p-2 text-left", cardRecipe()!.class]
+              .filter(Boolean)
+              .join(" ")
+          : "relative w-44 shrink-0 flex-col rounded-2xl border p-2 text-left " +
+            (props.selected()
+              ? "border-2 border-md-sys-color-primary bg-md-sys-color-card-selected"
+              : "border-md-sys-color-outline-variant bg-md-sys-color-card hover:border-md-sys-color-primary/60 active:bg-md-sys-color-on-surface/8")
       }
+      style={cardRecipe()?.style}
+      hoverStyle={cardRecipe()?.hoverStyle}
+      activeStyle={cardRecipe()?.activeStyle}
+      focusStyle={cardRecipe()?.focusStyle}
+      focusVisibleStyle={cardRecipe()?.focusVisibleStyle}
+      disabledStyle={cardRecipe()?.disabledStyle}
     >
       <If when={props.cover() !== undefined}>
         <Image
           testID={"card-cover-" + props.game().id}
           accessibilityLabel={props.game().title + " 封面"}
           src={props.cover()!}
-          class="h-52 w-full rounded-[10px]"
+          class="h-52 w-full overflow-hidden rounded-[10px]"
           style={{ objectFit: "cover" }}
         />
       </If>
       <If when={props.cover() === undefined}>
-        <View class="h-52 w-full items-center justify-center rounded-[10px] bg-md-sys-color-surface-container-high p-2">
+        <View class="h-52 w-full overflow-hidden items-center justify-center rounded-[10px] bg-md-sys-color-surface-container-high p-2">
           <Text
             class="text-center text-sm text-md-sys-color-on-surface-variant"
             style={{ numberOfLines: 3 }}
@@ -177,12 +199,14 @@ function GameCard(props: {
           </View>
         </If>
       </View>
+      <If when={selectedOverlay()}>{(render) => render()()}</If>
     </Button>
   );
 }
 
 function EmptyState(props: { archived: boolean; query: string; onImport: () => void }) {
   const heading = () => libraryEmptyText(props.archived, props.query);
+  const btn = () => primaryButtonRecipe();
   return (
     <View testID="library-empty" class="flex flex-1 flex-col items-center justify-center gap-3 p-8">
       <Text class="text-lg font-semibold text-md-sys-color-on-surface">{heading()}</Text>
@@ -190,7 +214,17 @@ function EmptyState(props: { archived: boolean; query: string; onImport: () => v
         <Text class="text-sm text-md-sys-color-on-surface-variant">
           添加本地游戏程序，启动器会记录游玩历史。
         </Text>
-        <Button testID="empty-import-game" onPress={props.onImport} class={primaryButton}>
+        <Button
+          testID="empty-import-game"
+          onPress={props.onImport}
+          class={btn().class}
+          style={btn().style}
+          hoverStyle={btn().hoverStyle}
+          activeStyle={btn().activeStyle}
+          focusStyle={btn().focusStyle}
+          focusVisibleStyle={btn().focusVisibleStyle}
+          disabledStyle={btn().disabledStyle}
+        >
           <Icon src={icons.add} class="tint-md-sys-color-on-primary" />
           <Text class="text-sm font-medium text-md-sys-color-on-primary">导入本地游戏</Text>
         </Button>
@@ -296,35 +330,58 @@ function DetailPanel(props: {
     </View>
   );
 
+  const plaqueRecipe = () => activeSkin()?.recipes.plaque(useSurfaceMode()) ?? null;
+  const titleRecipe = () => activeSkin()?.recipes.displayTitle() ?? null;
+  const dividerRecipe = () => activeSkin()?.recipes.divider() ?? null;
+  const watermark = () => activeSkin()?.ornaments.detailPanelWatermark ?? null;
+
   return (
     <View
       testID="selected-game"
-      class="flex shrink-0 flex-col rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel px-8 py-4"
+      class={
+        plaqueRecipe()
+          ? ["relative flex shrink-0 flex-col rounded-3xl px-8 py-4", plaqueRecipe()!.class]
+              .filter(Boolean)
+              .join(" ")
+          : "relative flex shrink-0 flex-col rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel px-8 py-4"
+      }
+      style={plaqueRecipe()?.style}
+      hoverStyle={plaqueRecipe()?.hoverStyle}
+      activeStyle={plaqueRecipe()?.activeStyle}
+      focusStyle={plaqueRecipe()?.focusStyle}
+      focusVisibleStyle={plaqueRecipe()?.focusVisibleStyle}
+      disabledStyle={plaqueRecipe()?.disabledStyle}
     >
+      <If when={watermark()}>{(render) => render()()}</If>
       <View class="flex flex-row items-center justify-between gap-4">
         <View testID="selected-title" class="flex-1 min-w-0">
           <Text
-            class="text-[30px] font-bold leading-tight tracking-tight text-md-sys-color-on-surface"
-            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            class={[
+              "text-[30px] font-bold leading-tight tracking-tight text-md-sys-color-on-surface",
+              titleRecipe()?.class,
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            style={[{ numberOfLines: 1, textOverflow: "ellipsis" }, titleRecipe()?.style]}
           >
             {props.game.title}
           </Text>
         </View>
         <View class="flex flex-row shrink-0 items-center gap-3">
-          <Button
+          <SkinPrimaryButton
             testID="play-game"
             accessibilityLabel={
               (props.plan?.always && tool() ? "使用金手指启动 " : "正常启动 ") + props.game.title
             }
             disabled={reason() !== "" || props.busy || props.launching}
             onPress={props.onPlay}
-            class={primaryButton + " h-11 px-6"}
+            class="h-11 px-6"
           >
             <Icon src={icons.playArrow} class="h-[20px] w-[20px] tint-md-sys-color-on-primary" />
             <Text class="text-sm font-semibold text-md-sys-color-on-primary">
               {props.launching ? "正在启动…" : "启动游戏"}
             </Text>
-          </Button>
+          </SkinPrimaryButton>
           <Popover
             open={props.actionsOpen}
             onOpenChange={(event) => props.onActionsOpen(event.open)}
@@ -470,14 +527,29 @@ function DetailPanel(props: {
         </If>
       </View>
 
-      <View class="my-2.5 h-px bg-md-sys-color-outline-variant" />
+      <View
+        class={
+          dividerRecipe()
+            ? ["my-2.5", dividerRecipe()!.class].filter(Boolean).join(" ")
+            : "my-2.5 h-px bg-md-sys-color-outline-variant"
+        }
+        style={dividerRecipe()?.style}
+      />
       <View class="flex flex-row gap-6">
         {stat(icons.calendarMonth, "添加时间", added(), "game-added")}
         {stat(icons.history, "最近游玩", lastPlayed(), "game-last-played")}
         {stat(icons.timer, "累计游玩时长", totalPlayed(), "game-total-played")}
       </View>
 
-      <View class="mt-2.5 border-t border-md-sys-color-outline-variant pt-2.5">
+      <View class="mt-2.5 flex flex-col gap-2.5">
+        <View
+          class={
+            dividerRecipe()
+              ? dividerRecipe()!.class
+              : "h-px bg-md-sys-color-outline-variant"
+          }
+          style={dividerRecipe()?.style}
+        />
         <View testID="guide-summary" class="flex h-8 flex-row items-center justify-between gap-4">
           <View class="flex min-w-0 flex-1 flex-row items-center gap-3">
             <Text
@@ -979,9 +1051,11 @@ export function LibraryPage(props: {
     }
   }
 
+  const carouselScrollbar = () => activeSkin()?.recipes.carouselScrollbar() ?? null;
+
   return (
     <View testID="page-library" class="flex flex-1 flex-col min-h-0 gap-5 px-8 py-6" style={{ position: "relative" }}>
-      <If when={selectedCover() !== undefined}>
+      <If when={selectedCover() !== undefined && (activeSkin()?.allowCoverAmbientLight ?? true)}>
         <Image
           testID="cover-light"
           src={selectedCover()!}
@@ -1001,15 +1075,14 @@ export function LibraryPage(props: {
       <View class="flex flex-1 flex-col min-h-0 gap-4" style={{ zIndex: 1 }}>
       <AppTopBar title="游戏库" page={props.page} onPage={props.onPage}>
         <If when={!showingArchive()}>
-          <Button
+          <SkinPrimaryButton
             testID="add-game"
             disabled={busy() || initialLoading()}
             onPress={openEntryPicker}
-            class={primaryButton}
           >
             <Icon src={icons.add} class="tint-md-sys-color-on-primary" />
             <Text class="text-sm font-semibold text-md-sys-color-on-primary">添加游戏</Text>
-          </Button>
+          </SkinPrimaryButton>
         </If>
       </AppTopBar>
 
@@ -1092,7 +1165,10 @@ export function LibraryPage(props: {
               class="flex-1 min-h-[284px]"
               scrollbar={false}
               ref={(node) => carouselScroll.set(node)}
-              contentClass="flex flex-row items-start gap-4 px-1 pb-2 pt-1"
+              contentClass={
+                activeSkin()?.recipes.carouselContentClass() ??
+                "flex flex-row items-start gap-4 px-1 pb-2 pt-1"
+              }
             >
               {filtered().map((game) => (
                 <GameCard
@@ -1113,8 +1189,16 @@ export function LibraryPage(props: {
                 scroll={carouselScroll() ?? undefined}
                 axis="horizontal"
                 mode="always"
-                class="h-1.5 flex-1 rounded-full bg-md-sys-color-outline-variant"
-                thumbClass="rounded-full bg-md-sys-color-on-surface-variant/40"
+                class={
+                  carouselScrollbar()?.trackClass ??
+                  "h-1.5 flex-1 rounded-full bg-md-sys-color-outline-variant"
+                }
+                style={carouselScrollbar()?.trackStyle}
+                thumbClass={
+                  carouselScrollbar()?.thumbClass ??
+                  "rounded-full bg-md-sys-color-on-surface-variant/40"
+                }
+                thumbStyle={carouselScrollbar()?.thumbStyle}
               />
               <Text class="text-[10px] leading-none text-md-sys-color-on-surface-variant">▶</Text>
             </View>

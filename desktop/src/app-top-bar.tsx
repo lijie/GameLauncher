@@ -2,6 +2,8 @@ import { Text, View, type ImageAsset, type JSX } from "nsh";
 import { Button, TitleBar } from "nsh/base";
 import type { WindowControl } from "nsh/desktop";
 import { Icon, icons } from "./icons";
+import { useSurfaceMode } from "./skins";
+import { activeSkin } from "./theme";
 
 /** A page of the main window, chosen in the top app bar. */
 export type Page = "library" | "cheats" | "settings";
@@ -36,14 +38,38 @@ export function AppTopBar(props: {
   children?: JSX.Element;
 }) {
   const selected = (item: Page) => props.page === item;
+  const barRecipe = () => activeSkin()?.recipes.topBar(useSurfaceMode()) ?? null;
+  const titleRecipe = () => activeSkin()?.recipes.displayTitle() ?? null;
+  const ornament = () => activeSkin()?.ornaments.topBarOrnament ?? null;
   return (
     <TitleBar
       testID="titlebar"
-      class="h-16 w-full shrink-0 flex-row items-center gap-3 rounded-full border border-md-sys-color-outline-variant bg-md-sys-color-panel px-6"
+      class={
+        barRecipe()
+          ? ["relative h-16 w-full shrink-0 flex-row items-center gap-3 rounded-full px-6", barRecipe()!.class]
+              .filter(Boolean)
+              .join(" ")
+          : "relative h-16 w-full shrink-0 flex-row items-center gap-3 rounded-full border border-md-sys-color-outline-variant bg-md-sys-color-panel px-6"
+      }
+      style={barRecipe()?.style}
+      hoverStyle={barRecipe()?.hoverStyle}
+      activeStyle={barRecipe()?.activeStyle}
+      focusStyle={barRecipe()?.focusStyle}
+      focusVisibleStyle={barRecipe()?.focusVisibleStyle}
+      disabledStyle={barRecipe()?.disabledStyle}
     >
+      <If when={ornament()}>{(render) => render()()}</If>
       <View class="flex flex-col justify-center">
         <Text class="text-[11px] font-medium leading-none text-md-sys-color-on-surface-variant">游戏启动器</Text>
-        <Text class="mt-0.5 text-[22px] font-semibold leading-tight tracking-tight text-md-sys-color-on-surface">
+        <Text
+          class={[
+            "mt-0.5 text-[22px] font-semibold leading-tight tracking-tight text-md-sys-color-on-surface",
+            titleRecipe()?.class,
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          style={titleRecipe()?.style}
+        >
           {props.title}
         </Text>
       </View>

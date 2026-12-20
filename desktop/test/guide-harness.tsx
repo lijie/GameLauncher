@@ -13,6 +13,9 @@ import type {
   NodeStatus,
 } from "../src/guide-api";
 import { GuideScene } from "../src/guide-window";
+import { restoreTheme } from "../src/theme";
+
+void restoreTheme();
 
 export interface FakeGuideConfig {
   initialGameId?: number | null;

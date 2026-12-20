@@ -2,7 +2,7 @@ import { effect, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { AppDialog as Dialog } from "./app-dialog";
 import { errorText } from "./launch";
-import { dialogClass, inputClass, primaryButton, secondaryButton } from "./library-styles";
+import { dialogClass, inputClass, primaryButtonRecipe, secondaryButton } from "./library-styles";
 import { driveDialogState } from "./saves";
 import type { DriveSettings, SavesApi } from "./saves-api";
 
@@ -18,6 +18,7 @@ export function DriveSettingsDialog(props: {
   const root = signal(initial.root);
   const busy = signal(false);
   const failure = signal("");
+  const primary = () => primaryButtonRecipe();
   let alive = true;
 
   effect(() => {
@@ -76,7 +77,6 @@ export function DriveSettingsDialog(props: {
         props.onClose();
       }}
       class={dialogClass}
-      backdropClass="bg-black/40"
     >
       <View class="flex flex-col gap-3">
         <View testID="drive-heading">
@@ -134,7 +134,13 @@ export function DriveSettingsDialog(props: {
             testID="drive-submit"
             disabled={busy() || root().trim() === ""}
             onPress={() => void configure(root().trim())}
-            class={primaryButton}
+            class={primary().class}
+            style={primary().style}
+            hoverStyle={primary().hoverStyle}
+            activeStyle={primary().activeStyle}
+            focusStyle={primary().focusStyle}
+            focusVisibleStyle={primary().focusVisibleStyle}
+            disabledStyle={primary().disabledStyle}
           >
             确认路径
           </Button>

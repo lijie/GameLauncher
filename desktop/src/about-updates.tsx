@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import { Button, Checkbox, Progress } from "nsh/base";
-import { primaryButton, secondaryButton } from "./library-styles";
+import { primaryButtonRecipe, secondaryButton } from "./library-styles";
 import type { UpdatesController } from "./updates";
 
 /** The "关于与更新" section: version, updates with progress and install, and the log settings. */
@@ -8,6 +8,7 @@ export function AboutUpdatesSection(props: { updates: UpdatesController }) {
   const updates = props.updates;
   const verbose = () => updates.logLevel() === "debug";
   const canCheck = () => updates.enabled() && !updates.checking();
+  const primary = () => primaryButtonRecipe();
   return (
     <View testID="about-updates" class="flex flex-col gap-3">
       <View testID="update-version">
@@ -78,7 +79,13 @@ export function AboutUpdatesSection(props: { updates: UpdatesController }) {
             testID="install-update"
             disabled={updates.installing()}
             onPress={() => void updates.installNow()}
-            class={primaryButton}
+            class={primary().class}
+            style={primary().style}
+            hoverStyle={primary().hoverStyle}
+            activeStyle={primary().activeStyle}
+            focusStyle={primary().focusStyle}
+            focusVisibleStyle={primary().focusVisibleStyle}
+            disabledStyle={primary().disabledStyle}
           >
             {"立即安装 v" + updates.ready()}
           </Button>

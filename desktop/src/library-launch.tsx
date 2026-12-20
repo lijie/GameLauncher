@@ -3,7 +3,7 @@ import { Button, Toggle, ToggleGroup } from "nsh/base";
 import { AppDialog as Dialog } from "./app-dialog";
 import type { LaunchChoice, PlayStats, SaveVersion, ToolRequest } from "desktop-native";
 import { formatDuration, formatPlayedTime } from "./format";
-import { dialogClass, primaryButton, secondaryButton } from "./library-styles";
+import { dialogClass, primaryButtonRecipe, secondaryButton } from "./library-styles";
 import type { GameSummary } from "./library-types";
 import type { CheatSession, ToolRun } from "./cheats-api";
 
@@ -40,6 +40,7 @@ export function LaunchDialog(props: {
   onCancel: () => void;
 }) {
   const blocked = () => props.state.kind === "tool_blocked";
+  const primary = () => primaryButtonRecipe();
   const state = () => props.state;
   const choiceState = () => {
     const current = props.state;
@@ -63,7 +64,6 @@ export function LaunchDialog(props: {
         if (!event.open && !props.launching) props.onCancel();
       }}
       class={dialogClass}
-      backdropClass="bg-black/40"
     >
       <View class="flex flex-col gap-4">
         <View testID="launch-heading">
@@ -154,7 +154,13 @@ export function LaunchDialog(props: {
               testID="launch-retry"
               disabled={props.launching}
               onPress={() => choose({ kind: "automatic" })}
-              class={primaryButton}
+              class={primary().class}
+              style={primary().style}
+              hoverStyle={primary().hoverStyle}
+              activeStyle={primary().activeStyle}
+              focusStyle={primary().focusStyle}
+              focusVisibleStyle={primary().focusVisibleStyle}
+              disabledStyle={primary().disabledStyle}
             >
               重试
             </Button>
@@ -164,7 +170,13 @@ export function LaunchDialog(props: {
               testID="launch-retry"
               disabled={props.launching}
               onPress={() => choose({ kind: "automatic" })}
-              class={primaryButton}
+              class={primary().class}
+              style={primary().style}
+              hoverStyle={primary().hoverStyle}
+              activeStyle={primary().activeStyle}
+              focusStyle={primary().focusStyle}
+              focusVisibleStyle={primary().focusVisibleStyle}
+              disabledStyle={primary().disabledStyle}
             >
               重新检查
             </Button>
@@ -289,7 +301,6 @@ export function HistoryDialog(props: { state: HistoryState; onClose: () => void 
         if (!event.open) props.onClose();
       }}
       class={dialogClass}
-      backdropClass="bg-black/40"
     >
       <View class="flex flex-col gap-4">
         <View testID="history-heading">

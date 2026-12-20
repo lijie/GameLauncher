@@ -2,7 +2,7 @@ import { effect, signal, Text, untracked, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import { Choice } from "./cheat-ui";
 import { errorText } from "./launch";
-import { inputClass, primaryButton, secondaryButton } from "./library-styles";
+import { inputClass, primaryButtonRecipe, secondaryButton } from "./library-styles";
 import {
   buildScreenshotSettings,
   defaultScreenshotKey,
@@ -25,6 +25,7 @@ export function ScreenshotSettingsPanel(props: { api: SavesApi }) {
   const busy = signal(false);
   const failure = signal("");
   const saved = signal("");
+  const primary = () => primaryButtonRecipe();
   let alive = true;
 
   effect(() => {
@@ -224,7 +225,13 @@ export function ScreenshotSettingsPanel(props: { api: SavesApi }) {
               testID="screenshot-save"
               disabled={busy()}
               onPress={() => void save()}
-              class={primaryButton}
+              class={primary().class}
+              style={primary().style}
+              hoverStyle={primary().hoverStyle}
+              activeStyle={primary().activeStyle}
+              focusStyle={primary().focusStyle}
+              focusVisibleStyle={primary().focusVisibleStyle}
+              disabledStyle={primary().disabledStyle}
             >
               保存
             </Button>
