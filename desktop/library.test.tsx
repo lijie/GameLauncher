@@ -1,16 +1,24 @@
 import { expect, open, test } from "nsh/test";
+import type { FakeCoversConfig } from "./test/fake-covers";
 import type { FakeLibraryConfig } from "./test/fake-library";
+import type { FakeSavesConfig } from "./test/fake-saves";
 import type { Catalog } from "./src/cheats-api";
 
-function openLibrary(config: FakeLibraryConfig, cheatCatalog?: Catalog) {
+function openLibrary(
+  config: FakeLibraryConfig,
+  cheatCatalog?: Catalog,
+  options: { saves?: FakeSavesConfig; covers?: FakeCoversConfig; height?: number } = {},
+) {
   return open("./test/library-harness.tsx", {
     platform: "windows",
     width: 1100,
-    height: 780,
+    height: options.height ?? 780,
     host: {
       params: {
         fakeLibrary: config,
         fakeCheats: cheatCatalog ? { catalog: cheatCatalog } : {},
+        ...(options.saves ? { fakeSaves: options.saves } : {}),
+        ...(options.covers ? { fakeCovers: options.covers } : {}),
       },
     },
   });
@@ -586,4 +594,94 @@ test("a passing launch follows the game in the reference window", async () => {
   await app.press("id:play-game");
   await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic"));
   await app.waitUntil(() => app.shows("id:followed-reference >> text:1"));
+});
+
+test("cover cards are not clipped at 1100x780 with multi-line drive sync warnings", async () => {
+  const warnings = [
+    "无法同步游戏库 · 无法访问「我的云端硬盘」：G:\\我的云端硬盘",
+    "无法同步金手指 · 无法访问「我的云端硬盘」：G:\\我的云端硬盘",
+    "无法同步攻略 · 无法访问「我的云端硬盘」：G:\\我的云端硬盘",
+  ];
+  const app = await openLibrary(
+    {
+      games: [
+        {
+          id: 1,
+          title: "FINAL FANTASY RESONANCE",
+          installed: true,
+          has_cover: true,
+          added_unix_ms: 1_700_000_000_000,
+        },
+      ],
+    },
+    undefined,
+    {
+      saves: {
+        drive: { root: "G:\\我的云端硬盘", confirmed: true, candidate: null },
+        driveSyncWarnings: warnings,
+      },
+      covers: { configured: true, images: { "1": "data:image/png;base64,AAA" } },
+    },
+  );
+  await app.waitFor("id:game-card-1");
+  await app.waitFor("id:card-cover-1");
+  await app.waitUntil(() =>
+    app.shows("id:library-status >> text:/无法同步游戏库/"),
+  );
+  await app.waitUntil(() =>
+    app.shows("id:library-status >> text:/无法同步攻略/"),
+  );
+
+  const list = app.layout("id:library-list");
+  const card = app.layout("id:game-card-1");
+  const cover = app.layout("id:card-cover-1");
+  const panel = app.layout("id:selected-game");
+  const page = app.layout("id:page-library");
+  expect(list).not.toBeNull();
+  expect(card).not.toBeNull();
+  expect(cover).not.toBeNull();
+  expect(panel).not.toBeNull();
+  expect(page).not.toBeNull();
+
+  expect(card!.y).toBeGreaterThanOrEqual(list!.y);
+  expect(card!.y + card!.height).toBeLessThanOrEqual(list!.y + list!.height);
+  expect(cover!.y).toBeGreaterThanOrEqual(card!.y);
+  expect(cover!.y + cover!.height).toBeLessThanOrEqual(card!.y + card!.height);
+  // library-harness.tsx renders 6 probe lines beneath LibraryPage (~101px), so compare against the
+  // real 780px window height plus page-library's 24px bottom padding (py-6).
+  expect(panel!.y + panel!.height + 24).toBeLessThanOrEqual(page!.y + 780);
+});
+
+test("cover cards keep their full height when the window is shorter", async () => {
+  const app = await openLibrary(
+    {
+      games: [
+        {
+          id: 1,
+          title: "FINAL FANTASY RESONANCE",
+          installed: true,
+          has_cover: true,
+          added_unix_ms: 1_700_000_000_000,
+        },
+      ],
+    },
+    undefined,
+    {
+      height: 600,
+      covers: { configured: true, images: { "1": "data:image/png;base64,AAA" } },
+    },
+  );
+  await app.waitFor("id:game-card-1");
+  await app.waitFor("id:card-cover-1");
+
+  const list = app.layout("id:library-list");
+  const card = app.layout("id:game-card-1");
+  const cover = app.layout("id:card-cover-1");
+  expect(list).not.toBeNull();
+  expect(card).not.toBeNull();
+  expect(cover).not.toBeNull();
+
+  expect(card!.y).toBeGreaterThanOrEqual(list!.y);
+  expect(card!.y + card!.height).toBeLessThanOrEqual(list!.y + list!.height);
+  expect(cover!.y + cover!.height).toBeLessThanOrEqual(list!.y + list!.height);
 });

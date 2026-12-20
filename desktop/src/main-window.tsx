@@ -10,7 +10,7 @@ export function MainWindow(props: {
     <Window
       id="main"
       title="游戏启动器"
-      defaultSize={{ width: 1100, height: 780 }}
+      defaultSize={{ width: 1100, height: 820 }}
       minSize={{ width: 420, height: 420 }}
       titleBar={{ style: "hidden", controls: "app" }}
       shadow

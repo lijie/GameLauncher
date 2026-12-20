@@ -299,7 +299,7 @@ function DetailPanel(props: {
   return (
     <View
       testID="selected-game"
-      class="flex shrink-0 flex-col rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel px-8 py-5"
+      class="flex shrink-0 flex-col rounded-3xl border border-md-sys-color-outline-variant bg-md-sys-color-panel px-8 py-4"
     >
       <View class="flex flex-row items-center justify-between gap-4">
         <View testID="selected-title" class="flex-1 min-w-0">
@@ -457,7 +457,7 @@ function DetailPanel(props: {
       </View>
 
       {/* One fixed-height line: the panel keeps its height whether the entry has a reason/notice or not. */}
-      <View class="mt-2 h-[18px] shrink-0">
+      <View class="mt-1.5 h-[18px] shrink-0">
         <If when={notice() !== ""}>
           <View testID={reason() !== "" ? "play-reason" : "cheat-notice"}>
             <Text
@@ -470,14 +470,14 @@ function DetailPanel(props: {
         </If>
       </View>
 
-      <View class="my-3.5 h-px bg-md-sys-color-outline-variant" />
+      <View class="my-2.5 h-px bg-md-sys-color-outline-variant" />
       <View class="flex flex-row gap-6">
         {stat(icons.calendarMonth, "添加时间", added(), "game-added")}
         {stat(icons.history, "最近游玩", lastPlayed(), "game-last-played")}
         {stat(icons.timer, "累计游玩时长", totalPlayed(), "game-total-played")}
       </View>
 
-      <View class="mt-3.5 border-t border-md-sys-color-outline-variant pt-3">
+      <View class="mt-2.5 border-t border-md-sys-color-outline-variant pt-2.5">
         <View testID="guide-summary" class="flex h-8 flex-row items-center justify-between gap-4">
           <View class="flex min-w-0 flex-1 flex-row items-center gap-3">
             <Text
@@ -998,7 +998,7 @@ export function LibraryPage(props: {
           }}
         />
       </If>
-      <View class="flex flex-1 flex-col min-h-0 gap-5" style={{ zIndex: 1 }}>
+      <View class="flex flex-1 flex-col min-h-0 gap-4" style={{ zIndex: 1 }}>
       <AppTopBar title="游戏库" page={props.page} onPage={props.onPage}>
         <If when={!showingArchive()}>
           <Button
@@ -1013,7 +1013,9 @@ export function LibraryPage(props: {
         </If>
       </AppTopBar>
 
-      <View class="flex flex-row shrink-0 items-center gap-3">
+      <Scroll testID="library-body" class="flex-1 min-h-0" contentClass="flex grow flex-col gap-4">
+      <View class="flex shrink-0 flex-col gap-2.5">
+      <View class="flex flex-row items-center gap-3">
         <Input
           testID="library-search"
           accessibilityLabel="搜索游戏"
@@ -1068,11 +1070,12 @@ export function LibraryPage(props: {
         </Button>
       </View>
 
-      <View testID="library-status" role="status" class="shrink-0">
+      <View testID="library-status" role="status">
         <Text class="text-[13px] text-md-sys-color-on-surface-variant">{status()}</Text>
       </View>
+      </View>
 
-      <View class="flex flex-1 flex-col min-h-0">
+      <View class="flex flex-1 flex-col min-h-[300px]">
         <If when={initialLoading()}>
           <View testID="library-loading" class="flex flex-1 items-center justify-center">
             <Text class="text-sm text-md-sys-color-on-surface-variant">正在读取游戏库…</Text>
@@ -1086,7 +1089,7 @@ export function LibraryPage(props: {
             <Scroll
               horizontal
               testID="library-list"
-              class="flex-1 min-h-0"
+              class="flex-1 min-h-[284px]"
               scrollbar={false}
               ref={(node) => carouselScroll.set(node)}
               contentClass="flex flex-row items-start gap-4 px-1 pb-2 pt-1"
@@ -1147,6 +1150,7 @@ export function LibraryPage(props: {
           />
         )}
       </If>
+      </Scroll>
 
       <If when={pickerOpen()}>
         <EntryPickerDialog
