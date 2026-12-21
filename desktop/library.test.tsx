@@ -3,6 +3,7 @@ import type { FakeCoversConfig } from "./test/fake-covers";
 import type { FakeLibraryConfig } from "./test/fake-library";
 import type { FakeSavesConfig } from "./test/fake-saves";
 import type { Catalog } from "./src/cheats-api";
+import { carouselWheelTarget } from "./src/library";
 
 function openLibrary(
   config: FakeLibraryConfig,
@@ -684,4 +685,199 @@ test("cover cards keep their full height when the window is shorter", async () =
   expect(card!.y).toBeGreaterThanOrEqual(list!.y);
   expect(card!.y + card!.height).toBeLessThanOrEqual(list!.y + list!.height);
   expect(cover!.y + cover!.height).toBeLessThanOrEqual(list!.y + list!.height);
+});
+
+function manyGames(count: number, prefix = "Game") {
+  return Array.from({ length: count }, (_, index) => ({
+    id: index + 1,
+    title: `${prefix} ${index + 1}`,
+    installed: true,
+    added_unix_ms: 1_700_000_000_000,
+  }));
+}
+
+test("carouselWheelTarget converts lines and points, respects control and clamps bounds", () => {
+  const plain = { control: false, alt: false, shift: false, platform: false, altGraph: false };
+  expect(
+    carouselWheelTarget(0, 400, {
+      delta: { x: 0, y: 3 },
+      deltaMode: "lines",
+      modifiers: plain,
+    }),
+  ).toBe(48);
+  expect(
+    carouselWheelTarget(100, 400, {
+      delta: { x: 0, y: 80 },
+      deltaMode: "points",
+      modifiers: plain,
+    }),
+  ).toBe(180);
+  expect(
+    carouselWheelTarget(100, 400, {
+      delta: { x: 0, y: 80 },
+      deltaMode: "points",
+      modifiers: { ...plain, control: true },
+    }),
+  ).toBeNull();
+  expect(
+    carouselWheelTarget(100, 400, {
+      delta: { x: -60, y: 10 },
+      deltaMode: "points",
+      modifiers: plain,
+    }),
+  ).toBe(40);
+  expect(
+    carouselWheelTarget(20, 400, {
+      delta: { x: 0, y: -80 },
+      deltaMode: "points",
+      modifiers: plain,
+    }),
+  ).toBe(0);
+  expect(
+    carouselWheelTarget(380, 400, {
+      delta: { x: 0, y: 80 },
+      deltaMode: "points",
+      modifiers: plain,
+    }),
+  ).toBe(400);
+  expect(
+    carouselWheelTarget(0, 400, {
+      delta: { x: 0, y: -80 },
+      deltaMode: "points",
+      modifiers: plain,
+    }),
+  ).toBeNull();
+  expect(
+    carouselWheelTarget(400, 400, {
+      delta: { x: 0, y: 80 },
+      deltaMode: "points",
+      modifiers: plain,
+    }),
+  ).toBeNull();
+  expect(
+    carouselWheelTarget(0, 0.5, {
+      delta: { x: 0, y: 80 },
+      deltaMode: "points",
+      modifiers: plain,
+    }),
+  ).toBeNull();
+});
+
+test("vertical mouse wheel scrolls the game carousel horizontally at 1100x780", async () => {
+  const app = await openLibrary({ games: manyGames(10) });
+  await app.waitFor("id:game-card-1");
+  const before = app.layout("id:game-card-1");
+  expect(before).not.toBeNull();
+
+  await app.wheel("id:game-card-2", { y: 80 });
+  await app.waitUntil(() => {
+    const current = app.layout("id:game-card-1");
+    return current !== null && current.x < before!.x - 60;
+  });
+
+  await app.wheel("id:game-card-2", { y: -80 });
+  await app.waitUntil(() => {
+    const current = app.layout("id:game-card-1");
+    return current !== null && Math.abs(current.x - before!.x) <= 2;
+  });
+});
+
+test("vertical mouse wheel scrolls only the carousel horizontally in a short window with overflow", async () => {
+  const app = await openLibrary({ games: manyGames(10) }, undefined, { height: 600 });
+  await app.waitFor("id:game-card-1");
+  const beforeCard = app.layout("id:game-card-1");
+  const beforePanel = app.layout("id:selected-game");
+  expect(beforeCard).not.toBeNull();
+  expect(beforePanel).not.toBeNull();
+
+  await app.wheel("id:game-card-2", { y: 80 });
+  await app.waitUntil(() => {
+    const current = app.layout("id:game-card-1");
+    return current !== null && current.x < beforeCard!.x - 60;
+  });
+  expect(app.layout("id:selected-game")!.y).toBe(beforePanel!.y);
+});
+
+test("vertical mouse wheel scrolls the outer library body in a short window without overflow", async () => {
+  const app = await openLibrary({ games: manyGames(2) }, undefined, { height: 600 });
+  await app.waitFor("id:game-card-1");
+  const beforeCard = app.layout("id:game-card-1");
+  const beforePanel = app.layout("id:selected-game");
+  expect(beforeCard).not.toBeNull();
+  expect(beforePanel).not.toBeNull();
+
+  await app.wheel("id:game-card-1", { y: 80 });
+  await app.waitUntil(() => {
+    const panel = app.layout("id:selected-game");
+    return panel !== null && panel.y < beforePanel!.y - 20;
+  });
+  expect(app.layout("id:game-card-1")!.x).toBe(beforeCard!.x);
+});
+
+test("filtering an overflowing carousel down to fit unbinds wheel interception in a short window", async () => {
+  const games = [
+    { id: 1, title: "Keep Alpha", installed: true, added_unix_ms: 1_700_000_000_000 },
+    { id: 2, title: "Keep Beta", installed: true, added_unix_ms: 1_700_000_000_000 },
+    ...Array.from({ length: 8 }, (_, index) => ({
+      id: index + 3,
+      title: `Other ${index + 1}`,
+      installed: true,
+      added_unix_ms: 1_700_000_000_000,
+    })),
+  ];
+  const app = await openLibrary({ games }, undefined, { height: 600 });
+  await app.waitFor("id:game-card-1");
+  const beforeCard = app.layout("id:game-card-1");
+  const beforePanel = app.layout("id:selected-game");
+  expect(beforeCard).not.toBeNull();
+  expect(beforePanel).not.toBeNull();
+
+  await app.wheel("id:game-card-2", { y: 80 });
+  await app.waitUntil(() => {
+    const current = app.layout("id:game-card-1");
+    return current !== null && current.x < beforeCard!.x - 60;
+  });
+  expect(app.layout("id:selected-game")!.y).toBe(beforePanel!.y);
+
+  await app.type("id:library-search", "Keep");
+  await app.waitUntil(() => !app.shows("id:game-card-3"));
+  const panelAfterFilter = app.layout("id:selected-game");
+  expect(panelAfterFilter).not.toBeNull();
+
+  await app.wheel("id:game-card-1", { y: 80 });
+  await app.waitUntil(() => {
+    const panel = app.layout("id:selected-game");
+    return panel !== null && panel.y < panelAfterFilter!.y - 20;
+  });
+});
+
+test("clearing a search that unmounted the carousel resets wheel scrolling to 0", async () => {
+  const app = await openLibrary({ games: manyGames(10) });
+  await app.waitFor("id:game-card-1");
+  const x0 = app.layout("id:game-card-1")!.x;
+
+  await app.wheel("id:game-card-2", { y: 200 });
+  await app.waitUntil(() => {
+    const current = app.layout("id:game-card-1");
+    return current !== null && current.x < x0 - 150;
+  });
+
+  await app.type("id:library-search", "zzz");
+  await app.waitFor("id:library-empty");
+
+  await app.clear("id:library-search");
+  await app.waitFor("id:game-card-1");
+  await app.waitUntil(() => {
+    const current = app.layout("id:game-card-1");
+    return current !== null && Math.abs(current.x - x0) <= 2;
+  });
+
+  await app.wheel("id:game-card-2", { y: 80 });
+  await app.waitUntil(() => {
+    const current = app.layout("id:game-card-1");
+    return current !== null && current.x < x0 - 60;
+  });
+  const afterRemountWheel = app.layout("id:game-card-1");
+  expect(afterRemountWheel).not.toBeNull();
+  expect(Math.abs(afterRemountWheel!.x - (x0 - 80))).toBeLessThan(10);
 });

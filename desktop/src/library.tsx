@@ -2,6 +2,7 @@ import {
   computed,
   effect,
   Image,
+  linkedSignal,
   resource,
   Scroll,
   signal,
@@ -9,7 +10,9 @@ import {
   Text,
   View,
   type ImageAsset,
+  type ScrollEvent,
   type ScrollRef,
+  type WheelEvent,
 } from "nsh";
 import { Button, Input, MenuItem, Popover, Scrollbar } from "nsh/base";
 import type { DriveSettings, GameOverview, LaunchChoice, ToolRequest } from "desktop-native";
@@ -119,6 +122,27 @@ export function libraryOverviewUnchanged(
       );
     })
   );
+}
+
+const WINDOWS_WHEEL_LINE_POINTS = 16;
+
+/**
+ * Computes the next horizontal scroll offset for the game carousel from a wheel event.
+ * Returns `null` when Ctrl is held (zoom), when the carousel cannot scroll horizontally,
+ * or when the clamped offset would not meaningfully change.
+ */
+export function carouselWheelTarget(
+  currentX: number,
+  maxScrollX: number,
+  event: Pick<WheelEvent, "delta" | "deltaMode" | "modifiers">,
+): number | null {
+  if (event.modifiers.control || !(maxScrollX > 0.5)) return null;
+  const raw = Math.abs(event.delta.x) > Math.abs(event.delta.y) ? event.delta.x : event.delta.y;
+  if (raw === 0) return null;
+  const deltaPoints = event.deltaMode === "lines" ? raw * WINDOWS_WHEEL_LINE_POINTS : raw;
+  const base = Math.max(0, Math.min(maxScrollX, currentX));
+  const next = Math.max(0, Math.min(maxScrollX, base + deltaPoints));
+  return Math.abs(next - base) < 0.5 ? null : next;
 }
 
 function filterEntries(entries: readonly GameOverview[], text: string): GameOverview[] {
@@ -621,7 +645,9 @@ export function LibraryPage(props: {
   const busy = signal(false);
   const loadingSelected = signal(false);
   const actionsOpen = signal(false);
-  const carouselScroll = signal<ScrollRef | null>(null);
+  let carouselOffsetX = 0;
+  let carouselWheelTargetX: number | null = null;
+  let carouselLastWheelAt = 0;
   const statsRefresh = signal(0);
   const coverEpoch = signal(0);
   const coverImages = signal<Record<number, string>>({});
@@ -642,6 +668,82 @@ export function LibraryPage(props: {
   let recheckQueued = false;
 
   const filtered = computed(() => filterEntries(entries(), search()));
+  // `<Scroll testID="library-list">` unmounts inside `<If>` when loading or empty, and nsh does
+  // not call `ref(null)` on unmount; key these signals on `carouselActive` so remounts start at 0.
+  const carouselActive = computed(() => !initialLoading() && filtered().length > 0);
+  const carouselScroll = linkedSignal<ScrollRef | null>(() => {
+    carouselActive();
+    return null;
+  });
+  const carouselViewportWidth = linkedSignal(() => {
+    carouselActive();
+    return 0;
+  });
+  const carouselContentWidth = linkedSignal(() => {
+    carouselActive();
+    return 0;
+  });
+  const carouselMaxScrollX = computed(() =>
+    Math.max(0, carouselContentWidth() - carouselViewportWidth()),
+  );
+  const carouselCanScroll = computed(() => carouselMaxScrollX() > 0.5);
+
+  const resetCarouselScrollState = () => {
+    carouselOffsetX = 0;
+    carouselWheelTargetX = null;
+    carouselLastWheelAt = 0;
+  };
+
+  effect(() => {
+    if (!carouselActive()) {
+      resetCarouselScrollState();
+      return;
+    }
+    // Keep cached offsets clamped when viewport or content width shrinks (e.g. search filtering).
+    const max = carouselMaxScrollX();
+    if (carouselOffsetX > max) carouselOffsetX = max;
+    if (carouselWheelTargetX !== null && carouselWheelTargetX > max) {
+      carouselWheelTargetX = max;
+    }
+  });
+
+  const attachCarouselScroll = (node: ScrollRef) => {
+    if (untracked(carouselScroll) !== node) {
+      resetCarouselScrollState();
+    }
+    carouselScroll.set(node);
+  };
+
+  const onCarouselScroll = (event: ScrollEvent) => {
+    const actualMax = Math.max(0, event.contentSize.width - event.size.width);
+    carouselOffsetX = event.offset.x;
+    carouselViewportWidth.set(event.size.width);
+    carouselContentWidth.set(event.contentSize.width);
+    if (carouselWheelTargetX !== null) {
+      const expected = Math.max(0, Math.min(actualMax, carouselWheelTargetX));
+      if (Math.abs(event.offset.x - expected) < 1 || Date.now() - carouselLastWheelAt > 200) {
+        carouselWheelTargetX = null;
+      }
+    }
+  };
+
+  const onCarouselWheel = (event: WheelEvent) => {
+    const scroll = carouselScroll();
+    if (!scroll) return;
+    const max = carouselMaxScrollX();
+    const now = Date.now();
+    const base =
+      carouselWheelTargetX !== null && now - carouselLastWheelAt <= 200
+        ? carouselWheelTargetX
+        : carouselOffsetX;
+    const next = carouselWheelTarget(base, max, event);
+    if (next === null) return;
+    carouselWheelTargetX = next;
+    carouselLastWheelAt = now;
+    scroll.scrollTo({ x: next, animated: false });
+  };
+  const carouselWheelProps = () =>
+    carouselCanScroll() ? { onWheel: onCarouselWheel } : {};
   const selected = computed(() => {
     const list = filtered();
     return list.find((game) => game.id === selectedId()) ?? list[0];
@@ -1164,24 +1266,33 @@ export function LibraryPage(props: {
               testID="library-list"
               class="flex-1 min-h-[284px]"
               scrollbar={false}
-              ref={(node) => carouselScroll.set(node)}
-              contentClass={
-                activeSkin()?.recipes.carouselContentClass() ??
-                "flex flex-row items-start gap-4 px-1 pb-2 pt-1"
-              }
+              ref={attachCarouselScroll}
+              onLayout={(event) => carouselViewportWidth.set(event.bounds.size.width)}
+              onScroll={onCarouselScroll}
             >
-              {filtered().map((game) => (
-                <GameCard
-                  game={() => game}
-                  selected={() => selected()?.id === game.id}
-                  summary={() => cheatSummaries().get(game.id)}
-                  cover={() => coverImages()[game.id]}
-                  onSelect={() => {
-                    actionsOpen.set(false);
-                    selectedId.set(game.id);
-                  }}
-                />
-              ))}
+              <View
+                testID="library-list-content"
+                class={
+                  "min-h-full " +
+                  (activeSkin()?.recipes.carouselContentClass() ??
+                    "flex flex-row items-start gap-4 px-1 pb-2 pt-1")
+                }
+                onLayout={(event) => carouselContentWidth.set(event.bounds.size.width)}
+                {...carouselWheelProps()}
+              >
+                {filtered().map((game) => (
+                  <GameCard
+                    game={() => game}
+                    selected={() => selected()?.id === game.id}
+                    summary={() => cheatSummaries().get(game.id)}
+                    cover={() => coverImages()[game.id]}
+                    onSelect={() => {
+                      actionsOpen.set(false);
+                      selectedId.set(game.id);
+                    }}
+                  />
+                ))}
+              </View>
             </Scroll>
             <View class="flex shrink-0 flex-row items-center gap-2 pt-1">
               <Text class="text-[10px] leading-none text-md-sys-color-on-surface-variant">◀</Text>
