@@ -620,7 +620,7 @@ pub fn catalog_value(dir: &Path) -> Result<Value> {
     // A resource that cannot be reclaimed stays in the trash and is tried again;
     // the library still opens.
     if let Err(error) = library.purge_expired_cheats(now_ms()) {
-        eprintln!("回收站到期清理失败 · {error:#}");
+        crate::logs::warn("cheats", &format!("回收站到期清理失败 · {error:#}"));
     }
     to_value(&catalog(&library)?)
 }

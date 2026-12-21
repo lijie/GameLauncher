@@ -23,8 +23,10 @@ nsh test                     # App.test.tsx and the other TSX tests, headless (c
 nsh package --target windows # portable directory and ZIP in .nsh/out
 ```
 
-`nsh package --target windows` writes the runner, `nsh/` (`app.json`, `bundle.nshc`, assets), `dxcompiler.dll` and its licenses
-to `.nsh/out/game-launcher-nsh/` (alongside `.iss` and `.zip`). The portable release ZIP (`target/packages/GameLauncher-<version>-windows-x64.zip`)
+`nsh package --target windows` writes only the runner, `nsh/` (`app.json`, `bundle.nshc`, assets), `dxcompiler.dll` and its licenses
+to `.nsh/out/game-launcher-nsh/` (alongside `.iss` and `.zip`). It omits `game-launcher.exe` and `game-launcher-updater.exe`,
+so use `powershell -File ../scripts/build_acceptance.ps1` for manual acceptance builds that can launch games and track sessions.
+The portable release ZIP (`target/packages/GameLauncher-<version>-windows-x64.zip`)
 is assembled by `../scripts/build_release.ps1`, which packages `target/nsh-package/game-launcher-nsh/` together with the CLI, the updater,
 `README.txt` (`docs/portable-release.txt`, setup/upgrade/usage instructions) and the Agent prompt templates (placed at archive root).
 

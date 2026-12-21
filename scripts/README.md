@@ -4,6 +4,7 @@
 PowerShell 7 (7.0+ for build/publish/upgrade scripts; 7.2+ for key-backup/restore scripts) build, version-sync, ECDSA P-256 signing key management, DPAPI/AES-GCM key backup, portable ZIP assembly, GitHub Release publishing, and `nsh` upgrade scripts for Windows releases of `GameLauncher`.
 
 ## Interface
+- `build_acceptance.ps1` — PowerShell 5.1+/7+ manual acceptance build; builds release `game-launcher.exe` and `game-launcher-updater.exe` into `target/release/`, runs `nsh package --target windows` in `desktop/`, and copies the binaries plus `docs/prompts/*.md` into `desktop/.nsh/out/<name>/` `[build_acceptance.ps1:$outDir]`
 - `build_release.ps1` (`[-OutputDirectory]`) — builds release Rust binaries and `nsh` package, then assembles `GameLauncher-<version>-windows-x64.zip` `[build_release.ps1:param]`
 - `publish.ps1` (`[Commit='HEAD'] [-Bump patch|minor|major] [-DryRun]`) — orchestrates isolated worktree build, version bump, workspace tests, signing, push, and GitHub Release publishing `[publish.ps1:param]`
 - `github_release.ps1` — helper library (`Invoke-GitHub`, `Update-ReleaseOrigin`, `Assert-RemoteCommit`, `Assert-NewVersion`, `Get-ReleaseState`, `Publish-Release`) `[github_release.ps1:Invoke-GitHub]`, `[github_release.ps1:Publish-Release]`

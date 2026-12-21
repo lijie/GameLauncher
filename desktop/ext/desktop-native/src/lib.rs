@@ -48,10 +48,15 @@ impl Desktop {
                 std::process::exit(1);
             }
         };
-        let library = gl::Library::open(&directory).map_err(anyhow_text)?;
-        let cli = std::env::current_exe()
-            .map_err(|error| error.to_string())?
-            .with_file_name("game-launcher.exe");
+        let library = log_cmd_err(
+            "desktop_new",
+            gl::Library::open(&directory).map_err(anyhow_text),
+        )?;
+        let cli = log_cmd_err(
+            "desktop_new",
+            std::env::current_exe().map_err(|error| error.to_string()),
+        )?
+        .with_file_name("game-launcher.exe");
         Ok(Desktop {
             library: Mutex::new(library),
             directory,
@@ -92,7 +97,10 @@ impl Desktop {
                 .title("选择攻略 JSON 文件")
                 .filter(FileFilter::new("攻略 JSON", ["json"])),
         };
-        let picked = pick_paths(dialog).await.map_err(|error| error.to_string())?;
+        let picked = log_cmd_err(
+            "choose_path",
+            pick_paths(dialog).await.map_err(|error| error.to_string()),
+        )?;
         Ok(picked
             .and_then(|paths| paths.into_iter().next())
             .map(|path| path.display().to_string()))
@@ -100,10 +108,13 @@ impl Desktop {
 
     /// Games in the library.
     pub fn games(&self, archived: Option<bool>, recent: Option<bool>) -> Result<GameList, String> {
-        let library = self.library.lock().map_err(|error| error.to_string())?;
-        let entries = library
-            .browse(archived.unwrap_or_default(), recent.unwrap_or_default())
-            .map_err(|error| error.to_string())?;
+        let library = log_cmd_err("games", self.library.lock().map_err(|error| error.to_string()))?;
+        let entries = log_cmd_err(
+            "games",
+            library
+                .browse(archived.unwrap_or_default(), recent.unwrap_or_default())
+                .map_err(|error| error.to_string()),
+        )?;
         Ok(GameList {
             entries: entries.into_iter().map(Into::into).collect(),
             measure_startup: false,
@@ -112,8 +123,14 @@ impl Desktop {
 
     /// Games in the library with their overview fields.
     pub fn library_overview(&self, archived: bool) -> Result<GameOverviewList, String> {
-        let library = self.library.lock().map_err(|error| error.to_string())?;
-        let entries = library.browse_overview(archived).map_err(anyhow_text)?;
+        let library = log_cmd_err(
+            "library_overview",
+            self.library.lock().map_err(|error| error.to_string()),
+        )?;
+        let entries = log_cmd_err(
+            "library_overview",
+            library.browse_overview(archived).map_err(anyhow_text),
+        )?;
         Ok(GameOverviewList {
             entries: entries.into_iter().map(Into::into).collect(),
             measure_startup: false,
@@ -122,14 +139,26 @@ impl Desktop {
 
     /// Details of one game entry.
     pub fn game_details(&self, id: i64) -> Result<EntryDetails, String> {
-        let library = self.library.lock().map_err(|error| error.to_string())?;
-        library.entry_details(id).map(Into::into).map_err(anyhow_text)
+        let library = log_cmd_err(
+            "game_details",
+            self.library.lock().map_err(|error| error.to_string()),
+        )?;
+        log_cmd_err(
+            "game_details",
+            library.entry_details(id).map(Into::into).map_err(anyhow_text),
+        )
     }
 
     /// Play history totals of one game entry.
     pub fn play_stats(&self, id: i64) -> Result<PlayStats, String> {
-        let library = self.library.lock().map_err(|error| error.to_string())?;
-        library.play_stats(id).map(Into::into).map_err(anyhow_text)
+        let library = log_cmd_err(
+            "play_stats",
+            self.library.lock().map_err(|error| error.to_string()),
+        )?;
+        log_cmd_err(
+            "play_stats",
+            library.play_stats(id).map(Into::into).map_err(anyhow_text),
+        )
     }
 
     /// Adds a game entry.
@@ -147,7 +176,7 @@ impl Desktop {
             Ok(selection) => selection,
             Err(result) => return Ok(result),
         };
-        let game = run(directory, move |directory| {
+        let game = run("add_game", directory, move |directory| {
             gl::Library::open(directory)?.add_with_cover(title, installation, cover)
         })
         .await?;
@@ -172,7 +201,7 @@ impl Desktop {
             Err(result) => return Ok(result),
         };
         edit.cover = cover;
-        let game = run(directory, move |directory| {
+        let game = run("edit_game", directory, move |directory| {
             gl::Library::open(directory)?.edit(id, edit)
         })
         .await?;
@@ -189,7 +218,7 @@ impl Desktop {
         archived: bool,
     ) -> Result<(), String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("set_archived", directory, move |directory| {
             gl::Library::open(directory)?.set_archived(id, archived)
         })
         .await
@@ -209,18 +238,46 @@ impl Desktop {
             .map(LaunchChoice::into_core)
             .unwrap_or(gl::LaunchChoice::Automatic);
         let tool = tool.map(ToolRequest::into_core);
-        let outcome = run(directory, move |directory| {
+        logs::info(
+            "desktop",
+            &format!(
+                "发起启动 game={id} with_tool={} cli={}",
+                tool.is_some(),
+                cli.display()
+            ),
+        );
+        let outcome = run("launch_game", directory, move |directory| {
             gl::launch_with_tool(&cli, directory, id, &choice, tool.as_ref())
         })
         .await?;
+        match &outcome {
+            gl::LaunchOutcome::Launched(receipt) => logs::info(
+                "desktop",
+                &format!(
+                    "启动成功 game={id} session={} game_pid={} worker_pid={}",
+                    receipt.session_id, receipt.game_pid, receipt.worker_pid
+                ),
+            ),
+            gl::LaunchOutcome::NeedsChoice(_) => logs::info(
+                "desktop",
+                &format!("启动等待存档选择 game={id}"),
+            ),
+            gl::LaunchOutcome::ToolBlocked(blocked) => logs::warn(
+                "desktop",
+                &format!("启动被金手指拦截 game={id} · {}", blocked.message),
+            ),
+        }
         Ok(outcome.into())
     }
 
     /// Screenshot capture settings.
     pub async fn screenshot_settings(this: Instance<Self>) -> Result<ScreenshotSettings, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        let settings = run(directory, gl::screenshots::Settings::load).await?;
-        ScreenshotSettings::from_core(&settings)
+        let settings = run("screenshot_settings", directory, gl::screenshots::Settings::load).await?;
+        log_cmd_err(
+            "screenshot_settings",
+            ScreenshotSettings::from_core(&settings),
+        )
     }
 
     /// Saves screenshot capture settings.
@@ -229,14 +286,17 @@ impl Desktop {
         settings: ScreenshotSettings,
     ) -> Result<(), String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        let settings = settings.into_core()?;
-        run(directory, move |directory| settings.save(directory)).await
+        let settings = log_cmd_err("save_screenshot_settings", settings.into_core())?;
+        run("save_screenshot_settings", directory, move |directory| {
+            settings.save(directory)
+        })
+        .await
     }
 
     /// Opens a game's screenshot folder.
     pub async fn open_screenshots(this: Instance<Self>, id: i64) -> Result<(), String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("open_screenshots", directory, move |directory| {
             let folder = gl::screenshots::folder(directory, id)?;
             std::process::Command::new("explorer.exe")
                 .arg(folder)
@@ -249,7 +309,7 @@ impl Desktop {
     /// Cloud drive settings.
     pub async fn drive_settings(this: Instance<Self>) -> Result<DriveSettings, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("drive_settings", directory, move |directory| {
             gl::Library::open(directory)?
                 .drive_settings()
                 .map(Into::into)
@@ -264,7 +324,7 @@ impl Desktop {
     ) -> Result<DriveSync, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
         let root = root.map(PathBuf::from);
-        run(directory, move |directory| {
+        run("drive_configure", directory, move |directory| {
             gl::Library::open(directory)?.configure_drive(root)?;
             sync_drive_logged(directory).map(Into::into)
         })
@@ -274,7 +334,7 @@ impl Desktop {
     /// Syncs the library and cheats with the cloud drive.
     pub async fn drive_sync(this: Instance<Self>) -> Result<DriveSync, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, |directory| {
+        run("drive_sync", directory, |directory| {
             sync_drive_logged(directory).map(Into::into)
         })
         .await
@@ -289,7 +349,7 @@ impl Desktop {
     ) -> Result<DriveSync, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
         let choice = choice.map(InstallationChoice::into_core);
-        run(directory, move |directory| {
+        run("link_game", directory, move |directory| {
             gl::associate_game(directory, source, target, choice)?;
             sync_drive_logged(directory).map(Into::into)
         })
@@ -299,7 +359,7 @@ impl Desktop {
     /// Save status of one game entry.
     pub async fn save_status(this: Instance<Self>, id: i64) -> Result<SaveStatus, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("save_status", directory, move |directory| {
             gl::save_status(directory, id).map(Into::into)
         })
         .await
@@ -313,7 +373,7 @@ impl Desktop {
     ) -> Result<DriveSync, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
         let folder = PathBuf::from(folder);
-        run(directory, move |directory| {
+        run("save_legacy_folder", directory, move |directory| {
             gl::configure_save_sync(directory, id, Some(folder))?;
             sync_drive_logged(directory).map(Into::into)
         })
@@ -328,7 +388,7 @@ impl Desktop {
     ) -> Result<Vec<SaveVersion>, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
         let source = source.into_core();
-        run(directory, move |directory| {
+        run("save_versions", directory, move |directory| {
             gl::list_save_versions(directory, id, source)
                 .map(|versions| versions.into_iter().map(Into::into).collect())
         })
@@ -338,7 +398,7 @@ impl Desktop {
     /// Takes a save snapshot.
     pub async fn save_snapshot(this: Instance<Self>, id: i64) -> Result<SaveVersion, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("save_snapshot", directory, move |directory| {
             gl::snapshot_game(directory, id).map(Into::into)
         })
         .await
@@ -354,10 +414,26 @@ impl Desktop {
             (desktop.directory.clone(), desktop.cli.clone())
         });
         let selection = selection.into_core();
-        run(directory, move |directory| {
-            gl::restore_and_launch(&cli, directory, id, &selection).map(|_| ())
+        logs::info(
+            "desktop",
+            &format!(
+                "发起恢复存档并启动 game={id} version={} cli={}",
+                selection.version,
+                cli.display()
+            ),
+        );
+        let receipt = run("save_restore_launch", directory, move |directory| {
+            gl::restore_and_launch(&cli, directory, id, &selection)
         })
-        .await
+        .await?;
+        logs::info(
+            "desktop",
+            &format!(
+                "恢复存档并启动成功 game={id} session={} game_pid={} worker_pid={}",
+                receipt.session_id, receipt.game_pid, receipt.worker_pid
+            ),
+        );
+        Ok(())
     }
 
     /// Writes startup metrics when `GAME_LAUNCHER_READY_FILE` is set.
@@ -375,7 +451,10 @@ impl Desktop {
                 "visible_covers": visible_covers,
                 "decoded_covers": decoded_covers,
             });
-            std::fs::write(file, metrics.to_string()).map_err(|error| error.to_string())?;
+            log_cmd_err(
+                "library_ready",
+                std::fs::write(file, metrics.to_string()).map_err(|error| error.to_string()),
+            )?;
         }
         Ok(())
     }
@@ -386,7 +465,7 @@ impl Desktop {
     /// The cheat catalog: games with defaults, resources with versions, authors and the trash.
     pub async fn cheat_catalog(this: Instance<Self>) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, cheats::catalog_value).await
+        run("cheat_catalog", directory, cheats::catalog_value).await
     }
 
     /// Fills the Agent prompt templates; the provided fields win over the library's.
@@ -397,7 +476,7 @@ impl Desktop {
         fields: BTreeMap<String, String>,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("cheat_prompts", directory, move |directory| {
             cheats::prompts_value(directory, &templates, game, &fields)
         })
         .await
@@ -409,7 +488,7 @@ impl Desktop {
         change: serde_json::Value,
     ) -> Result<(), String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("change_cheat", directory, move |directory| {
             cheats::change_value(directory, change)
         })
         .await
@@ -422,7 +501,7 @@ impl Desktop {
         version: String,
     ) -> Result<bool, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("inspect_cheat", directory, move |directory| {
             cheats::inspect(directory, &resource, &version)
         })
         .await
@@ -433,7 +512,7 @@ impl Desktop {
         this: Instance<Self>,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, cheats::engine_status).await
+        run("cheat_engine_status", directory, cheats::engine_status).await
     }
 
     /// Chooses a Cheat Engine program on this device; `None` returns to automatic discovery.
@@ -443,7 +522,7 @@ impl Desktop {
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
         let path = path.map(PathBuf::from);
-        run(directory, move |directory| {
+        run("choose_cheat_engine", directory, move |directory| {
             cheats::choose_engine(directory, path.as_deref())
         })
         .await
@@ -451,7 +530,7 @@ impl Desktop {
 
     /// Opens the Cheat Engine website in the default browser.
     pub fn open_cheat_engine_site(&self) -> Result<(), String> {
-        cheats::open_engine_site()
+        log_cmd_err("open_cheat_engine_site", cheats::open_engine_site())
     }
 
     /// What the player sees before confirming local trust.
@@ -461,7 +540,7 @@ impl Desktop {
         version: String,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("review_cheat_trust", directory, move |directory| {
             cheats::review_trust_value(directory, &resource, &version)
         })
         .await
@@ -475,7 +554,7 @@ impl Desktop {
         fingerprint: String,
     ) -> Result<(), String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("confirm_cheat_trust", directory, move |directory| {
             cheats::confirm_trust_value(directory, &resource, &version, &fingerprint)
         })
         .await
@@ -487,7 +566,7 @@ impl Desktop {
         fingerprint: String,
     ) -> Result<(), String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("revoke_cheat_trust", directory, move |directory| {
             cheats::revoke_trust_value(directory, &fingerprint)
         })
         .await
@@ -500,7 +579,7 @@ impl Desktop {
         version: String,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("check_cheat_tool", directory, move |directory| {
             cheats::check_tool_value(directory, &resource, &version)
         })
         .await
@@ -512,7 +591,10 @@ impl Desktop {
         id: i64,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| cheats::plan_value(directory, id)).await
+        run("cheat_plan", directory, move |directory| {
+            cheats::plan_value(directory, id)
+        })
+        .await
     }
 
     /// Sets the explicit per-device "always launch with cheats" preference.
@@ -522,7 +604,7 @@ impl Desktop {
         always: bool,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("set_cheat_preference", directory, move |directory| {
             cheats::set_preference_value(directory, id, always)
         })
         .await
@@ -538,10 +620,37 @@ impl Desktop {
             (desktop.directory.clone(), desktop.cli.clone())
         });
         let tool = tool.into_core();
-        let status = run(directory, move |directory| {
+        logs::info(
+            "desktop",
+            &format!(
+                "发起打开金手指工具 game={id} resource={} version={} cli={}",
+                tool.resource,
+                tool.version,
+                cli.display()
+            ),
+        );
+        let status = run("open_cheat_tool", directory, move |directory| {
             gl::open_tool_while_running(&cli, directory, id, &tool)
         })
         .await?;
+        match status.state {
+            gl::ToolState::Failed => logs::warn(
+                "desktop",
+                &format!(
+                    "打开金手指工具失败 game={id} resource={} version={} · {}",
+                    status.resource,
+                    status.version,
+                    status.message.as_deref().unwrap_or("")
+                ),
+            ),
+            _ => logs::info(
+                "desktop",
+                &format!(
+                    "打开金手指工具完成 game={id} resource={} version={} state={:?} pid={:?}",
+                    status.resource, status.version, status.state, status.pid
+                ),
+            ),
+        }
         Ok(status.into())
     }
 
@@ -551,7 +660,10 @@ impl Desktop {
         id: i64,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| cheats::history_value(directory, id)).await
+        run("cheat_history", directory, move |directory| {
+            cheats::history_value(directory, id)
+        })
+        .await
     }
 
     /// Previews a dropped, pasted or linked cheat input without changing the library.
@@ -560,7 +672,7 @@ impl Desktop {
         source: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("preview_cheat", directory, move |directory| {
             cheats::preview_value(directory, source)
         })
         .await
@@ -572,7 +684,7 @@ impl Desktop {
         request: serde_json::Value,
     ) -> Result<String, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("import_cheat", directory, move |directory| {
             cheats::import_value(directory, request)
         })
         .await
@@ -585,7 +697,7 @@ impl Desktop {
         folder: String,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("export_cheats", directory, move |directory| {
             cheats::export_value(directory, scope, &folder)
         })
         .await
@@ -598,7 +710,7 @@ impl Desktop {
         write: bool,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("import_cheat_export", directory, move |directory| {
             cheats::import_export_value(directory, &path, write)
         })
         .await
@@ -609,7 +721,7 @@ impl Desktop {
         this: Instance<Self>,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, cheats::agent_settings_value).await
+        run("agent_settings", directory, cheats::agent_settings_value).await
     }
 
     /// Stores the player's command template in `agent.json`. Only the player writes it.
@@ -618,7 +730,7 @@ impl Desktop {
         command: String,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("save_agent_settings", directory, move |directory| {
             cheats::save_agent_settings_value(directory, &command)
         })
         .await
@@ -627,7 +739,7 @@ impl Desktop {
     /// Agent CLIs found on this device, offered as suggestions.
     pub async fn detect_agents(this: Instance<Self>) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, |_| cheats::detect_agents_value()).await
+        run("detect_agents", directory, |_| cheats::detect_agents_value()).await
     }
 
     /// Fills the prompt and shows the command line for one game, without starting anything.
@@ -636,7 +748,7 @@ impl Desktop {
         game: i64,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| {
+        run("agent_prepare", directory, move |directory| {
             cheats::agent_prepare_value(directory, game)
         })
         .await
@@ -645,30 +757,30 @@ impl Desktop {
     /// What the run is doing now, including the log tail and the summary.
     pub async fn agent_view(this: Instance<Self>) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, |_| cheats::agent_view_value()).await
+        run("agent_view", directory, |_| cheats::agent_view_value()).await
     }
 
     /// Starts the prepared run in the background.
     pub async fn agent_start(this: Instance<Self>) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, |_| cheats::agent_start_value()).await
+        run("agent_start", directory, |_| cheats::agent_start_value()).await
     }
 
     /// Ends the run's whole process tree, or gives up a preparation.
     pub async fn agent_cancel(this: Instance<Self>) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, |_| cheats::agent_cancel_value()).await
+        run("agent_cancel", directory, |_| cheats::agent_cancel_value()).await
     }
 
     /// Forgets a finished run and removes its directory.
     pub async fn agent_discard(this: Instance<Self>) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, |_| cheats::agent_discard_value()).await
+        run("agent_discard", directory, |_| cheats::agent_discard_value()).await
     }
 
     /// Opens a run's directory in Explorer. Nothing else is opened.
     pub fn agent_open(&self, directory: Option<String>) -> Result<(), String> {
-        cheats::reveal(directory)
+        log_cmd_err("agent_open", cheats::reveal(directory))
     }
 
     // -- Reference window: migrated from `desktop/src/reference.rs`. The window itself and the
@@ -678,7 +790,7 @@ impl Desktop {
     /// The reference window's saved layout: opacity, pin state, toggle key and game.
     pub async fn reference_state(this: Instance<Self>) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, reference::state).await
+        run("reference_state", directory, reference::state).await
     }
 
     /// Everything the reference window shows for `game`.
@@ -687,13 +799,16 @@ impl Desktop {
         game: i64,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| reference::sheet(directory, game)).await
+        run("reference_sheet", directory, move |directory| {
+            reference::sheet(directory, game)
+        })
+        .await
     }
 
     /// Games the reference window can switch to, without archived entries.
     pub async fn reference_games(this: Instance<Self>) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, reference::games).await
+        run("reference_games", directory, reference::games).await
     }
 
     /// Remembers the game picked in the reference window itself.
@@ -702,7 +817,10 @@ impl Desktop {
         game: Option<i64>,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| reference::choose(directory, game)).await
+        run("reference_choose", directory, move |directory| {
+            reference::choose(directory, game)
+        })
+        .await
     }
 
     /// Makes `game` the one the toggle key opens, without showing the window.
@@ -711,7 +829,10 @@ impl Desktop {
         game: i64,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        run(directory, move |directory| reference::choose(directory, Some(game))).await
+        run("reference_follow", directory, move |directory| {
+            reference::choose(directory, Some(game))
+        })
+        .await
     }
 
     /// Whether the saved toggle key is one the launcher may use.
@@ -720,8 +841,11 @@ impl Desktop {
         shortcut: Option<ReferenceShortcut>,
     ) -> Result<(), String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        let shortcut = shortcut.map(ReferenceShortcut::into_core).transpose()?;
-        run(directory, move |directory| {
+        let shortcut = log_cmd_err(
+            "reference_check_shortcut",
+            shortcut.map(ReferenceShortcut::into_core).transpose(),
+        )?;
+        run("reference_check_shortcut", directory, move |directory| {
             reference::check_shortcut(directory, shortcut)
         })
         .await
@@ -735,8 +859,11 @@ impl Desktop {
         shortcut: Option<ReferenceShortcut>,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        let shortcut = shortcut.map(ReferenceShortcut::into_core).transpose()?;
-        run(directory, move |directory| {
+        let shortcut = log_cmd_err(
+            "reference_configure",
+            shortcut.map(ReferenceShortcut::into_core).transpose(),
+        )?;
+        run("reference_configure", directory, move |directory| {
             reference::configure(directory, opacity, on_top, shortcut)
         })
         .await
@@ -751,12 +878,12 @@ impl Desktop {
 
     /// Whether a SteamGridDB API key is stored on this machine.
     pub fn cover_configured(&self) -> Result<bool, String> {
-        covers::cover_configured()
+        log_cmd_err("cover_configured", covers::cover_configured())
     }
 
     /// Stores or clears the SteamGridDB API key.
     pub fn configure_cover_key(&self, key: Option<String>) -> Result<(), String> {
-        covers::configure_cover_key(key)
+        log_cmd_err("configure_cover_key", covers::configure_cover_key(key))
     }
 
     /// Opens the SteamGridDB API settings page in the default browser.
@@ -788,8 +915,11 @@ impl Desktop {
 
     /// A game's stored cover as a data URL, or `None` when it has none.
     pub fn cover_image(&self, id: i64) -> Result<Option<String>, String> {
-        let library = self.library.lock().map_err(|error| error.to_string())?;
-        let bytes = library.cover(id).map_err(anyhow_text)?;
+        let library = log_cmd_err(
+            "cover_image",
+            self.library.lock().map_err(|error| error.to_string()),
+        )?;
+        let bytes = log_cmd_err("cover_image", library.cover(id).map_err(anyhow_text))?;
         Ok(bytes.and_then(|bytes| {
             let mime = gl::cover_content_type(&bytes)?;
             use base64::Engine;
@@ -809,12 +939,12 @@ impl Desktop {
 
     /// Saves and applies the log level; the canonical label.
     pub fn save_log_level(&self, level: String) -> Result<String, String> {
-        logs::save_level(&self.directory, &level)
+        log_cmd_err("save_log_level", logs::save_level(&self.directory, &level))
     }
 
     /// Opens the log folder in Explorer.
     pub fn open_logs(&self) -> Result<(), String> {
-        logs::open_folder(&self.directory)
+        log_cmd_err("open_logs", logs::open_folder(&self.directory))
     }
 
     /// Writes a UI message into the shared desktop log.
@@ -830,9 +960,13 @@ impl Desktop {
         let (updates, directory) = this.with(|desktop| {
             (desktop.updates.clone(), desktop.directory.clone())
         });
-        blocking(move || updates.start(&directory))
-            .await
-            .map_err(|error| error.to_string())?
+        let result = log_cmd_err(
+            "update_start",
+            blocking(move || updates.start(&directory))
+                .await
+                .map_err(|error| error.to_string()),
+        )?;
+        log_cmd_err("update_start", result)
     }
 
     /// Checks for an update and prepares it; the newer version, or `None` when up to date.
@@ -856,15 +990,17 @@ impl Desktop {
     /// cannot quit from here: a synchronous class method runs in the JS call,
     /// where the core's reactive runtime is not entered.
     pub fn install_update(&self) -> Result<bool, String> {
-        match self.updates.install(&self.directory)? {
-            updates::Installed::Busy => Ok(false),
-            updates::Installed::Started => Ok(true),
-        }
+        log_cmd_err(
+            "install_update",
+            self.updates
+                .install(&self.directory)
+                .map(|installed| matches!(installed, updates::Installed::Started)),
+        )
     }
 
     /// Opens the release page in the browser.
     pub fn release_page(&self) -> Result<(), String> {
-        updates::release_page()
+        log_cmd_err("release_page", updates::release_page())
     }
 
     // -- Game guides: bridge to `src/guide.rs` and `src/library/guide_sync.rs`.
@@ -884,17 +1020,21 @@ impl Desktop {
         let (directory, cli) = this.with(|desktop| {
             (desktop.directory.clone(), desktop.cli.clone())
         });
-        blocking(move || {
-            guide::guide_prompt(
-                &directory,
-                &cli,
-                game_id,
-                &template_id,
-                user_feedback.as_deref(),
-            )
-        })
-        .await
-        .map_err(|error| error.to_string())?
+        // Inner errors are already logged with metadata-only formatting inside `guide.rs`.
+        log_cmd_err(
+            "guide_prompt",
+            blocking(move || {
+                guide::guide_prompt(
+                    &directory,
+                    &cli,
+                    game_id,
+                    &template_id,
+                    user_feedback.as_deref(),
+                )
+            })
+            .await
+            .map_err(|error| error.to_string()),
+        )?
     }
 
     /// Returns the projected `GuideView` JSON object for `game_id`, or `null` when none exists.
@@ -903,9 +1043,12 @@ impl Desktop {
         game_id: i64,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        blocking(move || guide::guide_view(&directory, game_id))
-            .await
-            .map_err(|error| error.to_string())?
+        log_cmd_err(
+            "guide_view",
+            blocking(move || guide::guide_view(&directory, game_id))
+                .await
+                .map_err(|error| error.to_string()),
+        )?
     }
 
     /// Imports a guide JSON file for `game_id` with mode `safe`, `allow_progress_loss`, or `reset_progress`.
@@ -917,9 +1060,12 @@ impl Desktop {
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
         let path = PathBuf::from(path);
-        blocking(move || guide::guide_import(&directory, game_id, &path, &mode))
-            .await
-            .map_err(|error| error.to_string())?
+        log_cmd_err(
+            "guide_import",
+            blocking(move || guide::guide_import(&directory, game_id, &path, &mode))
+                .await
+                .map_err(|error| error.to_string()),
+        )?
     }
 
     /// Applies one `GuideChange` action JSON payload to `game_id`'s guide.
@@ -929,9 +1075,12 @@ impl Desktop {
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let directory = this.with(|desktop| desktop.directory.clone());
-        blocking(move || guide::guide_change(&directory, game_id, payload))
-            .await
-            .map_err(|error| error.to_string())?
+        log_cmd_err(
+            "guide_change",
+            blocking(move || guide::guide_change(&directory, game_id, payload))
+                .await
+                .map_err(|error| error.to_string()),
+        )?
     }
 }
 
@@ -955,15 +1104,49 @@ fn anyhow_text(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
+fn log_cmd_err_with<T>(
+    command: &'static str,
+    result: Result<T, String>,
+    mut log_error: impl FnMut(&str),
+) -> Result<T, String> {
+    if let Err(error) = &result {
+        log_error(&format!("命令失败 command={command} · {error}"));
+    }
+    result
+}
+
+fn log_cmd_err<T>(command: &'static str, result: Result<T, String>) -> Result<T, String> {
+    log_cmd_err_with(command, result, |message| logs::error("desktop", message))
+}
+
+fn finish_run_with<T>(
+    command: &'static str,
+    result: Result<anyhow::Result<T>, impl std::fmt::Display>,
+    mut log_error: impl FnMut(&str),
+) -> Result<T, String> {
+    match result {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => {
+            let text = anyhow_text(error);
+            log_error(&format!("命令失败 command={command} · {text}"));
+            Err(text)
+        }
+        Err(error) => {
+            let text = error.to_string();
+            log_error(&format!("命令异常 command={command} · {text}"));
+            Err(text)
+        }
+    }
+}
+
 async fn run<T: Send + 'static>(
+    command: &'static str,
     directory: PathBuf,
     operation: impl FnOnce(&Path) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, String> {
-    match blocking(move || operation(&directory)).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(anyhow_text(error)),
-        Err(error) => Err(error.to_string()),
-    }
+    finish_run_with(command, blocking(move || operation(&directory)).await, |message| {
+        logs::error("desktop", message);
+    })
 }
 
 // Template exports kept until the UI tickets replace App.tsx.
@@ -1141,5 +1324,51 @@ mod tests {
         assert_eq!(drive.root.as_deref(), Some(r"G:\Drive"));
         assert!(drive.confirmed);
         assert_eq!(drive.candidate.as_deref(), Some(r"H:\Candidate"));
+    }
+
+    #[test]
+    fn finish_run_logs_nested_anyhow_chain_and_join_errors() {
+        let mut logged = Vec::new();
+        let nested = anyhow::anyhow!("底层原因").context("外层上下文");
+        let err = finish_run_with::<()>("launch_game", Ok::<_, String>(Err(nested)), |line| {
+            logged.push(line.to_owned());
+        })
+        .unwrap_err();
+        assert_eq!(err, "外层上下文: 底层原因");
+        assert_eq!(logged, vec!["命令失败 command=launch_game · 外层上下文: 底层原因"]);
+
+        logged.clear();
+        let join_err = finish_run_with::<()>("save_snapshot", Err("worker panicked"), |line| {
+            logged.push(line.to_owned());
+        })
+        .unwrap_err();
+        assert_eq!(join_err, "worker panicked");
+        assert_eq!(logged, vec!["命令异常 command=save_snapshot · worker panicked"]);
+
+        logged.clear();
+        let ok = finish_run_with("games", Ok::<_, String>(Ok(42)), |line| {
+            logged.push(line.to_owned());
+        })
+        .unwrap();
+        assert_eq!(ok, 42);
+        assert!(logged.is_empty());
+    }
+
+    #[test]
+    fn log_cmd_err_logs_only_failures() {
+        let mut logged = Vec::new();
+        let ok = log_cmd_err_with("games", Ok("ok"), |line| {
+            logged.push(line.to_owned());
+        })
+        .unwrap();
+        assert_eq!(ok, "ok");
+        assert!(logged.is_empty());
+
+        let err = log_cmd_err_with::<()>("open_logs", Err("拒绝访问".to_owned()), |line| {
+            logged.push(line.to_owned());
+        })
+        .unwrap_err();
+        assert_eq!(err, "拒绝访问");
+        assert_eq!(logged, vec!["命令失败 command=open_logs · 拒绝访问"]);
     }
 }

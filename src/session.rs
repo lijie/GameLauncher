@@ -13,8 +13,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, mem, ptr, thread};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
-    FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND,
+    ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateEventW, CreateProcessW, GetProcessTimes, OpenEventW, OpenProcess,
@@ -237,8 +237,9 @@ fn spawn_worker(cli: &Path, directory: &Path, action: &str, receipt: &Path) -> R
         )
     };
     if success == 0 {
-        return Err(io::Error::last_os_error())
-            .with_context(|| format!("Could not start the session worker at {}", cli.display()));
+        // Capture GetLastError before any filesystem probe overwrites the thread error state.
+        let os_error = io::Error::last_os_error();
+        return Err(format_worker_spawn_error(cli, directory, os_error));
     }
     // CreateProcessW transfers both handles to the caller on success.
     unsafe {
@@ -569,7 +570,9 @@ fn start_game(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("Could not start {}", installation.executable.display()))?;
+        .map_err(|os_error| {
+            format_game_spawn_error(&installation.executable, working_directory, os_error)
+        })?;
 
     let worker_pid = process::id();
     let game_pid = game.id();
@@ -729,6 +732,66 @@ pub(crate) fn unix_ms() -> Result<u64> {
         .try_into()?)
 }
 
+fn is_missing_path_or_dir_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    ) || error.raw_os_error() == Some(ERROR_DIRECTORY as i32)
+}
+
+fn format_worker_spawn_error(cli: &Path, directory: &Path, os_error: io::Error) -> anyhow::Error {
+    let context = if is_missing_path_or_dir_error(&os_error) {
+        if !cli.is_file() {
+            format!(
+                "找不到启动器会话组件 {}（安装或打包可能不完整，并非游戏文件缺失）",
+                cli.display()
+            )
+        } else if !directory.is_dir() {
+            format!(
+                "找不到会话工作目录 {}（无法启动会话组件 {}）",
+                directory.display(),
+                cli.display()
+            )
+        } else {
+            format!(
+                "无法启动会话工作进程 {}（工作目录：{}）",
+                cli.display(),
+                directory.display()
+            )
+        }
+    } else {
+        format!("无法启动会话工作进程 {}", cli.display())
+    };
+    anyhow::Error::new(os_error).context(context)
+}
+
+fn format_game_spawn_error(
+    executable: &Path,
+    working_directory: &Path,
+    os_error: io::Error,
+) -> anyhow::Error {
+    let context = if is_missing_path_or_dir_error(&os_error) {
+        if !executable.is_file() {
+            format!("找不到游戏可执行文件 {}", executable.display())
+        } else if !working_directory.is_dir() {
+            format!(
+                "找不到游戏工作目录 {}（游戏程序：{}）",
+                working_directory.display(),
+                executable.display()
+            )
+        } else {
+            format!(
+                "无法启动游戏程序 {}（工作目录：{}）",
+                executable.display(),
+                working_directory.display()
+            )
+        }
+    } else {
+        format!("无法启动游戏程序 {}", executable.display())
+    };
+    anyhow::Error::new(os_error).context(context)
+}
+
 fn awake_ticks() -> Result<u64> {
     let mut ticks = 0;
     // Windows writes the count of 100 ns ticks excluding sleep and hibernation.
@@ -736,4 +799,111 @@ fn awake_ticks() -> Result<u64> {
         return Err(io::Error::last_os_error().into());
     }
     Ok(ticks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_spawn_error_reports_missing_cli_component() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_cli = dir.path().join("game-launcher.exe");
+        let error = format_worker_spawn_error(
+            &missing_cli,
+            dir.path(),
+            io::Error::from_raw_os_error(ERROR_FILE_NOT_FOUND as i32),
+        );
+        let text = format!("{error:#}");
+        assert!(text.contains("找不到启动器会话组件"), "{text}");
+        assert!(text.contains("并非游戏文件缺失"), "{text}");
+        assert!(text.contains(&missing_cli.display().to_string()), "{text}");
+        assert!(text.contains("os error 2"), "{text}");
+    }
+
+    #[test]
+    fn worker_spawn_error_reports_missing_directory_for_error_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("game-launcher.exe");
+        fs::write(&cli, b"").unwrap();
+        let missing_dir = dir.path().join("missing-cwd");
+        let error = format_worker_spawn_error(
+            &cli,
+            &missing_dir,
+            io::Error::from_raw_os_error(ERROR_DIRECTORY as i32),
+        );
+        let text = format!("{error:#}");
+        assert!(text.contains("找不到会话工作目录"), "{text}");
+        assert!(text.contains(&missing_dir.display().to_string()), "{text}");
+        assert!(text.contains(&cli.display().to_string()), "{text}");
+        assert!(text.contains("267"), "{text}");
+    }
+
+    #[test]
+    fn game_spawn_error_distinguishes_missing_executable_and_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_exe = dir.path().join("game.exe");
+        let exe_error = format_game_spawn_error(
+            &missing_exe,
+            dir.path(),
+            io::Error::from_raw_os_error(ERROR_FILE_NOT_FOUND as i32),
+        );
+        let exe_text = format!("{exe_error:#}");
+        assert!(exe_text.contains("找不到游戏可执行文件"), "{exe_text}");
+        assert!(exe_text.contains(&missing_exe.display().to_string()), "{exe_text}");
+
+        let exe = std::env::current_exe().unwrap();
+        let missing_dir = dir.path().join("missing-working-dir");
+        let dir_error = format_game_spawn_error(
+            &exe,
+            &missing_dir,
+            io::Error::from_raw_os_error(ERROR_DIRECTORY as i32),
+        );
+        let dir_text = format!("{dir_error:#}");
+        assert!(dir_text.contains("找不到游戏工作目录"), "{dir_text}");
+        assert!(dir_text.contains(&missing_dir.display().to_string()), "{dir_text}");
+        assert!(dir_text.contains(&exe.display().to_string()), "{dir_text}");
+        assert!(dir_text.contains("267"), "{dir_text}");
+    }
+
+    #[test]
+    fn game_spawn_error_keeps_non_missing_errors_generic() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_exe = dir.path().join("game.exe");
+        let error = format_game_spawn_error(
+            &missing_exe,
+            dir.path(),
+            io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+        );
+        let text = format!("{error:#}");
+        assert!(text.contains("无法启动游戏程序"), "{text}");
+        assert!(!text.contains("找不到游戏可执行文件"), "{text}");
+        assert!(text.contains("denied"), "{text}");
+    }
+
+    #[test]
+    fn real_spawn_with_missing_working_directory_reports_missing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let missing_dir = dir.path().join("no-such-workdir");
+        let os_error = Command::new(&exe)
+            .current_dir(&missing_dir)
+            .spawn()
+            .expect_err("spawn must fail when working directory does not exist");
+        assert!(is_missing_path_or_dir_error(&os_error), "{os_error:?}");
+        let text = format!("{:#}", format_game_spawn_error(&exe, &missing_dir, os_error));
+        assert!(text.contains("找不到游戏工作目录"), "{text}");
+        assert!(text.contains(&missing_dir.display().to_string()), "{text}");
+    }
+
+    #[test]
+    fn launch_with_tool_reports_missing_worker_component() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_cli = dir.path().join("game-launcher.exe");
+        let error = launch_with_tool(&missing_cli, dir.path(), 1, &LaunchChoice::Automatic, None)
+            .expect_err("launch must fail when session worker executable is missing");
+        let text = format!("{error:#}");
+        assert!(text.contains("找不到启动器会话组件"), "{text}");
+        assert!(text.contains(&missing_cli.display().to_string()), "{text}");
+    }
 }
