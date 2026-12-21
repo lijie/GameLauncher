@@ -17,7 +17,7 @@
 
 端到端验收测试在 `desktop/acceptance.test.tsx`，用 `desktop/test/acceptance-harness.tsx` 按 `App.tsx` 的方式同时挂载主窗口（`Shell` 三个页签）与速查悬浮窗（`ReferenceScene`），把各页面接到内存假核心（`test/fake-*.ts`，对应 core 中的假工具与假 Agent 输出）：
 
-1. 添加游戏（路径选择假实现）→ 在游戏菜单开启「始终使用金手指启动」→ 启动（假工具）→ 游玩时长刷新 → 启动跟随 → 全局切换键显示速查窗口（不抢焦点）→ 速查表内容与复制秘籍 → 从游戏菜单打开并聚焦。
+1. 添加游戏（路径选择假实现）→ 经游戏菜单进入「管理金手指」勾选「启用金手指」并返回游戏库 → 启动（假工具）→ 游玩时长刷新 → 启动跟随 → 全局切换键显示速查窗口（不抢焦点）→ 速查表内容与复制秘籍 → 经「管理金手指」内「速查」按钮打开并聚焦。
 2. 金手指页导入文件（预览、修订、确认）与假 Agent 运行流程（打开代跑面板准备 →「运行」→ 假 Agent 返回校验通过的资源包 →「带入导入预览」→ 确认导入）。
 3. 存档弹窗快照（本机 + 写入 Drive 目录）、设置页保存 SteamGridDB API Key、截图设置（浏览目录并保存）、日志级别切换、关于与更新手动检查并立即安装。
 4. 金手指受阻启动 →「修复」跳到金手指页并聚焦该游戏。
@@ -34,7 +34,7 @@
 
 手工步骤（在 `desktop/` 内 `nsh run`，或完整解压 `desktop/.nsh/out/game-launcher-nsh.zip` 后双击 `game-launcher-nsh.exe`；同目录需有 `game-launcher.exe`、`game-launcher-updater.exe` 与 `nsh/` 等随包文件）：
 
-- 硬约束 1：启动游戏后按全局键（默认 Ctrl+Alt+F1）显示/隐藏速查窗口；从启动器菜单打开时聚焦；切换置顶与透明度后重启确认保留；拖动标题栏后重启确认位置。
+- 硬约束 1：启动游戏后按全局键（默认 Ctrl+Alt+F1）显示/隐藏速查窗口；从「管理金手指」内的「速查」打开时聚焦；切换置顶与透明度后重启确认保留；拖动标题栏后重启确认位置。
 - 硬约束 2：拖动自绘标题栏、双击标题栏最大化、三个窗口按钮、边缘调整大小。
 - 硬约束 3：添加/编辑游戏、截图层、云同步、金手指导入/导出分别点「浏览…」验证系统对话框。
 - 硬约束 4：在设置 → 在线封面填入 SteamGridDB Key，添加同名游戏观察自动推荐与卡片封面。
@@ -61,7 +61,7 @@
 | --- | --- | --- |
 | 目录/版本/资源查看、检查、编辑、默认版本、兼容性、候选更新 | `Desktop.cheatCatalog` / `inspectCheat` / `changeCheat` / `cheatPrompts`；`src/cheats.tsx`、`src/cheat-library.ts` | `cheats.test.tsx` 15 条、`cheat-library.test.ts` 10 条、`ext/desktop-native/src/cheats.rs` 7 个单测 |
 | 导入/导出（文件、目录、链接、拖放、批量文本、迁移包） | `previewCheat` / `importCheat` / `exportCheats` / `importCheatExport`；`src/cheat-import-ui.tsx`、`src/cheat-import.ts` | `cheats.test.tsx`（导入预览与确认、CE 设置与导出、迁移包）、`cheat-import.test.ts` 7 条、`acceptance.test.tsx` 2 |
-| 本机信任评审/确认/撤销、检查工具、Trainer 顺序、CE 设置 | `reviewCheatTrust` / `confirmCheatTrust` / `revokeCheatTrust` / `checkCheatTool` / `cheatEngineStatus` / `chooseCheatEngine` / `openCheatEngineSite` / `cheatPlan` / `setCheatPreference` / `openCheatTool` / `cheatHistory`；`src/cheat-tools.tsx` | `cheats.test.tsx`（信任/检查/顺序、CE 设置）、`library.test.tsx`（金手指计划/运行中打开/始终使用/历史/修复/角标） |
+| 本机信任评审/确认/撤销、检查工具、Trainer 顺序、CE 设置 | `reviewCheatTrust` / `confirmCheatTrust` / `revokeCheatTrust` / `checkCheatTool` / `cheatEngineStatus` / `chooseCheatEngine` / `openCheatEngineSite` / `cheatPlan` / `setCheatPreference` / `openCheatTool` / `cheatHistory`；`src/cheat-tools.tsx` | `cheats.test.tsx`（启用金手指开关、信任/检查/顺序、CE 设置）、`library.test.tsx`（金手指计划/运行中打开/历史/修复/角标） |
 | 提示词模板生成与复制 | `cheatPrompts`；`src/cheat-prompts.ts`、`src/cheat-prompts-ui.tsx` | `cheat-prompts.test.ts` 3 条、`cheats.test.tsx`（字段、预览、复制、运行…） |
 | 收藏作者、回收站、迁移 | `changeCheat`；`src/cheats.tsx` | `cheats.test.tsx`（作者/回收站/迁移/说明编辑/删除/新建文本秘籍）、`cheat-library.test.ts` |
 | Agent 代跑（设置、探测、准备、运行、取消、丢弃、打开目录） | `agentSettings` / `saveAgentSettings` / `detectAgents` / `agentPrepare` / `agentView` / `agentStart` / `agentCancel` / `agentDiscard` / `agentOpen`；`src/agent-run.ts`、`src/agent-run-ui.tsx` | core `tests/agent_acceptance.rs`（假 Agent 七种行为经 CLI 与桌面 `agent::session`）、`agent_run.rs`、`agent_session.rs`、`agent_run_output.rs`、`tests/cheats_cli.rs`；`cheats.test.tsx` 4 条 Agent 用例、`agent-run.test.ts` 12 条、`acceptance.test.tsx` 2（假 Agent 校验通过的包带入导入预览） |

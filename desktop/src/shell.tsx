@@ -133,7 +133,6 @@ export function Shell(props: {
               savesApi={apis.saves}
               coversApi={apis.covers}
               onOpenCheats={openCheats}
-              onOpenReference={(gameId) => reference.openFor(gameId)}
               onFollowReference={(gameId) => reference.follow(gameId)}
               onOpenGuide={openGuide}
               guideRevision={guideRevision}

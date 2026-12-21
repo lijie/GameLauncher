@@ -1,4 +1,5 @@
 import { host, mount, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { LibraryPage } from "../src/library";
 import { createFakeCheatsApi, type FakeCheatsConfig } from "./fake-cheats";
 import { createFakeCoversApi, type FakeCoversConfig } from "./fake-covers";
@@ -15,7 +16,6 @@ const savesApi = createFakeSavesApi(savesConfig);
 const coversConfig = (host.params.fakeCovers ?? {}) as FakeCoversConfig;
 const coversApi = createFakeCoversApi(coversConfig);
 const openedCheats = signal("");
-const openedReference = signal("");
 const followedReference = signal("");
 
 mount(() => (
@@ -26,18 +26,17 @@ mount(() => (
       savesApi={savesApi}
       coversApi={coversApi}
       onOpenCheats={(id) => openedCheats.set(String(id))}
-      onOpenReference={async (id) => openedReference.set(String(id))}
       onFollowReference={async (id) => followedReference.set(String(id))}
     />
     <View testID="opened-cheats">
       <Text>{openedCheats()}</Text>
     </View>
-    <View testID="opened-reference">
-      <Text>{openedReference()}</Text>
-    </View>
     <View testID="followed-reference">
       <Text>{followedReference()}</Text>
     </View>
+    <Button testID="release-library-plan" onPress={() => api.releaseCheatPlan()}>
+      <Text>release-plan</Text>
+    </Button>
     <View testID="saves-calls">
       <Text>{savesApi.calls()}</Text>
     </View>

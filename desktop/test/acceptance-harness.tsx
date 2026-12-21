@@ -6,6 +6,7 @@ import { createReferenceController } from "../src/reference-controller";
 import { ReferenceScene } from "../src/reference-window";
 import { Shell } from "../src/shell";
 import { createUpdatesController } from "../src/updates";
+import type { CheatPlan } from "../src/cheats-api";
 import type { AcceptanceParams } from "./acceptance-config";
 import { createFakeCheatsApi } from "./fake-cheats";
 import { createFakeCoversApi } from "./fake-covers";
@@ -17,8 +18,12 @@ import { createFakeUpdatesApis } from "./fake-updates";
 // The whole app in one harness, as `App.tsx` mounts it: the main window with `Shell` and
 // the reference overlay window. Only this test harness reads `host.params`; the app never does.
 const params = host.params as unknown as AcceptanceParams;
-const libraryApi = createFakeLibraryApi(params.acceptanceLibrary);
-const cheatsApi = createFakeCheatsApi(params.acceptanceCheats);
+const sharedCheatPlans: Record<string, CheatPlan> = {
+  ...(params.acceptanceLibrary.cheatPlans ?? {}),
+  ...(params.acceptanceCheats.cheatPlans ?? {}),
+};
+const libraryApi = createFakeLibraryApi(params.acceptanceLibrary, { cheatPlans: sharedCheatPlans });
+const cheatsApi = createFakeCheatsApi(params.acceptanceCheats, { cheatPlans: sharedCheatPlans });
 const savesApi = createFakeSavesApi(params.acceptanceSaves);
 const coversApi = createFakeCoversApi(params.acceptanceCovers);
 const updateFakes = createFakeUpdatesApis(params.acceptanceUpdates);

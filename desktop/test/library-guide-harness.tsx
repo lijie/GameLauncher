@@ -67,9 +67,6 @@ function createMockLibraryApi(initial: GameOverview[]): {
       async cheatPlan() {
         return { always: false, tool: null, reason: null };
       },
-      async setCheatPreference() {
-        return { always: false, tool: null, reason: null };
-      },
       async cheatHistory() {
         return [];
       },

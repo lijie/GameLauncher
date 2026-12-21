@@ -596,3 +596,233 @@ test("a validated package from a finished run is brought into the import preview
   expect(app.shows("id:import-preview >> text:/启动入口：Tool\\.CT/")).toBe(true);
   expect(app.shows("id:run-panel")).toBe(false);
 });
+
+test("the enable cheats checkbox only appears in the single-game view and toggles the preference", async () => {
+  const app = await openCheats({
+    catalog: catalogOf([], [cheatGame(1, "Alpha")]),
+    cheatPlans: {
+      "1": {
+        always: false,
+        tool: { resource: "r1", version: "v1", name: "默认表", kind: "ct", timing: { mode: "after_game" } },
+        reason: null,
+      },
+    },
+  });
+  await app.waitFor("id:cheats-coverage");
+  expect(app.shows("id:cheat-enable-toggle")).toBe(false);
+
+  await app.press("id:manage-game-1");
+  await app.waitFor("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.disabled !== true);
+  expect(app.accessibility("id:cheat-enable-toggle")?.checked).toBe("false");
+  expect(app.shows("id:cheat-enable-status >> text:/默认表/")).toBe(true);
+
+  await app.press("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.checked === "true");
+  expect(
+    app.shows("id:cheat-enable-status >> text:/启动游戏时自动拉起 · 默认表（仅本机）/"),
+  ).toBe(true);
+
+  await app.press("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.checked === "false");
+
+  await app.press("id:cheats-all-games");
+  await app.waitUntil(() => !app.shows("id:cheat-enable-toggle"));
+});
+
+test("enabling cheats without a default tool explains why and refreshes when a default is chosen", async () => {
+  const catalog = catalogOf(
+    [
+      cheatResource("T", {
+        entry_id: "entry-1",
+        metadata: { name: "训练器", kind: "ct", author: "Rose" },
+        versions: [cheatVersion("v1", { release: "1.0", files: [{ path: "T.CT" }] })],
+        availability: { v1: "complete" },
+      }),
+    ],
+    [cheatGame(1, "Alpha")],
+  );
+  const app = await openCheats(
+    {
+      catalog,
+      cheatPlans: {
+        "1": {
+          always: false,
+          tool: null,
+          reason: "尚未设置默认金手指，请在管理中为此游戏选择默认版本",
+        },
+      },
+    },
+    1,
+  );
+  await app.waitFor("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.disabled !== true);
+  await app.press("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.checked === "true");
+  expect(app.shows("id:cheat-enable-status >> text:/已启用，但尚未设置默认金手指/")).toBe(true);
+
+  await app.press("id:version-history");
+  await app.waitFor("id:version-v1");
+  await app.press("id:version-v1 >> id:default-shared-v1");
+  await app.waitUntil(() =>
+    app.shows("id:cheat-enable-status >> text:/启动游戏时自动拉起 · 训练器（仅本机）/"),
+  );
+});
+
+test("an archived game disables the enable cheats checkbox and prioritizes the archived label", async () => {
+  const app = await openCheats(
+    {
+      catalog: catalogOf([], [cheatGame(1, "Alpha", { archived: true })]),
+      cheatPlans: {
+        "1": {
+          always: true,
+          tool: { resource: "r1", version: "v1", name: "默认表", kind: "ct", timing: { mode: "after_game" } },
+          reason: null,
+        },
+      },
+    },
+    1,
+  );
+  await app.waitFor("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.shows("id:cheat-enable-status >> text:游戏已归档"));
+  expect(app.accessibility("id:cheat-enable-toggle")?.disabled).toBe(true);
+  expect(app.shows("id:cheat-enable-status >> text:/启动游戏时自动拉起/")).toBe(false);
+});
+
+test("cheat plan load failure disables the checkbox and save failure keeps it unchecked", async () => {
+  const loadFailed = await openCheats(
+    {
+      catalog: catalogOf([], [cheatGame(1, "Alpha")]),
+      cheatPlanError: "数据库损坏",
+    },
+    1,
+  );
+  await loadFailed.waitFor("id:cheat-enable-toggle");
+  await loadFailed.waitUntil(() =>
+    loadFailed.shows("id:cheat-enable-status >> text:/无法读取本机启动偏好 · 数据库损坏/"),
+  );
+  expect(loadFailed.accessibility("id:cheat-enable-toggle")?.disabled).toBe(true);
+  loadFailed.dispose();
+
+  const saveFailed = await openCheats(
+    {
+      catalog: catalogOf([], [cheatGame(1, "Alpha")]),
+      cheatPlans: {
+        "1": { always: false, tool: null, reason: null },
+      },
+      cheatPreferenceError: "请先配置本机安装",
+    },
+    1,
+  );
+  await saveFailed.waitFor("id:cheat-enable-toggle");
+  await saveFailed.waitUntil(() => saveFailed.accessibility("id:cheat-enable-toggle")?.disabled !== true);
+  expect(saveFailed.accessibility("id:cheat-enable-toggle")?.checked).toBe("false");
+  await saveFailed.press("id:cheat-enable-toggle");
+  await saveFailed.waitUntil(() =>
+    saveFailed.shows("id:cheats-error >> text:/无法保存启动偏好 · 请先配置本机安装/"),
+  );
+  expect(saveFailed.accessibility("id:cheat-enable-toggle")?.checked).toBe("false");
+});
+
+test("a delayed cheat plan from a previous game is discarded after switching games", async () => {
+  const app = await openCheats({
+    catalog: catalogOf([], [cheatGame(1, "Alpha"), cheatGame(2, "Beta")]),
+    cheatPlanDelayedGames: [1],
+    cheatPlans: {
+      "1": {
+        always: true,
+        tool: { resource: "r1", version: "v1", name: "旧表", kind: "ct", timing: { mode: "after_game" } },
+        reason: null,
+      },
+      "2": {
+        always: false,
+        tool: { resource: "r2", version: "v2", name: "新表", kind: "ct", timing: { mode: "after_game" } },
+        reason: null,
+      },
+    },
+  });
+  await app.waitFor("id:manage-game-1");
+  await app.press("id:manage-game-1");
+  await app.waitUntil(() => app.shows("id:cheat-enable-status >> text:正在读取本机启动偏好…"));
+  await app.waitUntil(() => app.shows("id:cheat-plan-calls >> text:1"));
+
+  await app.press("id:cheats-all-games");
+  await app.waitFor("id:manage-game-2");
+  await app.press("id:manage-game-2");
+  await app.waitFor("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.disabled !== true);
+  expect(app.accessibility("id:cheat-enable-toggle")?.checked).toBe("false");
+  expect(app.shows("id:cheat-enable-status >> text:/新表/")).toBe(true);
+  expect(app.shows("id:cheat-plan-calls >> text:2")).toBe(true);
+
+  await app.press("id:release-cheat-plan");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(app.accessibility("id:cheat-enable-toggle")?.checked).toBe("false");
+  expect(app.shows("id:cheat-enable-status >> text:/新表/")).toBe(true);
+  expect(app.shows("id:cheat-enable-status >> text:/旧表/")).toBe(false);
+});
+
+test("an import refresh during an in-flight preference save queues a follow-up plan reload without dropping the save", async () => {
+  const app = await openCheats(
+    {
+      catalog: catalogOf([], [cheatGame(1, "Alpha")]),
+      cheatPreferenceDelayed: true,
+      cheatPlans: {
+        "1": {
+          always: false,
+          tool: { resource: "r1", version: "v1", name: "默认表", kind: "ct", timing: { mode: "after_game" } },
+          reason: null,
+        },
+      },
+      paths: { cheat_file: "C:\\Games\\Tool.CT" },
+      previews: {
+        "C:\\Games\\Tool.CT": {
+          status: "ready",
+          fingerprint: "abcdef1234567890abcdef1234567890",
+          kind: "text",
+          entry: "Tool.CT",
+          files: [["Tool.CT", 2048]],
+          readme: null,
+          features: 0,
+          revision: {
+            name: "导入工具",
+            author: "",
+            author_url: "",
+            source_url: "",
+            notes: "",
+            tags: [],
+            release: "1.0",
+            game_name: "Alpha",
+            game_version: "",
+            channel: "",
+            instructions: "",
+            entries: [],
+          },
+          game: null,
+          resource: null,
+          duplicates: [],
+        },
+      },
+    },
+    1,
+  );
+  await app.waitFor("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.disabled !== true);
+  await app.waitUntil(() => app.shows("id:cheat-plan-calls >> text:1"));
+
+  await app.press("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.disabled === true);
+
+  await app.press("id:open-import");
+  await app.waitFor("id:import-choose-file");
+  await app.press("id:import-choose-file");
+  await app.waitFor("id:import-preview");
+  await app.press("id:confirm-import");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("已导入")));
+  expect(app.shows("id:cheat-plan-calls >> text:1")).toBe(true);
+
+  await app.press("id:release-cheat-preference");
+  await app.waitUntil(() => app.shows("id:cheat-plan-calls >> text:2"));
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.checked === "true");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.disabled !== true);
+});

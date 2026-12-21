@@ -49,7 +49,6 @@ export interface LibraryApi {
   choosePath(kind: PathKind): Promise<string | null>;
   /** How the play button launches a game on this device, and what a cheat launch opens. */
   cheatPlan(id: number): Promise<CheatPlan>;
-  setCheatPreference(id: number, always: boolean): Promise<CheatPlan>;
   cheatHistory(id: number): Promise<CheatSession[]>;
   openCheatTool(id: number, tool: ToolRequest): Promise<ToolStatus>;
 }
@@ -71,8 +70,6 @@ export function createNativeLibraryApi(): LibraryApi {
     launchGame: async (id, choice, tool) => open().launchGame(id, choice ?? null, tool ?? null),
     choosePath: async (kind) => open().choosePath(kind),
     cheatPlan: async (id) => (await open().cheatPlan(id)) as CheatPlan,
-    setCheatPreference: async (id, always) =>
-      (await open().setCheatPreference(id, always)) as CheatPlan,
     cheatHistory: async (id) => (await open().cheatHistory(id)) as CheatSession[],
     openCheatTool: async (id, tool) => open().openCheatTool(id, tool),
   };

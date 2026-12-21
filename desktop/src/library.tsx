@@ -307,14 +307,11 @@ function DetailPanel(props: {
   onEdit: () => void;
   onArchive: () => void;
   onManageCheats: () => void;
-  onOpenReference: () => void;
   onOpenGuide: () => void;
   onOpenScreenshots: () => void;
   onSaves: () => void;
   onLink: () => void;
-  onCheatLaunch: () => void;
   onCheatOpenRunning: () => void;
-  onCheatToggleAlways: () => void;
 }) {
   const reason = () => (props.archived ? "游戏已归档" : !props.game.installed ? "未配置本机安装" : "");
   const notice = () => reason() || props.cheatNotice;
@@ -322,9 +319,6 @@ function DetailPanel(props: {
   // A plan that has not loaded yet cannot say what would open.
   const toolReason = () =>
     reason() || (!props.plan ? "正在读取默认金手指" : props.plan.reason ?? "");
-  // With the preference on, the row launches normally, so only the install decides it.
-  const cheatLaunchReason = () =>
-    props.plan?.always && tool() ? reason() : toolReason();
   const lastPlayed = () =>
     props.stats.state === "loading"
       ? "读取中…"
@@ -441,20 +435,6 @@ function DetailPanel(props: {
                 }}
               />
               <MenuAction
-                testID="action-cheat-launch"
-                label={
-                  props.plan?.always && tool()
-                    ? "本次正常启动"
-                    : "本次使用金手指启动" + (tool() ? " · " + tool()!.name : "")
-                }
-                disabled={cheatLaunchReason() !== ""}
-                reason={cheatLaunchReason()}
-                onSelect={() => {
-                  props.onActionsOpen(false);
-                  props.onCheatLaunch();
-                }}
-              />
-              <MenuAction
                 testID="action-cheat-open"
                 label="打开金手指（游戏运行中）"
                 disabled={toolReason() !== ""}
@@ -462,28 +442,6 @@ function DetailPanel(props: {
                 onSelect={() => {
                   props.onActionsOpen(false);
                   props.onCheatOpenRunning();
-                }}
-              />
-              <MenuAction
-                testID="action-cheat-always"
-                label={
-                  props.plan?.always
-                    ? "取消始终使用金手指（本机）"
-                    : "始终使用金手指启动（本机）"
-                }
-                disabled={reason() !== ""}
-                reason={reason()}
-                onSelect={() => {
-                  props.onActionsOpen(false);
-                  props.onCheatToggleAlways();
-                }}
-              />
-              <MenuAction
-                testID="action-reference-cheat"
-                label="金手指速查"
-                onSelect={() => {
-                  props.onActionsOpen(false);
-                  props.onOpenReference();
                 }}
               />
               <MenuAction
@@ -621,8 +579,6 @@ export function LibraryPage(props: {
   savesApi?: SavesApi;
   coversApi?: CoversApi;
   onOpenCheats?: (gameId: number) => void;
-  /** Opens the reference window for a game; rejects with a message for the status line. */
-  onOpenReference?: (gameId: number) => Promise<void> | void;
   /** Follows a launched game in the reference window, so the toggle key opens it. */
   onFollowReference?: (gameId: number) => Promise<void> | void;
   /** Opens or focuses the standalone guide window for a game. */
@@ -808,13 +764,19 @@ export function LibraryPage(props: {
   });
 
   // The per-device cheat launch plan of the selected entry.
-  const planGame = computed(() => selected()?.id);
-  const planResult = resource(planGame, async (id) => {
+  const planRefresh = signal(0);
+  const planKey = computed(() => {
+    const id = selected()?.id;
+    return id === undefined ? undefined : id + ":" + planRefresh();
+  });
+  const planGameId = (key: string) => Number(key.slice(0, key.indexOf(":")));
+  const planResult = resource(planKey, async (key) => {
+    const id = planGameId(key);
     try {
-      return { id, plan: await api.cheatPlan(id) };
+      return { key, plan: await api.cheatPlan(id) };
     } catch (error) {
       return {
-        id,
+        key,
         plan: {
           always: false,
           tool: null,
@@ -824,9 +786,9 @@ export function LibraryPage(props: {
     }
   });
   const cheatPlan = computed((): CheatPlan | null => {
-    const id = planGame();
+    const key = planKey();
     const value = planResult();
-    return id !== undefined && value && value.id === id ? value.plan : null;
+    return key !== undefined && value && value.key === key ? value.plan : null;
   });
   const cheatNotice = (): string => {
     const game = selected();
@@ -834,12 +796,8 @@ export function LibraryPage(props: {
     const plan = cheatPlan();
     if (!plan?.always) return "";
     return plan.tool
-      ? "本机设置为始终使用金手指启动 · " +
-          plan.tool.name +
-          "。可在「…」中的「金手指」菜单单次正常启动。"
-      : "本机设置为始终使用金手指启动，但" +
-          (plan.reason ?? "默认金手指不可用") +
-          "，将正常启动。";
+      ? "已启用金手指 · " + plan.tool.name + "（本机，启动游戏时自动拉起）"
+      : "已启用金手指，但" + (plan.reason ?? "默认金手指不可用") + "，将正常启动。";
   };
 
   async function loadLibrary(message?: string, archived = showingArchive(), preferredId?: number): Promise<void> {
@@ -942,13 +900,20 @@ export function LibraryPage(props: {
     }
   }
 
-  // Cheat summaries for the cards: read on mount and whenever the library page shows again
+  // Cheat summaries and launch plans: read on mount and whenever the library page shows again
   // (it stays mounted while the cheats page is open, so changes made there are picked up).
+  let seenLibraryPage = untracked(() => props.page === undefined || props.page === "library");
   effect(() => {
     const current = props.page;
-    if (current !== undefined && current !== "library") return;
+    if (current !== undefined && current !== "library") {
+      seenLibraryPage = false;
+      return;
+    }
+    const returning = !seenLibraryPage;
+    seenLibraryPage = true;
     queueMicrotask(() => {
       void untracked(() => {
+        if (returning) planRefresh.update((count) => count + 1);
         void cheats.cheatCatalog().then(
           (catalog) => cheatCatalog.set(catalog),
           () => {},
@@ -1069,33 +1034,27 @@ export function LibraryPage(props: {
     }
   }
 
-  function openReference(game: GameOverview): void {
-    void Promise.resolve(props.onOpenReference?.(game.id)).catch((error) => {
-      status.set("无法打开金手指速查 · " + errorText(error));
-    });
-  }
-
-  function launchSelected(): void {
+  async function launchSelected(): Promise<void> {
     const game = selected();
     if (!game || launching() || busy()) return;
     if (showingArchive() || !game.installed) return;
     actionsOpen.set(false);
-    const plan = cheatPlan();
-    const tool = plan?.always && plan.tool ? { resource: plan.tool.resource, version: plan.tool.version } : null;
-    void launchForGame(game, { kind: "automatic" }, tool);
-  }
-
-  function launchCheat(game: GameOverview): void {
-    const plan = cheatPlan();
-    if (launching() || busy() || showingArchive() || !game.installed || !plan) return;
-    if (plan.always && plan.tool) {
-      void launchForGame(game, { kind: "automatic" }, null);
-    } else if (plan.tool) {
-      void launchForGame(game, { kind: "automatic" }, {
-        resource: plan.tool.resource,
-        version: plan.tool.version,
-      });
+    let plan = cheatPlan();
+    if (!plan) {
+      launching.set(true);
+      setActivity("library-launch", true);
+      try {
+        plan = await api.cheatPlan(game.id);
+      } catch {
+        plan = null;
+      } finally {
+        setActivity("library-launch", false);
+        launching.set(false);
+      }
+      if (busy() || showingArchive() || selected()?.id !== game.id) return;
     }
+    const tool = plan?.always && plan.tool ? { resource: plan.tool.resource, version: plan.tool.version } : null;
+    await launchForGame(game, { kind: "automatic" }, tool);
   }
 
   async function openCheatRunning(game: GameOverview): Promise<void> {
@@ -1110,16 +1069,6 @@ export function LibraryPage(props: {
       status.set(result.name + " " + toolStates[result.state] + (result.message ? " · " + result.message : ""));
     } catch (error) {
       status.set("未能打开金手指 · " + errorText(error));
-    }
-  }
-
-  async function toggleCheatAlways(game: GameOverview): Promise<void> {
-    const always = !Boolean(cheatPlan()?.always);
-    try {
-      const plan = await api.setCheatPreference(game.id, always);
-      planResult.mutate({ id: game.id, plan });
-    } catch (error) {
-      status.set("无法保存启动偏好 · " + errorText(error));
     }
   }
 
@@ -1329,19 +1278,16 @@ export function LibraryPage(props: {
             plan={cheatPlan()}
             cheatNotice={cheatNotice()}
             onActionsOpen={actionsOpen.set}
-            onPlay={launchSelected}
+            onPlay={() => void launchSelected()}
             onHistory={() => void openHistory(game())}
             onEdit={() => form.set({ game: game(), reuse: false, archived: false })}
             onArchive={() => void changeArchiveStatus(game(), !showingArchive())}
             onManageCheats={() => props.onOpenCheats?.(game().id)}
-            onOpenReference={() => openReference(game())}
             onOpenGuide={() => props.onOpenGuide?.(game().id)}
             onOpenScreenshots={() => void openScreenshots(game())}
             onSaves={() => saveDialog.set({ id: game().id, title: game().title })}
             onLink={() => openLinkPicker(game())}
-            onCheatLaunch={() => launchCheat(game())}
             onCheatOpenRunning={() => void openCheatRunning(game())}
-            onCheatToggleAlways={() => void toggleCheatAlways(game())}
           />
         )}
       </If>

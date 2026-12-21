@@ -45,6 +45,8 @@ export interface FakeLibraryConfig {
   launch?: Record<string, FakeLaunch | FakeLaunch[]>;
   /** Cheat launch plans by game id (default: no tool, no reason). */
   cheatPlans?: Record<string, CheatPlan>;
+  /** When true, `cheatPlan` waits until `releaseCheatPlan()` is called. */
+  cheatPlanDelayed?: boolean;
   cheatHistory?: Record<string, CheatSession[]>;
   /** When set, saving with an online cover fails with this message. */
   coverDownloadFailed?: string;
@@ -64,8 +66,10 @@ function describeChoice(choice: LaunchChoice | null | undefined, tool: ToolReque
 /** An in-memory library for UI tests, driven by the harness's launch parameters. */
 export function createFakeLibraryApi(
   input: FakeLibraryConfig,
-): LibraryApi & { calls: () => string } {
+  shared?: { cheatPlans?: Record<string, CheatPlan> },
+): LibraryApi & { calls: () => string; releaseCheatPlan: () => void } {
   const log = signal("");
+  const pendingPlanReleases: (() => void)[] = [];
   const record = (entry: string) => log.set(log() === "" ? entry : log() + "|" + entry);
   const describeCover = (cover?: string | null, online?: OnlineCover | null): string => {
     if (online) return "online:" + online.url + "@" + (online.automatic ? "auto" : "manual");
@@ -78,7 +82,7 @@ export function createFakeLibraryApi(
     queues.set(Number(id), Array.isArray(value) ? [...value] : [value]);
   }
   const stats: Record<string, FakeStats> = { ...(input.stats ?? {}) };
-  const plans: Record<string, CheatPlan> = { ...(input.cheatPlans ?? {}) };
+  const plans: Record<string, CheatPlan> = shared?.cheatPlans ?? { ...(input.cheatPlans ?? {}) };
   const history: Record<string, CheatSession[]> = { ...(input.cheatHistory ?? {}) };
 
   const toGame = (game: FakeGame): Game => ({
@@ -99,6 +103,10 @@ export function createFakeLibraryApi(
 
   return {
     calls: () => log(),
+    releaseCheatPlan: () => {
+      const list = pendingPlanReleases.splice(0);
+      for (const resolve of list) resolve();
+    },
     async libraryOverview(archived) {
       return {
         entries: games.filter((game) => Boolean(game.archived) === archived).map(toOverview),
@@ -217,13 +225,12 @@ export function createFakeLibraryApi(
       return input.paths?.[kind] ?? null;
     },
     async cheatPlan(id) {
+      if (input.cheatPlanDelayed) {
+        await new Promise<void>((resolve) => {
+          pendingPlanReleases.push(resolve);
+        });
+      }
       return plans[String(id)] ?? { always: false, tool: null, reason: null };
-    },
-    async setCheatPreference(id, always) {
-      const current = plans[String(id)] ?? { always: false, tool: null, reason: null };
-      const next = { ...current, always };
-      plans[String(id)] = next;
-      return next;
     },
     async cheatHistory(id) {
       return history[String(id)] ?? [];

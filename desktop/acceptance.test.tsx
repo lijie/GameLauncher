@@ -127,11 +127,16 @@ test("a player adds a game, launches it with the fake tool and reads the sheet i
   await app.waitUntil(() => app.shows("id:cheat-badge-1"));
   expect(app.shows("id:game-total-played >> text:0 秒")).toBe(true);
 
-  // The player turns on "always launch with cheats" from the game menu, then starts the game.
+  // The player opens "管理金手指" from the game menu, checks "启用金手指", returns to the library, then starts the game.
   await app.press("id:game-more");
-  await app.waitFor("id:action-cheat-always");
-  await app.press("id:action-cheat-always");
-  await app.waitUntil(() => app.shows("id:cheat-notice >> text:/本机设置为始终使用金手指启动 · 默认表/"));
+  await app.waitFor("id:action-manage-cheats");
+  await app.press("id:action-manage-cheats");
+  await app.waitFor("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.disabled !== true);
+  await app.press("id:cheat-enable-toggle");
+  await app.waitUntil(() => app.accessibility("id:cheat-enable-toggle")?.checked === "true");
+  await app.press("id:cheats-back");
+  await app.waitUntil(() => app.shows("id:cheat-notice >> text:/已启用金手指 · 默认表/"));
   await app.press("id:play-game");
   await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic tool:r1:v1"));
   await app.waitUntil(() => app.shows("id:game-total-played >> text:1 小时 0 秒"));
@@ -153,12 +158,15 @@ test("a player adds a game, launches it with the fake tool and reads the sheet i
   await app.press("id:reference-entry-r1-0-copy");
   await app.waitUntil(() => app.clipboard() === "give 100");
 
-  // Hiding it and opening it from the launcher's menu takes the focus.
+  // Hiding it and opening it from "管理金手指" -> "速查" takes the focus; the game menu no longer shows it.
   await app.press("id:reference-hide");
   await app.waitUntil(() => app.window("reference").state() === null);
   await app.press("id:game-more");
-  await app.waitFor("id:action-reference-cheat");
-  await app.press("id:action-reference-cheat");
+  await app.waitFor("id:action-manage-cheats");
+  expect(app.shows("id:action-reference-cheat")).toBe(false);
+  await app.press("id:action-manage-cheats");
+  await app.waitFor("id:open-reference");
+  await app.press("id:open-reference");
   await app.waitFor("id:reference-window");
   await app.waitUntil(() => app.window("reference").state()?.focused === true);
 });

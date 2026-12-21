@@ -1,6 +1,6 @@
 import { effect, signal, untracked, Scroll, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
-import type { Catalog, Change, CheatsApi, ExportScope, Entry, Item, Version } from "./cheats-api";
+import { Button, Checkbox, Input } from "nsh/base";
+import type { Catalog, Change, CheatPlan, CheatsApi, ExportScope, Entry, Item, Version } from "./cheats-api";
 import { nativeCheatsApi } from "./cheats-api";
 import {
   candidateVersions,
@@ -1089,7 +1089,67 @@ export function CheatsPage(props: {
   const run = createRunState(api);
   // The package a finished run brought into the import preview, if any.
   const importSeed = signal<string[] | null>(null);
+  const plan = signal<CheatPlan | null>(null);
+  const planLoading = signal(false);
+  const planSaving = signal(false);
+  const planError = signal("");
   let request = 0;
+  let planRequest = 0;
+  let planRefreshQueued = false;
+
+  function clearPlan(): void {
+    planRequest += 1;
+    planRefreshQueued = false;
+    plan.set(null);
+    planLoading.set(false);
+    planSaving.set(false);
+    planError.set("");
+  }
+
+  async function loadPlan(gameId: number): Promise<void> {
+    const token = ++planRequest;
+    planLoading.set(true);
+    planSaving.set(false);
+    planError.set("");
+    try {
+      const result = await api.cheatPlan(gameId);
+      if (token !== planRequest) return;
+      plan.set(result);
+      planError.set("");
+    } catch (reason) {
+      if (token !== planRequest) return;
+      plan.set(null);
+      planError.set(errorText(reason));
+    } finally {
+      if (token === planRequest) planLoading.set(false);
+    }
+  }
+
+  async function toggleCheatPreference(gameId: number, checked: boolean): Promise<void> {
+    const focused = game();
+    if (!focused || focused.id !== gameId || focused.archived) return;
+    if (busy() || planLoading() || planSaving() || !plan()) return;
+    const token = ++planRequest;
+    planSaving.set(true);
+    error.set("");
+    try {
+      const updated = await api.setCheatPreference(gameId, checked);
+      if (token !== planRequest) return;
+      plan.set(updated);
+      planError.set("");
+    } catch (reason) {
+      if (token !== planRequest) return;
+      error.set("无法保存启动偏好 · " + errorText(reason));
+    } finally {
+      if (token === planRequest) {
+        planSaving.set(false);
+        if (planRefreshQueued && focus() === gameId) {
+          planRefreshQueued = false;
+          void loadPlan(gameId);
+        }
+      }
+    }
+  }
 
   async function refresh(): Promise<void> {
     const token = ++request;
@@ -1098,6 +1158,14 @@ export function CheatsPage(props: {
       if (token !== request) return;
       catalog.set(result);
       error.set("");
+      const currentGame = focus();
+      if (currentGame !== null) {
+        if (planSaving()) {
+          planRefreshQueued = true;
+        } else {
+          void loadPlan(currentGame);
+        }
+      }
     } catch (reason) {
       if (token !== request) return;
       error.set(String(reason));
@@ -1127,6 +1195,7 @@ export function CheatsPage(props: {
   };
 
   function select(id: number | null) {
+    const changed = untracked(focus) !== id;
     focus.set(id);
     query.set("");
     filter.set("全部");
@@ -1136,7 +1205,34 @@ export function CheatsPage(props: {
     importSeed.set(null);
     run.reset();
     panel.set(null);
+    if (changed) {
+      clearPlan();
+      if (id !== null) void loadPlan(id);
+    }
   }
+
+  const cheatEnableChecked = () => Boolean(plan()?.always);
+  const cheatEnableDisabled = () => {
+    const focused = game();
+    return !focused || focused.archived || busy() || planLoading() || planSaving() || !plan();
+  };
+  const cheatEnableStatus = (): string => {
+    const focused = game();
+    if (!focused) return "";
+    if (focused.archived) return "游戏已归档";
+    if (planLoading()) return "正在读取本机启动偏好…";
+    if (planError() !== "") return "无法读取本机启动偏好 · " + planError();
+    const current = plan();
+    if (!current) return "";
+    if (current.always) {
+      return current.tool
+        ? "启动游戏时自动拉起 · " + current.tool.name + "（仅本机）"
+        : "已启用，但" + (current.reason ?? "默认金手指不可用") + "，启动游戏时将正常启动";
+    }
+    return current.tool
+      ? "勾选后启动游戏时自动拉起 · " + current.tool.name + "（仅本机）"
+      : "勾选后启动游戏时自动拉起默认金手指（仅本机）";
+  };
 
   function togglePanel(next: Exclude<Panel, null>) {
     const opening = panel() !== next;
@@ -1154,7 +1250,7 @@ export function CheatsPage(props: {
   };
 
   const save: Save = async (change) => {
-    if (busy()) return false;
+    if (busy() || planSaving()) return false;
     busy.set(true);
     error.set("");
     try {
@@ -1199,7 +1295,7 @@ export function CheatsPage(props: {
   };
 
   async function importMigration() {
-    if (busy()) return;
+    if (busy() || planSaving()) return;
     error.set("");
     notice.set("");
     try {
@@ -1306,6 +1402,41 @@ export function CheatsPage(props: {
             <CeSettings api={api} />
             <AgentSettings api={api} />
           </View>
+        </If>
+        <If when={game()}>
+          {(focused) => (
+            <View
+              testID="cheat-enable-bar"
+              class={card().class}
+              style={card().style}
+              hoverStyle={card().hoverStyle}
+              activeStyle={card().activeStyle}
+              focusStyle={card().focusStyle}
+              focusVisibleStyle={card().focusVisibleStyle}
+              disabledStyle={card().disabledStyle}
+            >
+              <View class={rowClass}>
+                <Checkbox
+                  testID="cheat-enable-toggle"
+                  checked={cheatEnableChecked()}
+                  disabled={cheatEnableDisabled()}
+                  onChange={(event) => void toggleCheatPreference(focused().id, event.checked)}
+                  class="flex-row items-center gap-2 disabled:opacity-60"
+                  indicatorClass="h-4 w-4 items-center justify-center rounded border border-md-sys-color-outline bg-md-sys-color-card-selected checked:border-md-sys-color-primary checked:bg-md-sys-color-primary"
+                  indicator={
+                    <If when={cheatEnableChecked()}>
+                      <Text class="text-[10px] font-bold text-md-sys-color-on-primary">✓</Text>
+                    </If>
+                  }
+                >
+                  <Text class="text-sm font-medium text-foreground">启用金手指</Text>
+                </Checkbox>
+                <View testID="cheat-enable-status" role="status">
+                  <Text class="text-xs text-muted-foreground">{cheatEnableStatus()}</Text>
+                </View>
+              </View>
+            </View>
+          )}
         </If>
         <View class={rowClass}>
           <Input
@@ -1570,7 +1701,7 @@ export function CheatsPage(props: {
       </View>
       <View class="shrink-0">
         <Text class="text-xs text-muted-foreground">
-          在版本历史中设为默认后，可从游戏详情的「...」中的「金手指」菜单使用金手指启动、在游戏运行中打开，或设置本机始终使用。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。收藏作者只影响排序与提示词，不授信。删除的资源先进入回收站，到期或确认后才永久删除。导出会生成 README、可读清单与原件，可在其他电脑离线「导入迁移包」，不含本机信任。
+          在版本历史中设为默认并在本页勾选「启用金手指」后，启动游戏时会自动拉起默认金手指（仅本机生效）；也可在游戏详情的「...」菜单中选择「打开金手指（游戏运行中）」。启动前会先保留使用前恢复点。可在资源的「本机信任与运行设置」中确认信任、设置 Trainer 启动顺序并做运行前检查。文本秘籍只显示和复制，不会执行。兼容性只由本机确认的游戏构建决定：游戏更新后需重新验证，默认版本与历史保持不变。收藏作者只影响排序与提示词，不授信。删除的资源先进入回收站，到期或确认后才永久删除。导出会生成 README、可读清单与原件，可在其他电脑离线「导入迁移包」，不含本机信任。
         </Text>
       </View>
     </View>

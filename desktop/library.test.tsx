@@ -417,7 +417,7 @@ test("the play history dialog shows first, last and total play", async () => {
   await app.waitUntil(() => !app.shows("id:history-dialog"));
 });
 
-test("a cheat plan offers the default tool, opening it while running, and the always preference", async () => {
+test("the game menu removes legacy launch entries while keeping running open and manage cheats", async () => {
   const app = await openLibrary({
     games: [{ id: 1, title: "Alpha", installed: true }],
     launch: { "1": "echo" },
@@ -431,30 +431,85 @@ test("a cheat plan offers the default tool, opening it while running, and the al
   });
   await app.waitFor("id:game-card-1");
   await app.press("id:game-more");
-  await app.waitFor("id:action-cheat-launch");
-  expect(app.shows("id:action-cheat-launch >> text:本次使用金手指启动 · 默认表")).toBe(true);
-  await app.press("id:action-cheat-launch");
-  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic tool:r1:v1"));
-
-  await app.press("id:game-more");
   await app.waitFor("id:action-cheat-open");
+  expect(app.shows("id:action-cheat-launch")).toBe(false);
+  expect(app.shows("id:action-cheat-always")).toBe(false);
+  expect(app.shows("id:action-reference-cheat")).toBe(false);
+  expect(app.shows("id:action-manage-cheats")).toBe(true);
   await app.press("id:action-cheat-open");
   await app.waitUntil(() => app.texts().includes("默认表 已打开"));
 
-  await app.press("id:game-more");
-  await app.waitFor("id:action-cheat-always");
-  await app.press("id:action-cheat-always");
-  await app.waitUntil(() =>
-    app.shows("id:cheat-notice >> text:/本机设置为始终使用金手指启动 · 默认表/"),
-  );
-  // With the preference on, the play button launches with the tool.
+  // With the preference off, the play button launches normally without a tool.
   await app.press("id:play-game");
-  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic tool:r1:v1"));
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic"));
 
   await app.press("id:game-more");
   await app.waitFor("id:action-manage-cheats");
   await app.press("id:action-manage-cheats");
   await app.waitUntil(() => app.shows("id:opened-cheats >> text:1"));
+});
+
+test("when cheats are enabled for a game, the play button launches with the default tool and shows the notice", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: { "1": "echo" },
+    cheatPlans: {
+      "1": {
+        always: true,
+        tool: { resource: "r1", version: "v1", name: "默认表", kind: "ct", timing: { mode: "after_game" } },
+        reason: null,
+      },
+    },
+  });
+  await app.waitFor("id:cheat-notice");
+  expect(
+    app.shows("id:cheat-notice >> text:/已启用金手指 · 默认表（本机，启动游戏时自动拉起）/"),
+  ).toBe(true);
+  await app.press("id:play-game");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic tool:r1:v1"));
+});
+
+test("when cheats are enabled without a usable tool, the notice explains why and play launches normally", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: { "1": "echo" },
+    cheatPlans: {
+      "1": {
+        always: true,
+        tool: null,
+        reason: "尚未设置默认金手指，请在管理中为此游戏选择默认版本",
+      },
+    },
+  });
+  await app.waitFor("id:cheat-notice");
+  expect(
+    app.shows(
+      "id:cheat-notice >> text:/已启用金手指，但尚未设置默认金手指，请在管理中为此游戏选择默认版本，将正常启动。/",
+    ),
+  ).toBe(true);
+  await app.press("id:play-game");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic"));
+  expect(app.texts().some((text) => text.includes("tool:"))).toBe(false);
+});
+
+test("clicking play while the cheat plan is still loading waits for the plan and launches with the tool", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true }],
+    launch: { "1": "echo" },
+    cheatPlanDelayed: true,
+    cheatPlans: {
+      "1": {
+        always: true,
+        tool: { resource: "r1", version: "v1", name: "默认表", kind: "ct", timing: { mode: "after_game" } },
+        reason: null,
+      },
+    },
+  });
+  await app.waitFor("id:play-game");
+  expect(app.shows("id:cheat-notice")).toBe(false);
+  await app.press("id:play-game");
+  await app.press("id:release-library-plan");
+  await app.waitUntil(() => app.texts().includes("已启动 Alpha · choice automatic tool:r1:v1"));
 });
 
 test("a disabled action row dims its label and says why", async () => {
@@ -465,13 +520,12 @@ test("a disabled action row dims its label and says why", async () => {
   await app.press("id:game-more");
   await app.waitFor("id:action-history");
   expect(app.enabled("id:action-history")).toBe(true);
-  expect(app.enabled("id:action-cheat-always")).toBe(false);
+  expect(app.enabled("id:action-cheat-open")).toBe(false);
   const enabledLabel = app.spanStyle("id:action-history >> text:游玩记录");
   const disabledLabel = app.spanStyle(
-    "id:action-cheat-always >> text:始终使用金手指启动（本机）",
+    "id:action-cheat-open >> text:打开金手指（游戏运行中）",
   );
   expect(disabledLabel.color).not.toBe(enabledLabel.color);
-  expect(app.shows("id:action-cheat-always-reason")).toBe(true);
   expect(app.shows("id:action-cheat-open-reason")).toBe(true);
   expect(app.shows("id:action-history-reason")).toBe(false);
 });
@@ -571,18 +625,6 @@ test("a game card shows a cheat summary badge when the game has cheat resources"
   await app.waitFor("id:game-card-1");
   await app.waitFor("id:cheat-badge-1");
   expect(app.shows("id:cheat-badge-1 >> text:✦")).toBe(true);
-});
-
-test("the game menu opens the reference window for the selected game", async () => {
-  const app = await openLibrary({
-    games: [{ id: 1, title: "Alpha", installed: true }],
-  });
-  await app.waitFor("id:game-card-1");
-  await app.press("id:game-more");
-  await app.waitFor("id:action-reference-cheat");
-  expect(app.shows("id:action-reference-cheat >> text:金手指速查")).toBe(true);
-  await app.press("id:action-reference-cheat");
-  await app.waitUntil(() => app.shows("id:opened-reference >> text:1"));
 });
 
 test("a passing launch follows the game in the reference window", async () => {

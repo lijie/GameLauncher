@@ -1,4 +1,5 @@
 import { host, mount, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { CheatsPage } from "../src/cheats";
 import { createFakeCheatsApi, type FakeCheatsConfig } from "./fake-cheats";
 
@@ -23,5 +24,14 @@ mount(() => (
     <View testID="opened-reference">
       <Text>{openedReference()}</Text>
     </View>
+    <View testID="cheat-plan-calls">
+      <Text>{String(api.cheatPlanCalls())}</Text>
+    </View>
+    <Button testID="release-cheat-plan" onPress={() => api.releaseCheatPlan()}>
+      <Text>release-plan</Text>
+    </Button>
+    <Button testID="release-cheat-preference" onPress={() => api.releaseCheatPreference()}>
+      <Text>release-pref</Text>
+    </Button>
   </View>
 ));

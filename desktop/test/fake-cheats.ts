@@ -1,3 +1,4 @@
+import { signal } from "nsh";
 import type { PathKind, ToolStatus } from "desktop-native";
 import { idleView, type RunView } from "../src/agent-run";
 import type {
@@ -110,6 +111,16 @@ export interface FakeCheatsConfig {
   migrated?: Migrated;
   inspect?: boolean;
   sessions?: Record<string, CheatSession[]>;
+  /** Cheat launch plans by game id (default: no tool, no reason). */
+  cheatPlans?: Record<string, CheatPlan>;
+  /** When set, `cheatPlan` rejects with this error message. */
+  cheatPlanError?: string;
+  /** When set, `setCheatPreference` rejects with this error message. */
+  cheatPreferenceError?: string;
+  /** Game ids whose `cheatPlan` waits until `releaseCheatPlan()` is called. */
+  cheatPlanDelayedGames?: number[];
+  /** When true, `setCheatPreference` waits until `releaseCheatPreference()` is called. */
+  cheatPreferenceDelayed?: boolean;
   agentTemplate?: AgentTemplate;
   agentSuggestions?: AgentSuggestion[];
   /** The run state `agentView` returns until an action changes it. */
@@ -166,8 +177,21 @@ const defaultMigrated: Migrated = {
   files: 1,
 };
 
+export type FakeCheatsApi = CheatsApi & {
+  cheatPlanCalls: () => number;
+  releaseCheatPlan: () => void;
+  releaseCheatPreference: () => void;
+};
+
 /** An in-memory cheat library for UI tests. Every change is applied to the catalog the page reads. */
-export function createFakeCheatsApi(input: FakeCheatsConfig): CheatsApi {
+export function createFakeCheatsApi(
+  input: FakeCheatsConfig,
+  shared?: { cheatPlans?: Record<string, CheatPlan> },
+): FakeCheatsApi {
+  const planCalls = signal(0);
+  const delayedPlanGames = new Set(input.cheatPlanDelayedGames ?? []);
+  const pendingPlanReleases: (() => void)[] = [];
+  const pendingPrefReleases: (() => void)[] = [];
   const catalog: Catalog = JSON.parse(
     JSON.stringify(input.catalog ?? { games: [], resources: [] }),
   ) as Catalog;
@@ -183,6 +207,7 @@ export function createFakeCheatsApi(input: FakeCheatsConfig): CheatsApi {
   let agentRun: RunView = input.agentView ?? idleRunView();
 
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  const plans: Record<string, CheatPlan> = shared?.cheatPlans ?? clone(input.cheatPlans ?? {});
   const findResource = (version: string) =>
     catalog.resources.find((item) => item.versions.some((v) => v.id === version));
   const entryOf = (game: number | null) =>
@@ -192,7 +217,34 @@ export function createFakeCheatsApi(input: FakeCheatsConfig): CheatsApi {
     switch (change.kind) {
       case "default": {
         const game = catalog.games.find((g) => g.id === change.game);
-        if (game) game.defaults[change.scope] = change.version;
+        if (game) {
+          game.defaults[change.scope] = change.version;
+          const key = String(change.game);
+          const always = plans[key]?.always ?? false;
+          const effective = game.defaults.local ?? game.defaults.shared;
+          if (!effective) {
+            plans[key] = { always, tool: null, reason: "尚未设置默认金手指，请在管理中为此游戏选择默认版本" };
+          } else {
+            const item = findResource(effective);
+            if (item && (item.metadata.kind === "ct" || item.metadata.kind === "trainer")) {
+              plans[key] = {
+                always,
+                tool: {
+                  resource: item.id,
+                  version: effective,
+                  name: item.metadata.name,
+                  kind: item.metadata.kind,
+                  timing: item.timing ?? { mode: "after_game" },
+                },
+                reason: null,
+              };
+            } else if (item?.metadata.kind === "text") {
+              plans[key] = { always, tool: null, reason: "默认资源是文本秘籍，只能查看和复制" };
+            } else {
+              plans[key] = { always, tool: null, reason: "默认资源仅有链接，没有可打开的文件" };
+            }
+          }
+        }
         break;
       }
       case "associate": {
@@ -376,6 +428,15 @@ export function createFakeCheatsApi(input: FakeCheatsConfig): CheatsApi {
   }
 
   return {
+    cheatPlanCalls: () => planCalls(),
+    releaseCheatPlan: () => {
+      const list = pendingPlanReleases.splice(0);
+      for (const resolve of list) resolve();
+    },
+    releaseCheatPreference: () => {
+      const list = pendingPrefReleases.splice(0);
+      for (const resolve of list) resolve();
+    },
     async cheatCatalog() {
       return clone(catalog);
     },
@@ -423,11 +484,27 @@ export function createFakeCheatsApi(input: FakeCheatsConfig): CheatsApi {
         }
       );
     },
-    async cheatPlan() {
-      return { always: false, tool: null, reason: null } satisfies CheatPlan;
+    async cheatPlan(id) {
+      planCalls.update((count) => count + 1);
+      if (delayedPlanGames.has(id)) {
+        await new Promise<void>((resolve) => {
+          pendingPlanReleases.push(resolve);
+        });
+      }
+      if (input.cheatPlanError) throw new Error(input.cheatPlanError);
+      return clone(plans[String(id)] ?? { always: false, tool: null, reason: null });
     },
-    async setCheatPreference(_id, always) {
-      return { always, tool: null, reason: null } satisfies CheatPlan;
+    async setCheatPreference(id, always) {
+      if (input.cheatPreferenceDelayed) {
+        await new Promise<void>((resolve) => {
+          pendingPrefReleases.push(resolve);
+        });
+      }
+      if (input.cheatPreferenceError) throw new Error(input.cheatPreferenceError);
+      const current = plans[String(id)] ?? { always: false, tool: null, reason: null };
+      const next: CheatPlan = { ...clone(current), always };
+      plans[String(id)] = next;
+      return clone(next);
     },
     async openCheatTool(_id, tool) {
       return {
