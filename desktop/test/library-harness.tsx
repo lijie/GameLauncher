@@ -1,5 +1,6 @@
 import { host, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import type { Page } from "../src/app-top-bar";
 import { LibraryPage } from "../src/library";
 import { createFakeCheatsApi, type FakeCheatsConfig } from "./fake-cheats";
 import { createFakeCoversApi, type FakeCoversConfig } from "./fake-covers";
@@ -17,10 +18,12 @@ const coversConfig = (host.params.fakeCovers ?? {}) as FakeCoversConfig;
 const coversApi = createFakeCoversApi(coversConfig);
 const openedCheats = signal("");
 const followedReference = signal("");
+const page = signal<Page | undefined>(undefined);
 
 mount(() => (
   <View class="flex flex-1 flex-col bg-background text-foreground">
     <LibraryPage
+      page={page()}
       api={api}
       cheatsApi={cheatsApi}
       savesApi={savesApi}
@@ -36,6 +39,15 @@ mount(() => (
     </View>
     <Button testID="release-library-plan" onPress={() => api.releaseCheatPlan()}>
       <Text>release-plan</Text>
+    </Button>
+    <Button testID="test-leave-library" onPress={() => page.set("cheats")}>
+      <Text>leave-library</Text>
+    </Button>
+    <Button testID="test-return-library" onPress={() => page.set("library")}>
+      <Text>return-library</Text>
+    </Button>
+    <Button testID="test-grant-cheat-1" onPress={() => api.setHasCheats(1, true)}>
+      <Text>grant-cheat-1</Text>
     </Button>
     <View testID="saves-calls">
       <Text>{savesApi.calls()}</Text>

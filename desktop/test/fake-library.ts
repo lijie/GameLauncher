@@ -18,6 +18,10 @@ export interface FakeGame {
   title: string;
   installed?: boolean;
   has_cover?: boolean;
+  has_cheats?: boolean;
+  guide_kind?: string | null;
+  guide_total_nodes?: number | null;
+  guide_completed_nodes?: number | null;
   archived?: boolean;
   added_unix_ms?: number | null;
   executable?: string;
@@ -67,7 +71,11 @@ function describeChoice(choice: LaunchChoice | null | undefined, tool: ToolReque
 export function createFakeLibraryApi(
   input: FakeLibraryConfig,
   shared?: { cheatPlans?: Record<string, CheatPlan> },
-): LibraryApi & { calls: () => string; releaseCheatPlan: () => void } {
+): LibraryApi & {
+  calls: () => string;
+  releaseCheatPlan: () => void;
+  setHasCheats: (id: number, hasCheats: boolean) => void;
+} {
   const log = signal("");
   const pendingPlanReleases: (() => void)[] = [];
   const record = (entry: string) => log.set(log() === "" ? entry : log() + "|" + entry);
@@ -94,6 +102,12 @@ export function createFakeLibraryApi(
   const toOverview = (game: FakeGame): GameOverview => ({
     ...toGame(game),
     added_unix_ms: game.added_unix_ms ?? null,
+    has_cheats: Boolean(game.has_cheats),
+    ...(game.guide_kind !== undefined ? { guide_kind: game.guide_kind } : {}),
+    ...(game.guide_total_nodes !== undefined ? { guide_total_nodes: game.guide_total_nodes } : {}),
+    ...(game.guide_completed_nodes !== undefined
+      ? { guide_completed_nodes: game.guide_completed_nodes }
+      : {}),
   });
   const find = (id: number): FakeGame => {
     const game = games.find((entry) => entry.id === id);
@@ -106,6 +120,9 @@ export function createFakeLibraryApi(
     releaseCheatPlan: () => {
       const list = pendingPlanReleases.splice(0);
       for (const resolve of list) resolve();
+    },
+    setHasCheats: (id, hasCheats) => {
+      find(id).has_cheats = hasCheats;
     },
     async libraryOverview(archived) {
       return {

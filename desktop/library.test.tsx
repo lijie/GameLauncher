@@ -139,6 +139,233 @@ test("search filters entries and reports matches and empty states", async () => 
   expect(app.shows("id:game-card-1")).toBe(true);
 });
 
+test("filter popover combines installed, cheats and guide conditions with AND logic", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha", installed: true, has_cheats: false, guide_kind: null },
+      { id: 2, title: "Alpha Plus", installed: true, has_cheats: true, guide_kind: "walkthrough" },
+      { id: 3, title: "Beta", installed: false, has_cheats: true, guide_kind: "reference" },
+      { id: 4, title: "Gamma", installed: true, has_cheats: true, guide_kind: null },
+    ],
+  });
+  await app.waitFor("id:game-card-1");
+  expect(app.shows("id:library-filter-button >> text:筛选")).toBe(true);
+
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:library-filter-menu");
+  expect(app.enabled("id:filter-clear")).toBe(false);
+
+  // Toggle installed and keep popover open for consecutive selection.
+  await app.press("id:filter-installed");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选 · 1"));
+  expect(app.shows("id:library-filter-menu")).toBe(true);
+  expect(app.enabled("id:filter-clear")).toBe(true);
+  expect(app.shows("id:game-card-3")).toBe(false);
+  expect(app.shows("id:game-card-1")).toBe(true);
+  expect(app.shows("id:game-card-2")).toBe(true);
+  expect(app.shows("id:game-card-4")).toBe(true);
+  await app.waitUntil(() => app.texts().includes("本机已安装 · 3 个游戏条目"));
+
+  // AND with has cheats.
+  await app.press("id:filter-has-cheats");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选 · 2"));
+  expect(app.shows("id:library-filter-menu")).toBe(true);
+  expect(app.shows("id:game-card-1")).toBe(false);
+  expect(app.shows("id:game-card-2")).toBe(true);
+  expect(app.shows("id:game-card-4")).toBe(true);
+  await app.waitUntil(() => app.texts().includes("本机已安装、已配置金手指 · 2 个游戏条目"));
+
+  // AND with has guide.
+  await app.press("id:filter-has-guide");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选 · 3"));
+  expect(app.shows("id:game-card-2")).toBe(true);
+  expect(app.shows("id:game-card-4")).toBe(false);
+  await app.waitUntil(() =>
+    app.texts().includes("本机已安装、已配置金手指、已有攻略 · 1 个游戏条目"),
+  );
+
+  // Uncheck one condition independently.
+  await app.press("id:filter-installed");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选 · 2"));
+  expect(app.shows("id:game-card-2")).toBe(true);
+  expect(app.shows("id:game-card-3")).toBe(true);
+  await app.waitUntil(() => app.texts().includes("已配置金手指、已有攻略 · 2 个游戏条目"));
+
+  // Close popover, combine with title search, then reopen to clear filters while keeping search text.
+  await app.press("id:library-filter-button");
+  await app.waitUntil(() => !app.shows("id:library-filter-menu"));
+  await app.type("id:library-search", "alpha");
+  await app.waitUntil(() =>
+    app.texts().includes("“alpha” · 已配置金手指、已有攻略 · 1 个游戏条目"),
+  );
+  expect(app.shows("id:game-card-2")).toBe(true);
+  expect(app.shows("id:game-card-3")).toBe(false);
+
+  // Clear filters from popover while keeping search text.
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:filter-clear");
+  await app.press("id:filter-clear");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选"));
+  expect(app.value("id:library-search")).toBe("alpha");
+  await app.waitUntil(() => app.texts().includes("“alpha” · 2 个游戏条目"));
+  expect(app.shows("id:game-card-1")).toBe(true);
+  expect(app.shows("id:game-card-2")).toBe(true);
+});
+
+test("empty state with search and filters hides import and clears only filters", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha", installed: true, has_cheats: false, guide_kind: null },
+      { id: 2, title: "Beta", installed: true, has_cheats: true, guide_kind: "walkthrough" },
+    ],
+  });
+  await app.waitFor("id:game-card-1");
+
+  await app.type("id:library-search", "alpha");
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:filter-has-cheats");
+  await app.press("id:filter-has-cheats");
+
+  await app.waitFor("id:library-empty");
+  expect(app.shows("id:library-empty >> text:没有匹配的游戏条目")).toBe(true);
+  expect(app.shows("id:empty-import-game")).toBe(false);
+  expect(app.shows("id:empty-clear-filters")).toBe(true);
+  await app.waitUntil(() =>
+    app.texts().includes("“alpha” · 已配置金手指 · 没有匹配的游戏条目"),
+  );
+
+  await app.press("id:empty-clear-filters");
+  await app.waitFor("id:game-card-1");
+  expect(app.value("id:library-search")).toBe("alpha");
+  expect(app.shows("id:library-filter-button >> text:筛选")).toBe(true);
+  expect(app.shows("id:game-card-2")).toBe(false);
+  await app.waitUntil(() => app.texts().includes("“alpha” · 1 个游戏条目"));
+});
+
+test("toggling archive view preserves active filters", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Live Plain", installed: true, has_cheats: false },
+      { id: 2, title: "Live Cheat", installed: true, has_cheats: true },
+      { id: 3, title: "Archived Plain", installed: true, has_cheats: false, archived: true },
+      { id: 4, title: "Archived Cheat", installed: true, has_cheats: true, archived: true },
+    ],
+  });
+  await app.waitFor("id:game-card-1");
+
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:filter-has-cheats");
+  await app.press("id:filter-has-cheats");
+  await app.waitUntil(() => app.texts().includes("已配置金手指 · 1 个游戏条目"));
+  expect(app.shows("id:game-card-2")).toBe(true);
+
+  await app.press("id:show-archive");
+  await app.waitFor("id:game-card-4");
+  expect(app.shows("id:game-card-3")).toBe(false);
+  expect(app.shows("id:library-filter-button >> text:筛选 · 1")).toBe(true);
+  await app.waitUntil(() => app.texts().includes("已配置金手指 · 1 个已归档条目"));
+});
+
+test("saving an added or edited game clears active filters and search text", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha", installed: true, has_cheats: false, guide_kind: "reference" },
+      { id: 2, title: "Beta", installed: true, has_cheats: false, guide_kind: null },
+    ],
+    paths: {
+      executable: "C:\\Games\\New\\new.exe",
+    },
+  });
+  await app.waitFor("id:game-card-1");
+
+  // Activate guide filter and search, then add a game (no guide).
+  await app.type("id:library-search", "alpha");
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:filter-has-guide");
+  await app.press("id:filter-has-guide");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选 · 1"));
+
+  await app.press("id:add-game");
+  await app.waitFor("id:entry-picker");
+  await app.press("id:entry-create");
+  await app.waitFor("id:game-dialog");
+  await app.type("id:game-title", "Fresh Game");
+  await app.press("id:browse-executable");
+  await app.waitUntil(() => app.value("id:game-executable") === "C:\\Games\\New\\new.exe");
+  await app.press("id:save-game");
+
+  await app.waitUntil(() => app.texts().includes("已添加 Fresh Game"));
+  expect(app.value("id:library-search")).toBe("");
+  expect(app.shows("id:library-filter-button >> text:筛选")).toBe(true);
+  expect(app.shows("id:game-card-3")).toBe(true);
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Fresh Game"));
+
+  // Activate guide filter and search with Alpha selected, then edit Alpha and verify both clear.
+  await app.type("id:library-search", "alpha");
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:filter-has-guide");
+  await app.press("id:filter-has-guide");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选 · 1"));
+  await app.waitFor("id:game-card-1");
+  await app.press("id:game-card-1");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Alpha"));
+  await app.press("id:game-more");
+  await app.waitFor("id:action-edit");
+  await app.press("id:action-edit");
+  await app.waitFor("id:game-dialog");
+  await app.clear("id:game-title");
+  await app.type("id:game-title", "Alpha Edited");
+  await app.press("id:save-game");
+
+  await app.waitUntil(() => app.texts().includes("已保存 Alpha Edited"));
+  expect(app.value("id:library-search")).toBe("");
+  expect(app.shows("id:library-filter-button >> text:筛选")).toBe(true);
+  expect(app.shows("id:game-card-1")).toBe(true);
+  expect(app.shows("id:game-card-2")).toBe(true);
+  expect(app.shows("id:game-card-3")).toBe(true);
+});
+
+test("leaving library closes the filter popover and returning refreshes has_cheats immediately", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true, has_cheats: false }],
+  });
+  await app.waitFor("id:game-card-1");
+
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:filter-has-cheats");
+  await app.press("id:filter-has-cheats");
+  await app.waitFor("id:library-empty");
+  await app.waitUntil(() => app.texts().includes("已配置金手指 · 没有匹配的游戏条目"));
+  expect(app.shows("id:library-filter-menu")).toBe(true);
+
+  await app.press("id:test-leave-library");
+  await app.waitUntil(() => !app.shows("id:library-filter-menu"));
+
+  await app.press("id:test-grant-cheat-1");
+  await app.press("id:test-return-library");
+
+  await app.waitFor("id:game-card-1", { timeout: 600 });
+  await app.waitUntil(() => app.texts().includes("已配置金手指 · 1 个游戏条目"), { timeout: 600 });
+});
+
+test("filter popover and game actions popover close each other", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true, has_cheats: false }],
+  });
+  await app.waitFor("id:game-card-1");
+
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:library-filter-menu");
+
+  await app.press("id:game-more");
+  await app.waitFor("id:action-history");
+  expect(app.shows("id:library-filter-menu")).toBe(false);
+
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:library-filter-menu");
+  expect(app.shows("id:action-history")).toBe(false);
+});
+
 test("adding a game opens the picker, fills the form with the path pickers and saves", async () => {
   const app = await openLibrary({
     paths: {

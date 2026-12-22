@@ -14,14 +14,19 @@ import {
   type ScrollRef,
   type WheelEvent,
 } from "nsh";
-import { Button, Input, MenuItem, Popover, Scrollbar } from "nsh/base";
+import { Button, Checkbox, Input, MenuItem, Popover, Scrollbar } from "nsh/base";
 import type { DriveSettings, GameOverview, LaunchChoice, ToolRequest } from "desktop-native";
 import {
+  activeFilterLabels,
+  EMPTY_LIBRARY_FILTERS,
+  filterLibraryEntries,
   formatDateTime,
   formatDuration,
   formatPlayedTime,
+  hasActiveFilters,
   libraryEmptyText,
   libraryStatus,
+  type LibraryFilters,
 } from "./format";
 import { errorText, launchSummary, toolStates } from "./launch";
 import type { LibraryApi } from "./library-api";
@@ -42,6 +47,7 @@ import {
   menuItemTextClass,
   popupClass,
   primaryButtonRecipe,
+  secondaryButton,
 } from "./library-styles";
 import { useSurfaceMode } from "./skins";
 import { SkinPrimaryButton } from "./skins/skin-primary-button";
@@ -116,6 +122,7 @@ export function libraryOverviewUnchanged(
         game.has_cover === old.has_cover &&
         game.installed === old.installed &&
         game.added_unix_ms === old.added_unix_ms &&
+        game.has_cheats === old.has_cheats &&
         (game.guide_kind ?? null) === (old.guide_kind ?? null) &&
         (game.guide_total_nodes ?? null) === (old.guide_total_nodes ?? null) &&
         (game.guide_completed_nodes ?? null) === (old.guide_completed_nodes ?? null)
@@ -143,11 +150,6 @@ export function carouselWheelTarget(
   const base = Math.max(0, Math.min(maxScrollX, currentX));
   const next = Math.max(0, Math.min(maxScrollX, base + deltaPoints));
   return Math.abs(next - base) < 0.5 ? null : next;
-}
-
-function filterEntries(entries: readonly GameOverview[], text: string): GameOverview[] {
-  const query = text.trim().toLowerCase();
-  return entries.filter((game) => game.title.toLowerCase().includes(query));
 }
 
 // The carousel renders every card directly; selection is read through accessors so the styles
@@ -228,13 +230,20 @@ function GameCard(props: {
   );
 }
 
-function EmptyState(props: { archived: boolean; query: string; onImport: () => void }) {
-  const heading = () => libraryEmptyText(props.archived, props.query);
+function EmptyState(props: {
+  archived: boolean;
+  query: string;
+  filters: LibraryFilters;
+  onClearFilters: () => void;
+  onImport: () => void;
+}) {
+  const heading = () => libraryEmptyText(props.archived, props.query, props.filters);
+  const filteredOut = () => Boolean(props.query.trim()) || hasActiveFilters(props.filters);
   const btn = () => primaryButtonRecipe();
   return (
     <View testID="library-empty" class="flex flex-1 flex-col items-center justify-center gap-3 p-8">
       <Text class="text-lg font-semibold text-md-sys-color-on-surface">{heading()}</Text>
-      <If when={!props.archived && !props.query.trim()}>
+      <If when={!props.archived && !filteredOut()}>
         <Text class="text-sm text-md-sys-color-on-surface-variant">
           添加本地游戏程序，启动器会记录游玩历史。
         </Text>
@@ -251,6 +260,11 @@ function EmptyState(props: { archived: boolean; query: string; onImport: () => v
         >
           <Icon src={icons.add} class="tint-md-sys-color-on-primary" />
           <Text class="text-sm font-medium text-md-sys-color-on-primary">导入本地游戏</Text>
+        </Button>
+      </If>
+      <If when={hasActiveFilters(props.filters)}>
+        <Button testID="empty-clear-filters" onPress={props.onClearFilters} class={secondaryButton}>
+          <Text class="text-sm font-medium text-md-sys-color-on-surface">清除筛选</Text>
         </Button>
       </If>
     </View>
@@ -594,6 +608,8 @@ export function LibraryPage(props: {
   const entries = signal<GameOverview[]>([]);
   const cheatCatalog = signal<Catalog | null>(null);
   const search = signal("");
+  const filters = signal<LibraryFilters>({ ...EMPTY_LIBRARY_FILTERS });
+  const filterOpen = signal(false);
   const showingArchive = signal(false);
   const selectedId = signal<number | null>(null);
   const status = signal("正在读取游戏库…");
@@ -623,7 +639,8 @@ export function LibraryPage(props: {
   let checking = false;
   let recheckQueued = false;
 
-  const filtered = computed(() => filterEntries(entries(), search()));
+  const activeFilterCount = computed(() => activeFilterLabels(filters()).length);
+  const filtered = computed(() => filterLibraryEntries(entries(), search(), filters()));
   // `<Scroll testID="library-list">` unmounts inside `<If>` when loading or empty, and nsh does
   // not call `ref(null)` on unmount; key these signals on `carouselActive` so remounts start at 0.
   const carouselActive = computed(() => !initialLoading() && filtered().length > 0);
@@ -812,10 +829,12 @@ export function LibraryPage(props: {
       coverEpoch.update((count) => count + 1);
       showingArchive.set(archived);
       actionsOpen.set(false);
-      const results = filterEntries(next, search());
+      filterOpen.set(false);
+      const currentFilters = filters();
+      const results = filterLibraryEntries(next, search(), currentFilters);
       const wanted = preferredId !== undefined ? preferredId : selectedId();
       selectedId.set((results.find((game) => game.id === wanted) ?? results[0])?.id ?? null);
-      status.set(message ?? libraryStatus(results.length, archived, search()));
+      status.set(message ?? libraryStatus(results.length, archived, search(), currentFilters));
     } catch (error) {
       if (version !== loadVersion) return;
       status.set((message ? message + "。" : "") + "无法读取游戏库 · " + errorText(error));
@@ -848,7 +867,15 @@ export function LibraryPage(props: {
       if (!libraryOverviewUnchanged(entries(), next)) {
         entries.set(next);
         coverEpoch.update((count) => count + 1);
-        status.set(libraryStatus(filterEntries(next, search()).length, archived, search()));
+        const currentFilters = filters();
+        status.set(
+          libraryStatus(
+            filterLibraryEntries(next, search(), currentFilters).length,
+            archived,
+            search(),
+            currentFilters,
+          ),
+        );
       }
       statsRefresh.update((count) => count + 1);
     } catch (error) {
@@ -907,13 +934,18 @@ export function LibraryPage(props: {
     const current = props.page;
     if (current !== undefined && current !== "library") {
       seenLibraryPage = false;
+      filterOpen.set(false);
+      actionsOpen.set(false);
       return;
     }
     const returning = !seenLibraryPage;
     seenLibraryPage = true;
     queueMicrotask(() => {
       void untracked(() => {
-        if (returning) planRefresh.update((count) => count + 1);
+        if (returning) {
+          planRefresh.update((count) => count + 1);
+          void checkLibraryActivity(true);
+        }
         void cheats.cheatCatalog().then(
           (catalog) => cheatCatalog.set(catalog),
           () => {},
@@ -944,12 +976,49 @@ export function LibraryPage(props: {
   function changeSearch(value: string): void {
     actionsOpen.set(false);
     search.set(value);
-    status.set(libraryStatus(filterEntries(entries(), value).length, showingArchive(), value));
+    const currentFilters = filters();
+    status.set(
+      libraryStatus(
+        filterLibraryEntries(entries(), value, currentFilters).length,
+        showingArchive(),
+        value,
+        currentFilters,
+      ),
+    );
+  }
+
+  function setFilter(key: keyof LibraryFilters, checked: boolean): void {
+    actionsOpen.set(false);
+    const next = { ...filters(), [key]: checked };
+    filters.set(next);
+    status.set(
+      libraryStatus(
+        filterLibraryEntries(entries(), search(), next).length,
+        showingArchive(),
+        search(),
+        next,
+      ),
+    );
+  }
+
+  function clearFilters(): void {
+    actionsOpen.set(false);
+    const next = { ...EMPTY_LIBRARY_FILTERS };
+    filters.set(next);
+    status.set(
+      libraryStatus(
+        filterLibraryEntries(entries(), search(), next).length,
+        showingArchive(),
+        search(),
+        next,
+      ),
+    );
   }
 
   function toggleArchive(): void {
     if (busy() || initialLoading()) return;
     actionsOpen.set(false);
+    filterOpen.set(false);
     void loadLibrary(undefined, !showingArchive());
   }
 
@@ -980,6 +1049,8 @@ export function LibraryPage(props: {
   async function handleFormSaved(result: GameFormResult): Promise<void> {
     form.set(null);
     search.set("");
+    filters.set({ ...EMPTY_LIBRARY_FILTERS });
+    filterOpen.set(false);
     await loadLibrary(result.message, result.archived, result.added ? result.game.id : undefined);
   }
 
@@ -1149,6 +1220,81 @@ export function LibraryPage(props: {
           disabled={initialLoading()}
           class="h-11 flex-1 max-w-96 rounded-full border border-md-sys-color-outline-variant bg-md-sys-color-surface-container-low px-5 text-sm text-md-sys-color-on-surface focus:border-md-sys-color-primary"
         />
+        <Popover
+          open={filterOpen()}
+          onOpenChange={(event) => {
+            if (event.open) actionsOpen.set(false);
+            filterOpen.set(event.open);
+          }}
+          placement="bottom"
+          align="start"
+          popupClass={popupClass}
+          trigger={
+            <Button
+              testID="library-filter-button"
+              accessibilityLabel={
+                activeFilterCount() > 0 ? "筛选 · " + activeFilterCount() : "筛选"
+              }
+              selected={activeFilterCount() > 0}
+              disabled={initialLoading()}
+              class={
+                "h-10 shrink-0 flex-row items-center gap-1.5 rounded-full border px-4 text-sm font-medium " +
+                (activeFilterCount() > 0
+                  ? "border-transparent bg-md-sys-color-secondary-container text-md-sys-color-on-secondary-container"
+                  : "border-md-sys-color-outline-variant text-md-sys-color-on-surface-variant hover:bg-md-sys-color-on-surface/8 active:bg-md-sys-color-on-surface/12")
+              }
+            >
+              <Text
+                class={
+                  "text-sm font-medium " +
+                  (activeFilterCount() > 0
+                    ? "text-md-sys-color-on-secondary-container"
+                    : "text-md-sys-color-on-surface-variant")
+                }
+              >
+                {activeFilterCount() > 0 ? "筛选 · " + activeFilterCount() : "筛选"}
+              </Text>
+            </Button>
+          }
+        >
+          <View testID="library-filter-menu" class="flex flex-col gap-1 p-1.5">
+            {(
+              [
+                ["installed", "filter-installed", "本机已安装"],
+                ["hasCheats", "filter-has-cheats", "已配置金手指"],
+                ["hasGuide", "filter-has-guide", "已有攻略"],
+              ] as const
+            ).map(([key, testID, label]) => (
+              <Checkbox
+                testID={testID}
+                checked={filters()[key]}
+                onChange={(event) => setFilter(key, event.checked)}
+                class="h-9 flex-row items-center gap-2 rounded-full px-3 hover:bg-md-sys-color-on-surface/8"
+                indicatorClass="h-4 w-4 items-center justify-center rounded border border-md-sys-color-outline bg-md-sys-color-card-selected checked:border-md-sys-color-primary checked:bg-md-sys-color-primary"
+                indicator={
+                  <If when={filters()[key]}>
+                    <Text class="text-[10px] font-bold text-md-sys-color-on-primary">✓</Text>
+                  </If>
+                }
+              >
+                <Text class="text-sm text-md-sys-color-on-surface">{label}</Text>
+              </Checkbox>
+            ))}
+            <View class="my-1 h-px bg-md-sys-color-outline-variant" />
+            <Button
+              testID="filter-clear"
+              disabled={activeFilterCount() === 0}
+              onPress={clearFilters}
+              class={
+                activeFilterCount() === 0
+                  ? menuItemDisabledClass
+                  : menuItemClass
+              }
+            >
+              <Text class={menuItemTextClass(activeFilterCount() === 0)}>清除筛选</Text>
+            </Button>
+          </View>
+        </Popover>
         <Button
           testID="show-archive"
           accessibilityLabel="已归档"
@@ -1207,7 +1353,13 @@ export function LibraryPage(props: {
         </If>
         <If when={!initialLoading()}>
           <If when={filtered().length === 0}>
-            <EmptyState archived={showingArchive()} query={search()} onImport={openEntryPicker} />
+            <EmptyState
+              archived={showingArchive()}
+              query={search()}
+              filters={filters()}
+              onClearFilters={clearFilters}
+              onImport={openEntryPicker}
+            />
           </If>
           <If when={filtered().length > 0}>
             <Scroll
@@ -1237,6 +1389,7 @@ export function LibraryPage(props: {
                     cover={() => coverImages()[game.id]}
                     onSelect={() => {
                       actionsOpen.set(false);
+                      filterOpen.set(false);
                       selectedId.set(game.id);
                     }}
                   />
@@ -1277,7 +1430,10 @@ export function LibraryPage(props: {
             actionsOpen={actionsOpen()}
             plan={cheatPlan()}
             cheatNotice={cheatNotice()}
-            onActionsOpen={actionsOpen.set}
+            onActionsOpen={(open) => {
+              if (open) filterOpen.set(false);
+              actionsOpen.set(open);
+            }}
             onPlay={() => void launchSelected()}
             onHistory={() => void openHistory(game())}
             onEdit={() => form.set({ game: game(), reuse: false, archived: false })}

@@ -9,6 +9,7 @@ const baseGame: GameOverview = {
   has_cover: false,
   installed: true,
   added_unix_ms: 1_700_000_000_000,
+  has_cheats: false,
 };
 
 function openHarness(config: LibraryGuideHarnessConfig) {
@@ -100,6 +101,7 @@ test("libraryOverviewUnchanged detects changes to guide summary fields", () => {
     ]),
   ).toBe(false);
   expect(libraryOverviewUnchanged(walkthrough, emptyNull)).toBe(false);
+  expect(libraryOverviewUnchanged(empty, [{ ...baseGame, has_cheats: true }])).toBe(false);
 });
 
 test("DetailPanel shows walkthrough, reference and empty guide summaries and triggers openGuide", async () => {

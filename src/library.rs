@@ -64,6 +64,7 @@ pub struct GameOverview {
     #[serde(flatten)]
     pub game: Game,
     pub added_unix_ms: Option<u64>,
+    pub has_cheats: bool,
     pub guide_kind: Option<String>,
     pub guide_total_nodes: Option<u32>,
     pub guide_completed_nodes: Option<u32>,
@@ -517,6 +518,11 @@ impl Library {
         let mut query = self.0.prepare(
             "SELECT games.id, games.title, cover IS NOT NULL, installations.game_id IS NOT NULL,
                     added_unix_ms,
+                    EXISTS (
+                        SELECT 1 FROM cheat_resources
+                        WHERE cheat_resources.entry_id = entry_revisions.entry_id
+                          AND cheat_resources.deleted = 0
+                    ),
                     guide_summaries.guide_kind,
                     CASE WHEN guide_summaries.guide_kind = 'walkthrough' THEN guide_summaries.total_nodes END,
                     CASE WHEN guide_summaries.guide_kind = 'walkthrough' THEN guide_summaries.completed_nodes END
@@ -538,9 +544,10 @@ impl Library {
             Ok(GameOverview {
                 game: Game::from_row(row)?,
                 added_unix_ms: row.get(4)?,
-                guide_kind: row.get(5)?,
-                guide_total_nodes: row.get(6)?,
-                guide_completed_nodes: row.get(7)?,
+                has_cheats: row.get(5)?,
+                guide_kind: row.get(6)?,
+                guide_total_nodes: row.get(7)?,
+                guide_completed_nodes: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1022,5 +1029,36 @@ mod tests {
         let ids: Vec<_> = entries.iter().map(|entry| entry.game.id).collect();
         assert_eq!(ids, [3, 6, 2, 1, 5, 4]);
         assert_eq!(entries[3].added_unix_ms, None);
+    }
+
+    #[test]
+    fn browse_overview_reports_has_cheats_for_active_linked_resources_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        library
+            .0
+            .execute_batch(
+                "INSERT INTO games (id, title) VALUES
+                     (1, 'No Cheats'),
+                     (2, 'Active Cheat'),
+                     (3, 'Deleted Cheat Only'),
+                     (4, 'Missing Revision');
+                 DELETE FROM entry_revisions WHERE game_id = 4;
+                 INSERT INTO cheat_resources (id, entry_id, metadata, deleted) VALUES
+                     ('r-active', (SELECT entry_id FROM entry_revisions WHERE game_id = 2), '{}', 0),
+                     ('r-deleted', (SELECT entry_id FROM entry_revisions WHERE game_id = 3), '{}', 1),
+                     ('r-unlinked', NULL, '{}', 0);",
+            )
+            .unwrap();
+
+        let entries = library.browse_overview(false).unwrap();
+        let by_id: std::collections::BTreeMap<_, _> = entries
+            .iter()
+            .map(|entry| (entry.game.id, entry.has_cheats))
+            .collect();
+        assert_eq!(by_id.get(&1), Some(&false));
+        assert_eq!(by_id.get(&2), Some(&true));
+        assert_eq!(by_id.get(&3), Some(&false));
+        assert_eq!(by_id.get(&4), Some(&false));
     }
 }

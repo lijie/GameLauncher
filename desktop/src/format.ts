@@ -49,20 +49,84 @@ export function nameMatches(title: string, query: string): boolean {
   return words.every((word) => name.includes(word));
 }
 
-/** The empty-library message for the current view and search. */
-export function libraryEmptyText(archived: boolean, query: string): string {
-  return query.trim()
+/** Independent filter toggles combined with AND logic on the library page. */
+export interface LibraryFilters {
+  installed: boolean;
+  hasCheats: boolean;
+  hasGuide: boolean;
+}
+
+/** Default library filter state with all toggles unchecked. */
+export const EMPTY_LIBRARY_FILTERS: Readonly<LibraryFilters> = {
+  installed: false,
+  hasCheats: false,
+  hasGuide: false,
+};
+
+/** Labels for the currently active library filters in display order. */
+export function activeFilterLabels(filters?: Partial<LibraryFilters>): string[] {
+  const labels: string[] = [];
+  if (filters?.installed) labels.push("本机已安装");
+  if (filters?.hasCheats) labels.push("已配置金手指");
+  if (filters?.hasGuide) labels.push("已有攻略");
+  return labels;
+}
+
+/** Whether at least one library filter toggle is enabled. */
+export function hasActiveFilters(filters?: Partial<LibraryFilters>): boolean {
+  return Boolean(filters?.installed || filters?.hasCheats || filters?.hasGuide);
+}
+
+/**
+ * Filters library overview entries by title substring and active filter toggles using AND logic.
+ * Guides match only exact `walkthrough` or `reference` kinds to stay aligned with `guideSummary`.
+ */
+export function filterLibraryEntries<
+  T extends { title: string; installed: boolean; has_cheats: boolean; guide_kind?: string | null },
+>(entries: readonly T[], text: string, filters?: Partial<LibraryFilters>): T[] {
+  const query = text.trim().toLowerCase();
+  const requireInstalled = Boolean(filters?.installed);
+  const requireCheats = Boolean(filters?.hasCheats);
+  const requireGuide = Boolean(filters?.hasGuide);
+  return entries.filter((game) => {
+    if (query && !game.title.toLowerCase().includes(query)) return false;
+    if (requireInstalled && !game.installed) return false;
+    if (requireCheats && !game.has_cheats) return false;
+    if (requireGuide && game.guide_kind !== "walkthrough" && game.guide_kind !== "reference") {
+      return false;
+    }
+    return true;
+  });
+}
+
+/** The empty-library message for the current view, search and active filters. */
+export function libraryEmptyText(
+  archived: boolean,
+  query: string,
+  filters?: Partial<LibraryFilters>,
+): string {
+  return query.trim() || hasActiveFilters(filters)
     ? "没有匹配的游戏条目"
     : archived
       ? "没有已归档的游戏条目"
       : "游戏库为空";
 }
 
-/** The status line under the search field: the count, the empty states and the query. */
-export function libraryStatus(count: number, archived: boolean, query: string): string {
+/** The status line under the search field: the count, the empty states, active filters and the query. */
+export function libraryStatus(
+  count: number,
+  archived: boolean,
+  query: string,
+  filters?: Partial<LibraryFilters>,
+): string {
   const trimmed = query.trim();
+  const active = activeFilterLabels(filters);
   const label = count
     ? String(count) + (archived ? " 个已归档条目" : " 个游戏条目")
-    : libraryEmptyText(archived, trimmed);
-  return trimmed ? "“" + trimmed + "” · " + label : label;
+    : libraryEmptyText(archived, trimmed, filters);
+  const parts: string[] = [];
+  if (trimmed) parts.push("“" + trimmed + "”");
+  if (active.length) parts.push(active.join("、"));
+  parts.push(label);
+  return parts.join(" · ");
 }
