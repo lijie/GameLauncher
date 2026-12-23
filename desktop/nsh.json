@@ -1,7 +1,7 @@
 {
   "name": "game-launcher-nsh",
   "id": "com.game-launcher.prototype",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "build": 1,
   "icon": "icon.png",
   "theme": {
