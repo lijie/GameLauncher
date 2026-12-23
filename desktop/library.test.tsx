@@ -1150,3 +1150,145 @@ test("clearing a search that unmounted the carousel resets wheel scrolling to 0"
   expect(afterRemountWheel).not.toBeNull();
   expect(Math.abs(afterRemountWheel!.x - (x0 - 80))).toBeLessThan(10);
 });
+
+test("toggle-like updates cover badge on covered and coverless cards without shifting panel layout", async () => {
+  const app = await openLibrary(
+    {
+      games: [
+        { id: 1, title: "With Cover", installed: true, has_cover: true, liked: false },
+        { id: 2, title: "No Cover", installed: true, has_cover: false, liked: true },
+      ],
+    },
+    undefined,
+    { covers: { images: { "1": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" } } },
+  );
+  await app.waitFor("id:game-card-1");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:With Cover"));
+  const initialPanel = app.layout("id:selected-game");
+  expect(initialPanel).not.toBeNull();
+  expect(app.shows("id:like-badge-1")).toBe(false);
+  expect(app.shows("id:like-badge-2")).toBe(true);
+
+  await app.press("id:toggle-like");
+  await app.waitFor("id:like-badge-1");
+  await app.waitUntil(() => app.texts().includes("已收藏 With Cover"));
+  expect(app.layout("id:selected-game")).toMatchObject({
+    y: initialPanel!.y,
+    height: initialPanel!.height,
+  });
+
+  await app.press("id:toggle-like");
+  await app.waitUntil(() => !app.shows("id:like-badge-1"));
+  await app.waitUntil(() => app.texts().includes("已取消收藏 With Cover"));
+  expect(app.layout("id:selected-game")).toMatchObject({
+    y: initialPanel!.y,
+    height: initialPanel!.height,
+  });
+
+  // Also works on a coverless entry.
+  await app.press("id:game-card-2");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:No Cover"));
+  expect(app.shows("id:like-badge-2")).toBe(true);
+  await app.press("id:toggle-like");
+  await app.waitUntil(() => !app.shows("id:like-badge-2"));
+  await app.waitUntil(() => app.texts().includes("已取消收藏 No Cover"));
+});
+
+test("like failure surfaces status error without mutating card badge", async () => {
+  const app = await openLibrary({
+    games: [{ id: 1, title: "Alpha", installed: true, liked: false }],
+    likeError: "disk locked",
+  });
+  await app.waitFor("id:game-card-1");
+  expect(app.shows("id:like-badge-1")).toBe(false);
+
+  await app.press("id:toggle-like");
+  await app.waitUntil(() => app.texts().includes("无法收藏 Alpha · disk locked"));
+  expect(app.shows("id:like-badge-1")).toBe(false);
+});
+
+test("liked filter combines with search and other filters and unliking filters out smoothly", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha One", installed: true, has_cheats: true, liked: true },
+      { id: 2, title: "Alpha Two", installed: false, has_cheats: true, liked: true },
+      { id: 3, title: "Beta", installed: true, has_cheats: false, liked: false },
+    ],
+  });
+  await app.waitFor("id:game-card-1");
+
+  await app.type("id:library-search", "alpha");
+  await app.press("id:library-filter-button");
+  await app.waitFor("id:filter-liked");
+  await app.press("id:filter-liked");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选 · 1"));
+  expect(app.shows("id:game-card-1")).toBe(true);
+  expect(app.shows("id:game-card-2")).toBe(true);
+  expect(app.shows("id:game-card-3")).toBe(false);
+
+  // AND with installed filter.
+  await app.press("id:filter-installed");
+  await app.waitUntil(() => app.shows("id:library-filter-button >> text:筛选 · 2"));
+  expect(app.shows("id:game-card-1")).toBe(true);
+  expect(app.shows("id:game-card-2")).toBe(false);
+
+  // Close popover, drop installed filter so both liked Alpha games match, then unlike Alpha One.
+  await app.press("id:filter-installed");
+  await app.press("id:library-filter-button");
+  await app.waitUntil(() => !app.shows("id:library-filter-menu"));
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Alpha One"));
+
+  await app.press("id:toggle-like");
+  await app.waitUntil(() => !app.shows("id:game-card-1"));
+  expect(app.shows("id:game-card-2")).toBe(true);
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Alpha Two"));
+  expect(app.value("id:library-search")).toBe("alpha");
+  expect(app.shows("id:library-filter-button >> text:筛选 · 1")).toBe(true);
+
+  // Unlike the last remaining match: enters empty state without clearing search/filter.
+  await app.press("id:toggle-like");
+  await app.waitFor("id:library-empty");
+  expect(app.shows("id:library-empty >> text:没有匹配的游戏条目")).toBe(true);
+  expect(app.value("id:library-search")).toBe("alpha");
+  expect(app.shows("id:library-filter-button >> text:筛选 · 1")).toBe(true);
+});
+
+test("toggling like works in archived view", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Live", installed: true, liked: false },
+      { id: 2, title: "Old Favorite", installed: true, archived: true, liked: false },
+    ],
+  });
+  await app.waitFor("id:game-card-1");
+  await app.press("id:show-archive");
+  await app.waitFor("id:game-card-2");
+  expect(app.shows("id:like-badge-2")).toBe(false);
+
+  await app.press("id:toggle-like");
+  await app.waitFor("id:like-badge-2");
+  await app.waitUntil(() => app.texts().includes("已收藏 Old Favorite"));
+});
+
+test("switching selection while setLiked is in flight keeps the new selection and disables toggle-like while pending", async () => {
+  const app = await openLibrary({
+    games: [
+      { id: 1, title: "Alpha", installed: true, liked: false },
+      { id: 2, title: "Beta", installed: true, liked: false },
+    ],
+    likeDelayed: true,
+  });
+  await app.waitFor("id:game-card-1");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Alpha"));
+
+  await app.press("id:toggle-like");
+  await app.waitUntil(() => !app.enabled("id:toggle-like"));
+
+  await app.press("id:game-card-2");
+  await app.waitUntil(() => app.shows("id:selected-title >> text:Beta"));
+
+  await app.press("id:release-like");
+  await app.waitFor("id:like-badge-1");
+  await app.waitUntil(() => app.enabled("id:toggle-like"));
+  expect(app.shows("id:selected-title >> text:Beta")).toBe(true);
+});

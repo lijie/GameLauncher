@@ -755,3 +755,167 @@ fn a_finished_session_publishes_when_drive_is_configured() {
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+#[test]
+fn liked_flag_syncs_bidirectionally_and_accepts_legacy_entry_json() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let shared = TempDir::new().unwrap();
+    let folder = shared.path();
+
+    let mut lib_a = game_launcher::Library::open(a.path()).unwrap();
+    let mut lib_b = game_launcher::Library::open(b.path()).unwrap();
+    let game_a = lib_a
+        .add(
+            "Synced Like".into(),
+            game_launcher::Installation {
+                executable: cmd_exe(),
+                args: vec![],
+                working_directory: None,
+                save_directory: None,
+            },
+            None,
+        )
+        .unwrap();
+
+    lib_a.set_liked(game_a.id, true).unwrap();
+    lib_a.sync_entries(folder).unwrap();
+    lib_b.sync_entries(folder).unwrap();
+
+    let overviews_b = lib_b.browse_overview(false).unwrap();
+    assert_eq!(overviews_b.len(), 1);
+    assert!(overviews_b[0].liked);
+    let id_b = overviews_b[0].game.id;
+
+    // Unlike on B and sync back to A.
+    lib_b.set_liked(id_b, false).unwrap();
+    lib_b.sync_entries(folder).unwrap();
+    lib_a.sync_entries(folder).unwrap();
+    assert!(!lib_a.browse_overview(false).unwrap()[0].liked);
+
+    // Import a legacy entry JSON that omits the `liked` field.
+    let legacy_entry_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let legacy_change_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let exchange = folder.join("game-launcher-library-v1");
+    fs::write(
+        exchange.join(format!("{legacy_entry_id}.1.{legacy_change_id}.json")),
+        r#"{"title":"Legacy Entry","cover":null,"archived":false}"#,
+    )
+    .unwrap();
+    lib_b.sync_entries(folder).unwrap();
+    let legacy_game = lib_b
+        .browse_overview(false)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.game.title == "Legacy Entry")
+        .expect("legacy entry imported");
+    assert!(!legacy_game.liked);
+
+    // Mixed-version UPDATE: a legacy (v20) client edits a liked entry and publishes a higher
+    // revision without the `liked` field; receiving it must keep `liked == true`.
+    lib_a.set_liked(game_a.id, true).unwrap();
+    lib_a.sync_entries(folder).unwrap();
+    let entry_id_a = lib_a.shared_entry_id(game_a.id).unwrap();
+    let next_rev = {
+        let conn = rusqlite::Connection::open(a.path().join("library.sqlite3")).unwrap();
+        let current_rev: i64 = conn
+            .query_row(
+                "SELECT revision FROM entry_revisions WHERE game_id = ?1",
+                [game_a.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        current_rev + 1
+    };
+    fs::write(
+        exchange.join(format!("{entry_id_a}.{next_rev}.cccccccccccccccccccccccccccccccc.json")),
+        r#"{"title":"Renamed By Legacy","cover":null,"archived":false}"#,
+    )
+    .unwrap();
+    lib_a.sync_entries(folder).unwrap();
+    let updated_a = lib_a
+        .browse_overview(false)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.game.id == game_a.id)
+        .unwrap();
+    assert_eq!(updated_a.game.title, "Renamed By Legacy");
+    assert!(updated_a.liked);
+}
+
+#[test]
+fn associating_entries_preserves_liked_and_syncs_target_revision() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let drive_root = TempDir::new().unwrap();
+    let shared_dir = drive_root.path().join("GameLauncher");
+    fs::create_dir_all(&shared_dir).unwrap();
+
+    let mut lib_a = game_launcher::Library::open(a.path()).unwrap();
+    lib_a.configure_drive(Some(drive_root.path().to_path_buf())).unwrap();
+    let mut lib_b = game_launcher::Library::open(b.path()).unwrap();
+    lib_b.configure_drive(Some(drive_root.path().to_path_buf())).unwrap();
+
+    let source = lib_a
+        .add(
+            "Source Liked".into(),
+            game_launcher::Installation {
+                executable: cmd_exe(),
+                args: vec![],
+                working_directory: None,
+                save_directory: None,
+            },
+            None,
+        )
+        .unwrap();
+    let target = lib_a
+        .add(
+            "Target Unliked".into(),
+            game_launcher::Installation {
+                executable: cmd_exe(),
+                args: vec![],
+                working_directory: None,
+                save_directory: None,
+            },
+            None,
+        )
+        .unwrap();
+    lib_a.set_liked(source.id, true).unwrap();
+    lib_a.sync_entries(&shared_dir).unwrap();
+    lib_b.sync_entries(&shared_dir).unwrap();
+
+    let target_before = lib_b
+        .browse_overview(false)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.game.title == "Target Unliked")
+        .unwrap();
+    assert!(!target_before.liked);
+
+    game_launcher::associate_game(
+        a.path(),
+        source.id,
+        target.id,
+        Some(game_launcher::InstallationChoice::Target),
+    )
+    .unwrap();
+    let lib_a = game_launcher::Library::open(a.path()).unwrap();
+    let merged_target = lib_a
+        .browse_overview(false)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.game.id == target.id)
+        .unwrap();
+    assert!(merged_target.liked);
+
+    let mut lib_a = lib_a;
+    lib_a.sync_entries(&shared_dir).unwrap();
+    lib_b.sync_entries(&shared_dir).unwrap();
+    let synced_target = lib_b
+        .browse_overview(false)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.game.title == "Target Unliked")
+        .unwrap();
+    assert!(synced_target.liked);
+}

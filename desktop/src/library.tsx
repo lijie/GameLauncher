@@ -123,6 +123,7 @@ export function libraryOverviewUnchanged(
         game.installed === old.installed &&
         game.added_unix_ms === old.added_unix_ms &&
         game.has_cheats === old.has_cheats &&
+        game.liked === old.liked &&
         (game.guide_kind ?? null) === (old.guide_kind ?? null) &&
         (game.guide_total_nodes ?? null) === (old.guide_total_nodes ?? null) &&
         (game.guide_completed_nodes ?? null) === (old.guide_completed_nodes ?? null)
@@ -193,25 +194,49 @@ function GameCard(props: {
       focusVisibleStyle={cardRecipe()?.focusVisibleStyle}
       disabledStyle={cardRecipe()?.disabledStyle}
     >
-      <If when={props.cover() !== undefined}>
-        <Image
-          testID={"card-cover-" + props.game().id}
-          accessibilityLabel={props.game().title + " 封面"}
-          src={props.cover()!}
-          class="h-52 w-full overflow-hidden rounded-[10px]"
-          style={{ objectFit: "cover" }}
-        />
-      </If>
-      <If when={props.cover() === undefined}>
-        <View class="h-52 w-full overflow-hidden items-center justify-center rounded-[10px] bg-md-sys-color-surface-container-high p-2">
-          <Text
-            class="text-center text-sm text-md-sys-color-on-surface-variant"
-            style={{ numberOfLines: 3 }}
+      <View class="relative h-52 w-full overflow-hidden rounded-[10px]">
+        <If when={props.cover() !== undefined}>
+          <Image
+            testID={"card-cover-" + props.game().id}
+            accessibilityLabel={props.game().title + " 封面"}
+            src={props.cover()!}
+            class="h-full w-full"
+            style={{ objectFit: "cover" }}
+          />
+        </If>
+        <If when={props.cover() === undefined}>
+          <View class="h-full w-full items-center justify-center bg-md-sys-color-surface-container-high p-2">
+            <Text
+              class="text-center text-sm text-md-sys-color-on-surface-variant"
+              style={{ numberOfLines: 3 }}
+            >
+              {props.game().title}
+            </Text>
+          </View>
+        </If>
+        <If when={props.game().liked}>
+          <View
+            testID={"like-badge-" + props.game().id}
+            style={{
+              position: "absolute",
+              top: 8,
+              right: 8,
+              width: 28,
+              height: 28,
+              borderRadius: 14,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: "rgba(18, 20, 26, 0.62)",
+              borderWidth: 1,
+              borderColor: "rgba(255, 255, 255, 0.24)",
+              boxShadow: "0 2px 6px rgba(0, 0, 0, 0.28)",
+              pointerEvents: "none",
+            }}
           >
-            {props.game().title}
-          </Text>
-        </View>
-      </If>
+            <Icon src={icons.favorite} class="h-4 w-4" style={{ tintColor: "#F43F5E" }} />
+          </View>
+        </If>
+      </View>
       <View class="flex flex-row items-center gap-1 px-1.5 pb-1 pt-2.5">
         <Text
           class="flex-1 text-sm font-medium text-md-sys-color-on-surface"
@@ -317,6 +342,7 @@ function DetailPanel(props: {
   cheatNotice: string;
   onActionsOpen: (open: boolean) => void;
   onPlay: () => void;
+  onToggleLike: () => void;
   onHistory: () => void;
   onEdit: () => void;
   onArchive: () => void;
@@ -414,6 +440,39 @@ function DetailPanel(props: {
               {props.launching ? "正在启动…" : "启动游戏"}
             </Text>
           </SkinPrimaryButton>
+          <Button
+            testID="toggle-like"
+            accessibilityLabel={(props.game.liked ? "取消收藏 " : "收藏 ") + props.game.title}
+            tooltip={props.game.liked ? "取消收藏" : "收藏"}
+            selected={props.game.liked}
+            disabled={props.busy}
+            onPress={props.onToggleLike}
+            class={
+              props.game.liked
+                ? "h-11 w-11 items-center justify-center rounded-full border disabled:opacity-50"
+                : iconButtonLarge
+            }
+            style={
+              props.game.liked
+                ? {
+                    backgroundColor: "rgba(225, 29, 72, 0.14)",
+                    borderColor: "rgba(225, 29, 72, 0.34)",
+                  }
+                : undefined
+            }
+            hoverStyle={
+              props.game.liked ? { backgroundColor: "rgba(225, 29, 72, 0.22)" } : undefined
+            }
+            activeStyle={
+              props.game.liked ? { backgroundColor: "rgba(225, 29, 72, 0.28)" } : undefined
+            }
+          >
+            <Icon
+              src={props.game.liked ? icons.favorite : icons.favoriteBorder}
+              class={props.game.liked ? undefined : "tint-md-sys-color-on-secondary-container"}
+              style={props.game.liked ? { tintColor: "#E11D48" } : undefined}
+            />
+          </Button>
           <Popover
             open={props.actionsOpen}
             onOpenChange={(event) => props.onActionsOpen(event.open)}
@@ -1033,6 +1092,25 @@ export function LibraryPage(props: {
     pickerOpen.set(true);
   }
 
+  async function toggleLiked(game: GameOverview): Promise<void> {
+    if (busy() || initialLoading()) return;
+    const nextLiked = !game.liked;
+    const action = nextLiked ? "收藏" : "取消收藏";
+    const archived = showingArchive();
+    const prevSelectedId = selectedId();
+    actionsOpen.set(false);
+    busy.set(true);
+    try {
+      await api.setLiked(game.id, nextLiked);
+    } catch (error) {
+      status.set("无法" + action + " " + game.title + " · " + errorText(error));
+      busy.set(false);
+      return;
+    }
+    const preferredId = selectedId() === prevSelectedId ? game.id : undefined;
+    await loadLibrary("已" + action + " " + game.title, archived, preferredId);
+  }
+
   async function changeArchiveStatus(game: GameOverview, archived: boolean): Promise<void> {
     const action = archived ? "归档" : "恢复";
     busy.set(true);
@@ -1263,6 +1341,7 @@ export function LibraryPage(props: {
                 ["installed", "filter-installed", "本机已安装"],
                 ["hasCheats", "filter-has-cheats", "已配置金手指"],
                 ["hasGuide", "filter-has-guide", "已有攻略"],
+                ["liked", "filter-liked", "收藏"],
               ] as const
             ).map(([key, testID, label]) => (
               <Checkbox
@@ -1435,6 +1514,7 @@ export function LibraryPage(props: {
               actionsOpen.set(open);
             }}
             onPlay={() => void launchSelected()}
+            onToggleLike={() => void toggleLiked(game())}
             onHistory={() => void openHistory(game())}
             onEdit={() => form.set({ game: game(), reuse: false, archived: false })}
             onArchive={() => void changeArchiveStatus(game(), !showingArchive())}

@@ -58,6 +58,7 @@ function createMockLibraryApi(initial: GameOverview[]): {
         throw new Error("unused");
       },
       async setArchived() {},
+      async setLiked() {},
       async launchGame() {
         throw new Error("unused");
       },

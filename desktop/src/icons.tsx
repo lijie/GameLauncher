@@ -1,4 +1,4 @@
-import { Image, type ImageAsset } from "nsh";
+import { Image, type ImageAsset, type ImageStyle, type StyleProp } from "nsh";
 import add from "./icons/add.svg";
 import archive from "./icons/archive.svg";
 import arrowBack from "./icons/arrow_back.svg";
@@ -6,6 +6,8 @@ import autoFixHigh from "./icons/auto_fix_high.svg";
 import calendarMonth from "./icons/calendar_month.svg";
 import close from "./icons/close.svg";
 import cropSquare from "./icons/crop_square.svg";
+import favorite from "./icons/favorite.svg";
+import favoriteBorder from "./icons/favorite_border.svg";
 import history from "./icons/history.svg";
 import moreHoriz from "./icons/more_horiz.svg";
 import playArrow from "./icons/play_arrow.svg";
@@ -24,6 +26,8 @@ export const icons = {
   calendarMonth,
   close,
   cropSquare,
+  favorite,
+  favoriteBorder,
   history,
   moreHoriz,
   playArrow,
@@ -34,14 +38,20 @@ export const icons = {
   timer,
 };
 
-/** A Material Symbol, 20px unless `class` resizes it; tint it with `tint-<token>`. */
-export function Icon(props: { src: ImageAsset; class?: string; label?: string }) {
+/** A Material Symbol, 20px unless `class` resizes it; tint it with `tint-<token>` or `style.tintColor`. */
+export function Icon(props: {
+  src: ImageAsset;
+  class?: string;
+  style?: StyleProp<ImageStyle>;
+  label?: string;
+}) {
   return (
     <Image
       src={props.src}
       accessibilityLabel={props.label}
       accessibilityElementsHidden={props.label === undefined}
       class={"h-5 w-5 shrink-0 " + (props.class ?? "")}
+      style={props.style}
     />
   );
 }

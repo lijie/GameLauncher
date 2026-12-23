@@ -45,6 +45,7 @@ export interface LibraryApi {
   ): Promise<GameSave>;
   editGame(id: number, edit: GameEdit, onlineCover?: OnlineCover | null): Promise<GameSave>;
   setArchived(id: number, archived: boolean): Promise<void>;
+  setLiked(id: number, liked: boolean): Promise<void>;
   launchGame(id: number, choice?: LaunchChoice | null, tool?: ToolRequest | null): Promise<LaunchOutcome>;
   choosePath(kind: PathKind): Promise<string | null>;
   /** How the play button launches a game on this device, and what a cheat launch opens. */
@@ -66,6 +67,9 @@ export function createNativeLibraryApi(): LibraryApi {
     editGame: async (id, edit, onlineCover) => open().editGame(id, edit, onlineCover ?? null),
     setArchived: async (id, archived) => {
       await open().setArchived(id, archived);
+    },
+    setLiked: async (id, liked) => {
+      await open().setLiked(id, liked);
     },
     launchGame: async (id, choice, tool) => open().launchGame(id, choice ?? null, tool ?? null),
     choosePath: async (kind) => open().choosePath(kind),

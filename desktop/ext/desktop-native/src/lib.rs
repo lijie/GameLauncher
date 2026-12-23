@@ -224,6 +224,19 @@ impl Desktop {
         .await
     }
 
+    /// Likes or unlikes a game entry.
+    pub async fn set_liked(
+        this: Instance<Self>,
+        id: i64,
+        liked: bool,
+    ) -> Result<(), String> {
+        let directory = this.with(|desktop| desktop.directory.clone());
+        run("set_liked", directory, move |directory| {
+            gl::Library::open(directory)?.set_liked(id, liked)
+        })
+        .await
+    }
+
     /// Launches a game, optionally with a tool.
     pub async fn launch_game(
         this: Instance<Self>,

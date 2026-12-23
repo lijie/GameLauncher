@@ -489,3 +489,66 @@ fn a_later_export_fills_a_link_with_files_and_a_missing_default_on_a_resource_al
     assert_eq!(migrated.kept_defaults, 1, "the table's default was already here");
     Ok(())
 }
+
+#[test]
+fn offline_migration_preserves_liked_flag_and_sync_revision() -> Result<()> {
+    let dir = tempdir()?;
+    let mut a = source(&dir)?;
+    a.library.set_liked(a.game, true)?;
+    let out = dir.path().join("out");
+    a.library.export_cheats(&ExportScope::Library, &out)?;
+
+    let index: serde_json::Value = serde_json::from_str(&fs::read_to_string(out.join(INDEX))?)?;
+    let exported_games = index["games"].as_array().unwrap();
+    let liked_entry = exported_games
+        .iter()
+        .find(|g| g["title"] == "示例游戏")
+        .unwrap();
+    let unliked_entry = exported_games
+        .iter()
+        .find(|g| g["title"] == "另一款游戏")
+        .unwrap();
+    assert_eq!(liked_entry["liked"], true);
+    assert!(unliked_entry.get("liked").is_none());
+
+    let mut b = Library::open(&dir.path().join("b"))?;
+    b.import_cheat_export(&out, true)?;
+    let overviews_b = b.browse_overview(false)?;
+    assert!(
+        overviews_b
+            .iter()
+            .find(|g| g.game.title == "示例游戏")
+            .unwrap()
+            .liked
+    );
+    assert!(
+        !overviews_b
+            .iter()
+            .find(|g| g.game.title == "另一款游戏")
+            .unwrap()
+            .liked
+    );
+
+    // Syncing B -> shared -> clean C preserves `liked` on the exact same revision.
+    let shared = dir.path().join("shared");
+    fs::create_dir_all(&shared)?;
+    b.sync_entries(&shared)?;
+    let mut c = Library::open(&dir.path().join("c"))?;
+    c.sync_entries(&shared)?;
+    let overviews_c = c.browse_overview(false)?;
+    assert!(
+        overviews_c
+            .iter()
+            .find(|g| g.game.title == "示例游戏")
+            .unwrap()
+            .liked
+    );
+    assert!(
+        !overviews_c
+            .iter()
+            .find(|g| g.game.title == "另一款游戏")
+            .unwrap()
+            .liked
+    );
+    Ok(())
+}

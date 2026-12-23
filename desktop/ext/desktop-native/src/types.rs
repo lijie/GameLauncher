@@ -43,6 +43,7 @@ pub struct GameOverview {
     pub added_unix_ms: Option<u64>,
     #[prop(rename = "has_cheats")]
     pub has_cheats: bool,
+    pub liked: bool,
     #[prop(rename = "guide_kind", skip_none)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guide_kind: Option<String>,
@@ -63,6 +64,7 @@ impl From<gl::GameOverview> for GameOverview {
             installed: entry.game.installed,
             added_unix_ms: entry.added_unix_ms,
             has_cheats: entry.has_cheats,
+            liked: entry.liked,
             guide_kind: entry.guide_kind,
             guide_total_nodes: entry.guide_total_nodes,
             guide_completed_nodes: entry.guide_completed_nodes,
@@ -722,6 +724,7 @@ mod tests {
             },
             added_unix_ms: Some(10),
             has_cheats: false,
+            liked: false,
             guide_kind: None,
             guide_total_nodes: None,
             guide_completed_nodes: None,
@@ -730,6 +733,7 @@ mod tests {
         let none_val = serde_json::to_value(&none_dto).unwrap();
         let none_obj = none_val.as_object().unwrap();
         assert_eq!(none_val["has_cheats"], false);
+        assert_eq!(none_val["liked"], false);
         assert!(!none_obj.contains_key("guide_kind"));
         assert!(!none_obj.contains_key("guide_total_nodes"));
         assert!(!none_obj.contains_key("guide_completed_nodes"));
@@ -743,6 +747,7 @@ mod tests {
             },
             added_unix_ms: Some(20),
             has_cheats: true,
+            liked: true,
             guide_kind: Some("walkthrough".into()),
             guide_total_nodes: Some(10),
             guide_completed_nodes: Some(4),
@@ -750,6 +755,7 @@ mod tests {
         .into();
         let wt_val = serde_json::to_value(&wt_dto).unwrap();
         assert_eq!(wt_val["has_cheats"], true);
+        assert_eq!(wt_val["liked"], true);
         assert_eq!(wt_val["guide_kind"], "walkthrough");
         assert_eq!(wt_val["guide_total_nodes"], 10);
         assert_eq!(wt_val["guide_completed_nodes"], 4);
@@ -763,6 +769,7 @@ mod tests {
             },
             added_unix_ms: None,
             has_cheats: false,
+            liked: false,
             guide_kind: Some("reference".into()),
             guide_total_nodes: None,
             guide_completed_nodes: None,
@@ -771,6 +778,7 @@ mod tests {
         let ref_val = serde_json::to_value(&ref_dto).unwrap();
         let ref_obj = ref_val.as_object().unwrap();
         assert_eq!(ref_val["has_cheats"], false);
+        assert_eq!(ref_val["liked"], false);
         assert_eq!(ref_obj.get("guide_kind").and_then(|v| v.as_str()), Some("reference"));
         assert!(!ref_obj.contains_key("guide_total_nodes"));
         assert!(!ref_obj.contains_key("guide_completed_nodes"));

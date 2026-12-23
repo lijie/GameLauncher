@@ -305,6 +305,12 @@ impl Library {
             [source, target],
         )?;
         transaction.execute(
+            "UPDATE games SET liked = 1
+             WHERE id = ?2 AND liked = 0
+               AND EXISTS(SELECT 1 FROM games WHERE id = ?1 AND liked != 0)",
+            [source, target],
+        )?;
+        transaction.execute(
             "UPDATE entry_links SET target_id = ?2 WHERE target_id = ?1",
             [source, target],
         )?;

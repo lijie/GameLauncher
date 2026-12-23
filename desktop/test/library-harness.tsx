@@ -40,6 +40,9 @@ mount(() => (
     <Button testID="release-library-plan" onPress={() => api.releaseCheatPlan()}>
       <Text>release-plan</Text>
     </Button>
+    <Button testID="release-like" onPress={() => api.releaseLike()}>
+      <Text>release-like</Text>
+    </Button>
     <Button testID="test-leave-library" onPress={() => page.set("cheats")}>
       <Text>leave-library</Text>
     </Button>

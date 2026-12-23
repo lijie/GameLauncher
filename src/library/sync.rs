@@ -67,6 +67,8 @@ struct Entry {
     archived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     added_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    liked: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -112,8 +114,8 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<()> {
              INSERT INTO entry_revisions VALUES
                  (new.id, lower(hex(randomblob(16))), 1, lower(hex(randomblob(16))));
          END;
-         CREATE TRIGGER IF NOT EXISTS track_entry_edit AFTER UPDATE OF title, cover, archived ON games
-         WHEN new.title IS NOT old.title OR new.cover IS NOT old.cover OR new.archived IS NOT old.archived
+         CREATE TRIGGER IF NOT EXISTS track_entry_edit AFTER UPDATE OF title, cover, archived, liked ON games
+         WHEN new.title IS NOT old.title OR new.cover IS NOT old.cover OR new.archived IS NOT old.archived OR new.liked IS NOT old.liked
          BEGIN
              UPDATE entry_revisions
              SET revision = revision + 1, change_id = lower(hex(randomblob(16)))
@@ -173,7 +175,7 @@ impl Library {
             let entry = self
                 .0
                 .query_row(
-                    "SELECT title, cover, archived, added_unix_ms FROM games
+                    "SELECT title, cover, archived, added_unix_ms, liked FROM games
                  JOIN entry_revisions ON game_id = games.id
                  WHERE games.id = ?1 AND revision = ?2 AND change_id = ?3",
                     params![game_id, revision.number, revision.change_id],
@@ -183,6 +185,7 @@ impl Library {
                             cover: row.get(1)?,
                             archived: row.get(2)?,
                             added_unix_ms: row.get(3)?,
+                            liked: Some(row.get(4)?),
                         })
                     },
                 )
@@ -352,6 +355,7 @@ impl Library {
             cover,
             archived,
             added_unix_ms,
+            liked,
         } = entry;
         // Only lock SQLite after the Drive file has been read and validated.
         let transaction = self
@@ -378,14 +382,16 @@ impl Library {
             }
             transaction.execute(
                 "UPDATE games SET title = ?2, cover = ?3, archived = ?4,
-                                  added_unix_ms = COALESCE(added_unix_ms, ?5) WHERE id = ?1",
-                params![game_id, title, cover, archived, added_unix_ms],
+                                  added_unix_ms = COALESCE(added_unix_ms, ?5),
+                                  liked = COALESCE(?6, liked) WHERE id = ?1",
+                params![game_id, title, cover, archived, added_unix_ms, liked],
             )?;
             *game_id
         } else {
             transaction.execute(
-                "INSERT INTO games (title, cover, archived, added_unix_ms) VALUES (?1, ?2, ?3, ?4)",
-                params![title, cover, archived, added_unix_ms],
+                "INSERT INTO games (title, cover, archived, added_unix_ms, liked)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![title, cover, archived, added_unix_ms, liked.unwrap_or(false)],
             )?;
             let game_id = transaction.last_insert_rowid();
             transaction.execute(

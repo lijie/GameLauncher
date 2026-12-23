@@ -80,6 +80,8 @@ struct GameRecord {
     /// Relative path of the cover image, when the entry has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cover: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    liked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -351,7 +353,7 @@ impl Library {
         let mut games = Vec::new();
         for entry in entries {
             games.push(self.0.query_row(
-                "SELECT title, archived, added_unix_ms, revision, change_id FROM games
+                "SELECT title, archived, added_unix_ms, revision, change_id, liked FROM games
                  JOIN entry_revisions ON game_id = games.id WHERE entry_id = ?1",
                 [entry],
                 |r| {
@@ -363,6 +365,7 @@ impl Library {
                         revision: r.get(3)?,
                         change_id: r.get(4)?,
                         cover: None,
+                        liked: r.get(5)?,
                     })
                 },
             )?);
@@ -673,9 +676,9 @@ impl Importer<'_> {
                     None => None,
                 };
                 tx.execute(
-                    "INSERT INTO games (title, cover, archived, added_unix_ms)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![game.title, cover, game.archived, game.added_unix_ms],
+                    "INSERT INTO games (title, cover, archived, added_unix_ms, liked)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![game.title, cover, game.archived, game.added_unix_ms, game.liked],
                 )?;
                 let game_id = tx.last_insert_rowid();
                 tx.execute(

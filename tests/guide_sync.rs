@@ -338,7 +338,8 @@ fn upgrade_from_v19_to_v20_preserves_games_installations_and_sessions() -> Resul
     drop(library);
 
     let conn = open_db(&data);
-    assert_eq!(user_version(&conn), 20);
+    // Library::open upgrades the schema to the latest version (v21+).
+    assert_eq!(user_version(&conn), 21);
     conn.execute(
         "INSERT INTO play_sessions
             (game_id, game_pid, worker_pid, started_unix_ms, ended_unix_ms, duration_ms, exit_code, interrupted, session_id, sort_rank)
@@ -354,10 +355,10 @@ fn upgrade_from_v19_to_v20_preserves_games_installations_and_sessions() -> Resul
     assert_eq!(user_version(&conn), 19);
     drop(conn);
 
-    // Re-open triggers v19 -> v20 migration.
+    // Re-open triggers v19 -> v20 (and subsequent v21) migration.
     let library = Library::open(&data)?;
     let conn = open_db(&data);
-    assert_eq!(user_version(&conn), 20);
+    assert_eq!(user_version(&conn), 21);
     for table in ["guide_summaries", "guide_payloads"] {
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",

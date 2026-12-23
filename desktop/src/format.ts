@@ -54,6 +54,7 @@ export interface LibraryFilters {
   installed: boolean;
   hasCheats: boolean;
   hasGuide: boolean;
+  liked: boolean;
 }
 
 /** Default library filter state with all toggles unchecked. */
@@ -61,6 +62,7 @@ export const EMPTY_LIBRARY_FILTERS: Readonly<LibraryFilters> = {
   installed: false,
   hasCheats: false,
   hasGuide: false,
+  liked: false,
 };
 
 /** Labels for the currently active library filters in display order. */
@@ -69,12 +71,13 @@ export function activeFilterLabels(filters?: Partial<LibraryFilters>): string[] 
   if (filters?.installed) labels.push("本机已安装");
   if (filters?.hasCheats) labels.push("已配置金手指");
   if (filters?.hasGuide) labels.push("已有攻略");
+  if (filters?.liked) labels.push("收藏");
   return labels;
 }
 
 /** Whether at least one library filter toggle is enabled. */
 export function hasActiveFilters(filters?: Partial<LibraryFilters>): boolean {
-  return Boolean(filters?.installed || filters?.hasCheats || filters?.hasGuide);
+  return Boolean(filters?.installed || filters?.hasCheats || filters?.hasGuide || filters?.liked);
 }
 
 /**
@@ -82,12 +85,19 @@ export function hasActiveFilters(filters?: Partial<LibraryFilters>): boolean {
  * Guides match only exact `walkthrough` or `reference` kinds to stay aligned with `guideSummary`.
  */
 export function filterLibraryEntries<
-  T extends { title: string; installed: boolean; has_cheats: boolean; guide_kind?: string | null },
+  T extends {
+    title: string;
+    installed: boolean;
+    has_cheats: boolean;
+    liked?: boolean;
+    guide_kind?: string | null;
+  },
 >(entries: readonly T[], text: string, filters?: Partial<LibraryFilters>): T[] {
   const query = text.trim().toLowerCase();
   const requireInstalled = Boolean(filters?.installed);
   const requireCheats = Boolean(filters?.hasCheats);
   const requireGuide = Boolean(filters?.hasGuide);
+  const requireLiked = Boolean(filters?.liked);
   return entries.filter((game) => {
     if (query && !game.title.toLowerCase().includes(query)) return false;
     if (requireInstalled && !game.installed) return false;
@@ -95,6 +105,7 @@ export function filterLibraryEntries<
     if (requireGuide && game.guide_kind !== "walkthrough" && game.guide_kind !== "reference") {
       return false;
     }
+    if (requireLiked && !game.liked) return false;
     return true;
   });
 }

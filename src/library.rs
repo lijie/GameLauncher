@@ -65,6 +65,7 @@ pub struct GameOverview {
     pub game: Game,
     pub added_unix_ms: Option<u64>,
     pub has_cheats: bool,
+    pub liked: bool,
     pub guide_kind: Option<String>,
     pub guide_total_nodes: Option<u32>,
     pub guide_completed_nodes: Option<u32>,
@@ -241,7 +242,7 @@ impl Library {
              CREATE INDEX IF NOT EXISTS recorded_sessions_by_game
              ON play_sessions(game_id, id DESC) WHERE ended_unix_ms IS NOT NULL;",
         )?;
-        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 20 {
+        if connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? < 21 {
             let migration = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another entry point may have migrated while this connection waited for the lock.
             let version: u32 =
@@ -352,6 +353,35 @@ impl Library {
             }
             if version < 20 {
                 guide_sync::migrate(&migration)?;
+            }
+            if version < 21 {
+                let has_liked: bool = migration
+                    .prepare("SELECT 1 FROM pragma_table_info('games') WHERE name = 'liked'")?
+                    .exists([])?;
+                if !has_liked {
+                    migration.execute(
+                        "ALTER TABLE games ADD COLUMN liked INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )?;
+                }
+                let has_revisions: bool = migration.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'entry_revisions')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if has_revisions {
+                    migration.execute_batch(
+                        "DROP TRIGGER IF EXISTS track_entry_edit;
+                         CREATE TRIGGER track_entry_edit AFTER UPDATE OF title, cover, archived, liked ON games
+                         WHEN new.title IS NOT old.title OR new.cover IS NOT old.cover OR new.archived IS NOT old.archived OR new.liked IS NOT old.liked
+                         BEGIN
+                             UPDATE entry_revisions
+                             SET revision = revision + 1, change_id = lower(hex(randomblob(16)))
+                             WHERE game_id = new.id;
+                         END;",
+                    )?;
+                }
+                migration.execute_batch("PRAGMA user_version = 21;")?;
             }
             migration.commit()?;
         }
@@ -523,6 +553,7 @@ impl Library {
                         WHERE cheat_resources.entry_id = entry_revisions.entry_id
                           AND cheat_resources.deleted = 0
                     ),
+                    games.liked,
                     guide_summaries.guide_kind,
                     CASE WHEN guide_summaries.guide_kind = 'walkthrough' THEN guide_summaries.total_nodes END,
                     CASE WHEN guide_summaries.guide_kind = 'walkthrough' THEN guide_summaries.completed_nodes END
@@ -545,12 +576,25 @@ impl Library {
                 game: Game::from_row(row)?,
                 added_unix_ms: row.get(4)?,
                 has_cheats: row.get(5)?,
-                guide_kind: row.get(6)?,
-                guide_total_nodes: row.get(7)?,
-                guide_completed_nodes: row.get(8)?,
+                liked: row.get(6)?,
+                guide_kind: row.get(7)?,
+                guide_total_nodes: row.get(8)?,
+                guide_completed_nodes: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_liked(&mut self, id: i64, liked: bool) -> Result<()> {
+        let updated = self.0.execute(
+            "UPDATE games SET liked = ?2 WHERE id = ?1",
+            params![id, liked],
+        )?;
+        if updated == 0 {
+            bail!("No game entry for ID {id}");
+        }
+        self.sync_configured_entries().ok();
+        Ok(())
     }
 
     pub fn set_archived(&mut self, id: i64, archived: bool) -> Result<()> {
@@ -1060,5 +1104,95 @@ mod tests {
         assert_eq!(by_id.get(&2), Some(&true));
         assert_eq!(by_id.get(&3), Some(&false));
         assert_eq!(by_id.get(&4), Some(&false));
+    }
+
+    #[test]
+    fn set_liked_toggles_flag_updates_overview_and_rejects_missing_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = Library::open(dir.path()).unwrap();
+        library
+            .0
+            .execute("INSERT INTO games (id, title) VALUES (1, 'Favorite Candidate')", [])
+            .unwrap();
+
+        assert!(!library.browse_overview(false).unwrap()[0].liked);
+
+        library.set_liked(1, true).unwrap();
+        assert!(library.browse_overview(false).unwrap()[0].liked);
+
+        library.set_liked(1, false).unwrap();
+        assert!(!library.browse_overview(false).unwrap()[0].liked);
+
+        let err = library.set_liked(999, true).unwrap_err();
+        assert!(err.to_string().contains("No game entry for ID 999"));
+    }
+
+    #[test]
+    fn upgrade_from_v20_adds_liked_column_updates_trigger_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(dir.path()).unwrap();
+        library
+            .0
+            .execute("INSERT INTO games (id, title) VALUES (1, 'Legacy Title')", [])
+            .unwrap();
+        let initial_rev: i64 = library
+            .0
+            .query_row("SELECT revision FROM entry_revisions WHERE game_id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(initial_rev, 1);
+
+        // Roll back to the real v20 schema state: no `liked` column, old 3-column trigger.
+        library
+            .0
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS track_entry_edit;
+                 CREATE TRIGGER track_entry_edit AFTER UPDATE OF title, cover, archived ON games
+                 WHEN new.title IS NOT old.title OR new.cover IS NOT old.cover OR new.archived IS NOT old.archived
+                 BEGIN
+                     UPDATE entry_revisions
+                     SET revision = revision + 1, change_id = lower(hex(randomblob(16)))
+                     WHERE game_id = new.id;
+                 END;
+                 ALTER TABLE games DROP COLUMN liked;
+                 PRAGMA user_version = 20;",
+            )
+            .unwrap();
+        drop(library);
+
+        // Re-opening upgrades v20 -> v21 and updates `track_entry_edit` to watch `liked`.
+        let mut library = Library::open(dir.path()).unwrap();
+        let version: u32 = library
+            .0
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 21);
+        assert!(!library.browse_overview(false).unwrap()[0].liked);
+
+        library.set_liked(1, true).unwrap();
+        assert!(library.browse_overview(false).unwrap()[0].liked);
+        let rev_after_like: i64 = library
+            .0
+            .query_row("SELECT revision FROM entry_revisions WHERE game_id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rev_after_like, initial_rev + 1);
+
+        // Setting the same value again must not bump revision.
+        library.set_liked(1, true).unwrap();
+        let rev_after_noop: i64 = library
+            .0
+            .query_row("SELECT revision FROM entry_revisions WHERE game_id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rev_after_noop, rev_after_like);
+
+        // Rolling back user_version while keeping `liked` column must migrate idempotently.
+        library.0.execute_batch("PRAGMA user_version = 20;").unwrap();
+        drop(library);
+        let library = Library::open(dir.path()).unwrap();
+        assert!(library.browse_overview(false).unwrap()[0].liked);
+        let version_after_rerun: u32 = library
+            .0
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version_after_rerun, 21);
     }
 }

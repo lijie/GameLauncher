@@ -19,6 +19,7 @@ export interface FakeGame {
   installed?: boolean;
   has_cover?: boolean;
   has_cheats?: boolean;
+  liked?: boolean;
   guide_kind?: string | null;
   guide_total_nodes?: number | null;
   guide_completed_nodes?: number | null;
@@ -54,6 +55,10 @@ export interface FakeLibraryConfig {
   cheatHistory?: Record<string, CheatSession[]>;
   /** When set, saving with an online cover fails with this message. */
   coverDownloadFailed?: string;
+  /** When set, `setLiked` rejects with this message. */
+  likeError?: string;
+  /** When true, `setLiked` waits until `releaseLike()` is called. */
+  likeDelayed?: boolean;
 }
 
 function describeChoice(choice: LaunchChoice | null | undefined, tool: ToolRequest | null | undefined): string {
@@ -74,10 +79,12 @@ export function createFakeLibraryApi(
 ): LibraryApi & {
   calls: () => string;
   releaseCheatPlan: () => void;
+  releaseLike: () => void;
   setHasCheats: (id: number, hasCheats: boolean) => void;
 } {
   const log = signal("");
   const pendingPlanReleases: (() => void)[] = [];
+  const pendingLikeReleases: (() => void)[] = [];
   const record = (entry: string) => log.set(log() === "" ? entry : log() + "|" + entry);
   const describeCover = (cover?: string | null, online?: OnlineCover | null): string => {
     if (online) return "online:" + online.url + "@" + (online.automatic ? "auto" : "manual");
@@ -103,6 +110,7 @@ export function createFakeLibraryApi(
     ...toGame(game),
     added_unix_ms: game.added_unix_ms ?? null,
     has_cheats: Boolean(game.has_cheats),
+    liked: Boolean(game.liked),
     ...(game.guide_kind !== undefined ? { guide_kind: game.guide_kind } : {}),
     ...(game.guide_total_nodes !== undefined ? { guide_total_nodes: game.guide_total_nodes } : {}),
     ...(game.guide_completed_nodes !== undefined
@@ -119,6 +127,10 @@ export function createFakeLibraryApi(
     calls: () => log(),
     releaseCheatPlan: () => {
       const list = pendingPlanReleases.splice(0);
+      for (const resolve of list) resolve();
+    },
+    releaseLike: () => {
+      const list = pendingLikeReleases.splice(0);
       for (const resolve of list) resolve();
     },
     setHasCheats: (id, hasCheats) => {
@@ -215,6 +227,16 @@ export function createFakeLibraryApi(
     },
     async setArchived(id, archived) {
       find(id).archived = archived;
+    },
+    async setLiked(id, liked) {
+      record("setLiked:" + id + ":" + liked);
+      if (input.likeDelayed) {
+        await new Promise<void>((resolve) => {
+          pendingLikeReleases.push(resolve);
+        });
+      }
+      if (input.likeError) throw new Error(input.likeError);
+      find(id).liked = liked;
     },
     async launchGame(id, choice, tool) {
       const game = find(id);
